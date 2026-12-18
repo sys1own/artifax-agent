@@ -21,7 +21,7 @@ import blake3
 from ..sandbox.os_runner import SandboxLimits, run_sandboxed
 from ..schemas.errors import ToolchainError
 from ..schemas.system_ir import SystemModelIR
-from .rust_emitter import CRATE_NAME, emit_crate, runtime_crate_dir
+from .rust_emitter import CRATE_NAME, emit_crate, resolve_runtime_crate
 
 __all__ = ["BuildResult", "build_simulator", "sync_files", "default_target_dir", "run_simulator"]
 
@@ -81,6 +81,30 @@ def _runtime_digest(rt: Path) -> str:
     return h.hexdigest()
 
 
+def _writable_runtime(origin: str, rt: Path, target: Path) -> Path:
+    """Cargo must never write into a read-only site-packages: a wheel-bundled (or otherwise unwritable) runtime crate is
+    staged once, keyed by its content digest, under the shared target directory and referenced from there."""
+    if origin in ("env", "checkout") and os.access(rt, os.W_OK):
+        return rt
+    digest = _runtime_digest(rt)[:16]
+    staged = target / "runtime_stage" / digest
+    if (staged / "Cargo.toml").is_file() and _runtime_digest(staged)[:16] == digest:
+        return staged
+    tmp = target / "runtime_stage" / f".{digest}.{os.getpid()}.tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    (tmp / "src").mkdir(parents=True)
+    for src in [rt / "Cargo.toml", *sorted((rt / "src").glob("*.rs"))]:
+        dst = tmp / src.relative_to(rt)
+        dst.write_bytes(src.read_bytes())
+    try:
+        os.replace(tmp, staged)
+    except OSError:  # a concurrent builder staged the identical digest first
+        shutil.rmtree(tmp, ignore_errors=True)
+        if not (staged / "Cargo.toml").is_file():
+            raise
+    return staged
+
+
 @contextlib.contextmanager
 def _target_lock(target: Path, timeout_s: float):
     """Exclusive lock over a shared CARGO_TARGET_DIR spanning `cargo build` *and* the copy of its binary (cargo's own
@@ -126,11 +150,12 @@ def build_simulator(ir: SystemModelIR, build_dir: Path, *, target_dir: Path | No
                     timeout_s: float = 900.0) -> BuildResult:
     import time
     started = time.monotonic()
-    rt = runtime_crate_dir()
-    if not (rt / "Cargo.toml").is_file():
+    found = resolve_runtime_crate()
+    if found is None:
         raise ToolchainError("SIM_RUNTIME_MISSING", "artifax_sim_runtime crate sources not found")
     build_dir = Path(build_dir)
     target = Path(target_dir) if target_dir else default_target_dir(build_dir)
+    rt = _writable_runtime(*found, target)
     # stable per build directory (keeps incremental reuse) yet unique across directories sharing one target dir
     bin_name = f"{CRATE_NAME}_{_digest(str(build_dir.resolve()).encode('utf-8'))[:12]}"
     files = emit_crate(ir, runtime_dir=rt, bin_name=bin_name)

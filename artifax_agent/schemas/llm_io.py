@@ -1,9 +1,55 @@
 """Minimal outer-LLM output contracts (Layer 0). Every schema forbids unknown fields and carries no code."""
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+SLUG_PATTERN = r"^[a-z][a-z0-9_]{1,47}$"
+_SLUG_RE = re.compile(SLUG_PATTERN)
+_NON_SLUG_RUN = re.compile(r"[^a-z0-9_]+")
+_UNDERSCORE_RUN = re.compile(r"_+")
+
+# Cosmetic, non-physical identifier fields per outer-LLM schema: the ONLY fields `normalize_slug` is ever applied to.
+# Never listed here: supersedes_component_id (must equal an active id verbatim), shbt_law_id (a pack id), symbol / port
+# names, units, equations, constants and claims. Those are validated verbatim and rejected, never rewritten.
+COSMETIC_SLUG_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
+    "HypothesisProposal": (("target_subsystem", "sub"), ("candidate_component_id", "comp")),
+    "TaskSpecDraft": (("task_id", "task"),),
+}
+
+
+def normalize_slug(raw: str, *, max_len: int = 48, fallback_prefix: str = "sub") -> str:
+    """Deterministic, zero-token repair of a cosmetic identifier into `^[a-z][a-z0-9_]{1,47}$`.
+
+    strip + lowercase, every run of characters outside [a-z0-9_] becomes `_`, repeated `_` collapse, leading and trailing
+    `_` are stripped; an empty result, a leading digit or a single character gets `<fallback_prefix>_` in front; the result
+    is cut to `max_len` characters without a trailing `_`. A string that already matches the pattern is returned as is, so
+    the function is idempotent and never rewrites a valid identifier."""
+    text = str(raw)
+    if _SLUG_RE.fullmatch(text) and len(text) <= max_len:
+        return text
+    slug = _UNDERSCORE_RUN.sub("_", _NON_SLUG_RUN.sub("_", text.strip().lower())).strip("_")
+    if len(slug) < 2 or not slug[0].isalpha():
+        slug = f"{fallback_prefix}_{slug}" if slug else fallback_prefix
+    return slug[:max_len].rstrip("_")
+
+
+def normalize_cosmetic_slugs(schema_name: str, parsed: Any) -> tuple[Any, list[str]]:
+    """Return (`parsed` with its cosmetic identifier fields normalized, names of the fields that changed)."""
+    fields = COSMETIC_SLUG_FIELDS.get(schema_name)
+    if not fields or not isinstance(parsed, dict):
+        return parsed, []
+    out, changed = dict(parsed), []
+    for name, prefix in fields:
+        raw = out.get(name)
+        if isinstance(raw, str):
+            fixed = normalize_slug(raw, fallback_prefix=prefix)
+            if fixed != raw:
+                out[name], changed = fixed, [*changed, name]
+    return out, changed
+
 
 METRIC_PORT_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,47}(\.[A-Za-z_][A-Za-z0-9_]{0,47})?$"
 
@@ -16,8 +62,8 @@ TargetId = Literal[
 class HypothesisProposal(BaseModel):
     """Schema 1: The ONLY interface for proposing physics laws, domain extensions, or infeasibility checks."""
     model_config = ConfigDict(frozen=True, extra="forbid")
-    target_subsystem: str = Field(..., pattern=r"^[a-z][a-z0-9_]{1,47}$")
-    candidate_component_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{1,47}$")
+    target_subsystem: str = Field(..., pattern=SLUG_PATTERN)
+    candidate_component_id: str = Field(..., pattern=SLUG_PATTERN)
     hypothesis_intent: Literal[
         "NEW_SUBSYSTEM_MODEL",
         "EXTEND_VALIDITY_DOMAIN",

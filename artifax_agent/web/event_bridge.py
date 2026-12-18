@@ -7,8 +7,9 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Mapping
 
+from ..control.fsm import TERMINAL_STATES
 from ..docs_writer.reporter import DOSSIER, MANIFEST, PROGRESS_LOG
 from ..service import ART, DB_NAME
 from ..service.readonly import latest_run, open_db
@@ -182,20 +183,38 @@ async def stream_project_events(
     last_poll_1s = 0.0
     terminal_sent = False
 
-    def _closed_before(cycle: int) -> list[str]:
-        """P2-6: `Cycle N done` is emitted the moment cycle N+1 starts producing events, never after them."""
-        if cycle <= ctx.flushed_through + 1 or cycle <= 1:
+    def _flush_closed(through: int, fallback_ts: str) -> list[str]:
+        """P2-6: `Cycle N done` is emitted the moment anything after cycle N shows up (the next cycle's first event or the
+        terminal frames), never after them, and it carries the timestamp of cycle N's own last event so the log stays
+        chronological even when the poll runs late. A failed SQLite read leaves the flush pending for the next event."""
+        if through <= ctx.flushed_through:
             return []
-        ctx.flushed_through = cycle - 1
-        _b, rows, units = _read_budget_and_cycles(ws)
+        budget, rows, units = _read_budget_and_cycles(ws)
+        if budget is None:
+            return []
+        ctx.flushed_through = through
         ctx.objective_units.update(units)
         out: list[str] = []
         for crow in rows:
-            if int(crow.get("cycle_id") or 0) < cycle:
-                for fr in _dedupe(project_closed_cycle(utc_now(), crow, ctx)):
+            cid = int(crow.get("cycle_id") or 0)
+            if cid <= through:
+                ts = ctx.cycle_last_ts.get(cid) or fallback_ts
+                for fr in _dedupe(project_closed_cycle(ts, crow, ctx)):
                     out.append(format_sse(event_type=fr.event_type, project_id=project_id, run_id=ctx.run_id, eid=None,
                                           ts=fr.ts, data=fr.data))
         return out
+
+    def _closed_before_event(obj: Mapping[str, Any]) -> list[str]:
+        """Closed-cycle frames that must precede `obj`: earlier cycles before a later cycle's first event, every cycle
+        before the finalize / terminal frames."""
+        ev_ts = str(obj.get("ts") or "") or utc_now()
+        ev_cycle = obj.get("cycle")
+        kind, state = obj.get("kind"), obj.get("state")
+        if kind == "WEB_RUN_ENDED" or (kind == "STATE" and (state == "FINALIZE_DOSSIER" or state in TERMINAL_STATES)):
+            return _flush_closed(int(ev_cycle) if isinstance(ev_cycle, int) else ctx.last_cycle, ev_ts)
+        if isinstance(ev_cycle, int) and ev_cycle > 1:
+            return _flush_closed(ev_cycle - 1, ev_ts)
+        return []
 
     def _dedupe(frames: list[ProjectedFrame]) -> list[ProjectedFrame]:
         """P2-8: drop a log line identical to the one just before it (repeated 'checking stopping conditions')."""
@@ -281,10 +300,8 @@ async def stream_project_events(
                     obj = json.loads(raw_line)
                 except ValueError:
                     continue
-                ev_cycle = obj.get("cycle")
-                if isinstance(ev_cycle, int):
-                    for extra in _closed_before(ev_cycle):
-                        yield extra
+                for extra in _closed_before_event(obj):
+                    yield extra
                 frames = project_event(obj, ctx)
                 for chunk in _emit_group(frames, line_no):
                     if "event: run_terminal\n" in chunk:
@@ -354,10 +371,8 @@ async def stream_project_events(
                                     obj = json.loads(raw_line)
                                 except ValueError:
                                     continue
-                                ev_cycle = obj.get("cycle")
-                                if isinstance(ev_cycle, int):
-                                    for extra in _closed_before(ev_cycle):
-                                        yield extra
+                                for extra in _closed_before_event(obj):
+                                    yield extra
                                 frames = project_event(obj, ctx)
                                 for out_chunk in _emit_group(frames, line_no):
                                     if "event: run_terminal\n" in out_chunk:

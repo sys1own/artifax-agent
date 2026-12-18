@@ -44,8 +44,38 @@ _OUTCOME_LABELS = {
     "REFUTED": "idea refuted and recorded",
     "INFEASIBILITY_CERTIFIED": "infeasibility certified",
     "NO_BOTTLENECK": "no remaining bottlenecks",
-    "PROPOSAL_UNTRANSLATABLE": "output could not be parsed",
+    "PROPOSAL_UNTRANSLATABLE": "no usable proposal; nothing was verified",
 }
+
+_TRANSLATION_SUBJECTS = {
+    "PROPOSE_HYPOTHESIS": "the design proposal",
+    "PROJECT_TARGET_FORM": "the verification target",
+    "INIT_LOCK": "the directive",
+    "RECONCILE_CONTRADICTION": "the reconciliation",
+    "FEASIBILITY_ASSESSMENT": "the feasibility assessment",
+}
+
+
+def translation_failure_reason(error: Any) -> str:
+    """Map an exhausted-translation error onto a short, fixed reason phrase. The raw error (which can echo model output)
+    is only inspected here and never copied into the log."""
+    text = str(error or "").lower()
+    if "already active" in text:
+        return "its component id was already in use"
+    if "supersedes_component_id" in text:
+        return "it superseded an unknown component"
+    if "addresses_bottleneck_id" in text:
+        return "it referenced an unknown bottleneck"
+    if "should match pattern" in text:
+        return "an identifier had an invalid format"
+    if "no json" in text or ("json" in text and any(k in text for k in ("parse", "decode", "expect", "invalid"))):
+        return "the output was not valid JSON"
+    if "reasoning call returned no text" in text:
+        return "the reasoning step returned no text"
+    if any(k in text for k in ("field required", "should be", "should have", "extra inputs", "missing", "input should",
+                               "must be", "must carry", "requires")):
+        return "the output did not match the expected schema"
+    return "the output failed validation"
 
 
 def sanitize_log_text(text: str, *, max_len: int = 240) -> str:
@@ -71,7 +101,8 @@ class ProjectorContext:
     run_id: str = ""
     scope: str = "STD"
     last_cycle: int = 0
-    seen_reasoning: bool = False
+    seen_reasoning_cycles: set[int] = field(default_factory=set)
+    cycle_last_ts: dict[int, str] = field(default_factory=dict)
     closed_cycles_emitted: set[int] = field(default_factory=set)
     objective_units: dict[str, str] = field(default_factory=dict)
     flushed_through: int = 0
@@ -168,6 +199,8 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
     cycle = int(cycle_raw) if isinstance(cycle_raw, int) else ctx.last_cycle
     if isinstance(cycle_raw, int):
         ctx.last_cycle = cycle_raw
+        if ts:
+            ctx.cycle_last_ts[cycle_raw] = ts
     if line_obj.get("run_id"):
         ctx.run_id = str(line_obj["run_id"])
 
@@ -360,8 +393,8 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         return [_log_frame(ts, f"Cycle {cycle} · briefing prepared (~{tok} tokens)", level="info", phase="propose", cycle=cycle)]
 
     if kind == "REASONING_ARTIFACT":
-        if not ctx.seen_reasoning:
-            ctx.seen_reasoning = True
+        if cycle not in ctx.seen_reasoning_cycles:  # once per cycle, not once per run
+            ctx.seen_reasoning_cycles.add(cycle)
             return [_log_frame(ts, "Reasoning saved for audit", level="info", phase="propose", cycle=cycle, tag="reasoning_saved")]
         return []
 
@@ -372,7 +405,13 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         return []
 
     if kind == "TRANSLATION_FAILED":
-        return [_log_frame(ts, "Model output could not be parsed; retrying", level="warn", phase="propose", cycle=cycle)]
+        # TRANSLATION_FAILED is emitted only after every translation attempt was spent, so it never means "retrying"
+        subject = _TRANSLATION_SUBJECTS.get(str(line_obj.get("step") or ""), "the model output")
+        reason = translation_failure_reason(line_obj.get("error"))
+        step = str(line_obj.get("step") or "")
+        tail = "; nothing was verified this cycle" if step in ("PROPOSE_HYPOTHESIS", "PROJECT_TARGET_FORM") else ""
+        return [_log_frame(ts, f"Cycle {cycle} · could not use {subject}: {reason}{tail}", level="warn",
+                           phase="propose", cycle=cycle)]
 
     if kind == "PROPOSAL_BLOCKED":
         code = str(line_obj.get("code") or "")

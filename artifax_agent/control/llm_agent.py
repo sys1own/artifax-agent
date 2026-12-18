@@ -40,13 +40,14 @@ from .form_projection import (
     MODE_B_TARGETS, disambiguate_case_collisions, expected_schema_version, form_guidance, preflight_form, target_schema,
 )
 from ..schemas.llm_io import (
-    AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, NlBriefOut, ReasoningArtifact, TaskSpecDelta,
-    TaskSpecDraft, WiringIntent,
+    SLUG_PATTERN, AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, NlBriefOut, ReasoningArtifact,
+    TaskSpecDelta, TaskSpecDraft, WiringIntent, normalize_cosmetic_slugs,
 )
 
 __all__ = ["TierConfig", "resolve_tier_config", "OuterLLMAgent", "TranslationFailed", "MAX_BRIEF_TOKENS",
            "REASONING_MAX_OUTPUT_TOKENS", "CONTINUATION_MAX_OUTPUT_TOKENS", "INIT_LOCK_TRANSLATION_ATTEMPTS",
-           "TRANSLATION_STAGE", "PROJECTION_STAGE", "MAX_PROJECTION_ATTEMPTS"]
+           "TRANSLATION_STAGE", "PROJECTION_STAGE", "MAX_PROJECTION_ATTEMPTS", "HYPOTHESIS_TRANSLATION_ATTEMPTS",
+           "disambiguate_candidate_id", "hypothesis_guidance"]
 
 M = TypeVar("M", bound=BaseModel)
 FORM_SCHEMA_NAME = "TargetForm"
@@ -57,6 +58,7 @@ CONTINUATION_MAX_OUTPUT_TOKENS = 2048
 TRANSLATION_STAGE = "artifax_outer_translate"  # unknown to Falsum's NL routing -> FAST tier
 PROJECTION_STAGE = "artifax_outer_project"  # Mode B target-form projection, also FAST tier
 MAX_TRANSLATION_ATTEMPTS = 2
+HYPOTHESIS_TRANSLATION_ATTEMPTS = 3  # one more repair round: a rejected proposal costs a whole Pro call (Call 1)
 INIT_LOCK_TRANSLATION_ATTEMPTS = 3  # the lock is the one step whose failure ends the whole run: one more repair round
 MAX_PROJECTION_ATTEMPTS = 4
 MODE_A_FALLBACK_AFTER = 2
@@ -74,6 +76,36 @@ TRANSLATOR_SYSTEM = (
     "decisions, identifiers, bounds and formulas from the conclusion; never invent new physics, numbers or "
     "identifiers. Every identifier must come from the VALID INVENTORY. Respect every schema maxLength and pattern "
     "strictly and keep prose rationale fields concise. Return only the JSON object.")
+
+
+def hypothesis_guidance(inventory: Mapping[str, Any]) -> str:
+    """Identifier rules appended to every HypothesisProposal translation prompt (Call 2 only; Call 1 stays free prose)."""
+    taken = sorted(str(i) for i in (inventory.get("active_component_ids") or ()))
+    return (
+        "IDENTIFIER RULES\n"
+        f"- target_subsystem and candidate_component_id must each match {SLUG_PATTERN} "
+        "(lowercase letters, digits and underscores only; start with a letter; 2 to 48 characters; no spaces or hyphens).\n"
+        f"- ALREADY TAKEN component ids (DO NOT REUSE as candidate_component_id; mention one only in "
+        f"supersedes_component_id when you intentionally supersede that component): {json.dumps(taken)}.\n"
+        "- candidate_component_id must be a NEW id that is not in that list.\n"
+        "- addresses_bottleneck_id must be copied verbatim from bottleneck_ids; leave structured_target_form null.")
+
+
+def disambiguate_candidate_id(proposal: HypothesisProposal, taken: set[str] | frozenset[str], cycle_id: int,
+                              ) -> HypothesisProposal:
+    """A non-superseding proposal that reuses an active component id gets a deterministic unique suffixed id
+    (`<base>_c<cycle>`, then `_2`, `_3`, ...; always <= 48 characters). Only the cosmetic id changes: the law, its units and
+    the claim are untouched, and the duplicate-physics filter downstream still sees the unchanged form."""
+    cid = proposal.candidate_component_id
+    if proposal.supersedes_component_id is not None or cid not in taken:
+        return proposal
+    n = 0
+    while True:
+        suffix = f"_c{cycle_id}" + (f"_{n}" if n else "")
+        cand = cid[: 48 - len(suffix)].rstrip("_") + suffix
+        if cand not in taken:
+            return proposal.model_copy(update={"candidate_component_id": cand})
+        n = n + 1 if n else 2
 
 
 class TranslationFailed(Exception):
@@ -259,13 +291,20 @@ class OuterLLMAgent:
 
     # ------------------------------------------------------------------------------------------------- Call 2
     def translate(self, step: str, source_text: str, model: type[M], inventory: Mapping[str, Any], *, cycle_id: int,
-                  validate: Callable[[M], str | None] | None = None, max_attempts: int | None = None) -> M:
+                  validate: Callable[[M], str | None] | None = None, max_attempts: int | None = None,
+                  guidance: str = "", repair: Callable[[M], M] | None = None) -> M:
+        """`guidance`: extra prompt rules (identifier format, taken ids). `repair`: deterministic cosmetic fix applied
+        to a schema-valid object before `validate` (never touches physics). Cosmetic identifier fields of the parsed JSON
+        are slug-normalized before schema validation (`normalize_cosmetic_slugs`); a rejection reason is fed back verbatim."""
         schema = model.model_json_schema()
         inv = json.dumps(inventory, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
         error = ""
-        for attempt in range(1, (max_attempts or MAX_TRANSLATION_ATTEMPTS) + 1):
+        attempts = max_attempts or MAX_TRANSLATION_ATTEMPTS
+        for attempt in range(1, attempts + 1):
             user = (f"ENGINEER CONCLUSION\n{source_text}\n\nVALID INVENTORY\n{inv}\n\nTARGET SCHEMA {model.__name__}"
-                    + (f"\n\nPREVIOUS ATTEMPT WAS REJECTED: {error}" if error else ""))
+                    + (f"\n\n{guidance}" if guidance else "")
+                    + (f"\n\nPREVIOUS ATTEMPT WAS REJECTED: {error}\nThis was attempt {attempt - 1} of {attempts}. Fix "
+                       "exactly this problem and return the complete corrected JSON object." if error else ""))
             messages = [{"role": "system", "content": TRANSLATOR_SYSTEM}, {"role": "user", "content": user}]
             res = self._structured(stage=TRANSLATION_STAGE, messages=messages, schema=schema,
                                    schema_name=model.__name__, cycle_id=cycle_id)
@@ -274,29 +313,37 @@ class OuterLLMAgent:
             if not res.ok or res.parsed is None:
                 error = res.error or "no JSON object"
                 continue
+            parsed, normalized = normalize_cosmetic_slugs(model.__name__, res.parsed)
             try:
-                obj = model.model_validate(res.parsed)
+                obj = model.model_validate(parsed)
             except ValidationError as exc:
                 error = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()[:6])
                 continue
+            if repair is not None:
+                repaired = repair(obj)
+                if repaired is not obj:
+                    before = obj.model_dump(mode="json")
+                    normalized = [*normalized, *[k for k, v in repaired.model_dump(mode="json").items() if before[k] != v]]
+                obj = repaired
             problem = validate(obj) if validate else None
             if problem:
                 error = problem
                 continue
             self._emit("TRANSLATION", {"step": step, "schema": model.__name__, "attempt": attempt,
-                                       "tier_used": res.tier_used, "parsed": obj.model_dump(mode="json")})
+                                       "tier_used": res.tier_used, "parsed": obj.model_dump(mode="json"),
+                                       **({"normalized_fields": sorted(set(normalized))} if normalized else {})})
             return obj
         self._emit("TRANSLATION_FAILED", {"step": step, "schema": model.__name__, "error": error})
         raise TranslationFailed(step, error)
 
     def two_stage(self, step: str, brief: str, model: type[M], inventory: Mapping[str, Any], *, cycle_id: int,
-                  validate: Callable[[M], str | None] | None = None,
-                  max_attempts: int | None = None) -> tuple[M, ReasoningArtifact]:
+                  validate: Callable[[M], str | None] | None = None, max_attempts: int | None = None,
+                  guidance: str = "", repair: Callable[[M], M] | None = None) -> tuple[M, ReasoningArtifact]:
         art = self.reason(step, brief, cycle_id=cycle_id)
         if not art.text:
             raise TranslationFailed(step, "reasoning call returned no text")
         return self.translate(step, art.text, model, inventory, cycle_id=cycle_id, validate=validate,
-                              max_attempts=max_attempts), art
+                              max_attempts=max_attempts, guidance=guidance, repair=repair), art
 
     # ------------------------------------------------------------------------------------------- the four steps
     def init_lock(self, goal_text: str, inventory: Mapping[str, Any], *, cycle_id: int = 0,
@@ -343,8 +390,11 @@ class OuterLLMAgent:
 
     def propose_hypothesis(self, brief: str, inventory: Mapping[str, Any], *, cycle_id: int,
                            validate: Callable[[HypothesisProposal], str | None] | None = None) -> HypothesisProposal:
-        proposal, art = self.two_stage("PROPOSE_HYPOTHESIS", brief, HypothesisProposal, inventory, cycle_id=cycle_id,
-                                       validate=validate)
+        taken = frozenset(str(i) for i in (inventory.get("active_component_ids") or ()))
+        proposal, art = self.two_stage(
+            "PROPOSE_HYPOTHESIS", brief, HypothesisProposal, inventory, cycle_id=cycle_id, validate=validate,
+            max_attempts=HYPOTHESIS_TRANSLATION_ATTEMPTS, guidance=hypothesis_guidance(inventory),
+            repair=lambda p: disambiguate_candidate_id(p, taken, cycle_id))
         if proposal.shbt_law_id:
             return self._instantiate_shbt_law(proposal)
         if proposal.hypothesis_intent in _FORMLESS_INTENTS:

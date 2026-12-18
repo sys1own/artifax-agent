@@ -166,7 +166,9 @@ class ArtifaxFSM:
     def cycle_id(self) -> int:
         return int(self.ctx["cycle_id"])
 
-    def _persist(self, state: str) -> None:
+    def _persist(self, state: str, *, announce: bool = True) -> None:
+        """Checkpoint the FSM. `announce=False` re-saves the context without a STATE event (a reporter refreshing SQLite
+        mid-state must not make the state look entered twice)."""
         self.state = state
         if self.record is not None:
             self.ctx["record"] = self.record.__dict__
@@ -175,7 +177,8 @@ class ArtifaxFSM:
                         "wall_clock_used_s=? WHERE run_id=?",
                         (state, json.dumps(self.ctx, sort_keys=True, default=str), self.cycle_id, utc_now(),
                          self.gov.wall_clock_elapsed_s(), self.run_id))
-        self._event("STATE", {"state": state, "cycle": self.cycle_id})
+        if announce:
+            self._event("STATE", {"state": state, "cycle": self.cycle_id})
 
     def _event(self, kind: str, payload: Mapping[str, Any]) -> None:
         if self.reporter is not None:
@@ -241,12 +244,12 @@ class ArtifaxFSM:
             self._finalize()
         except (VaultAdmissionError, IntegrityError) as exc:
             self.ctx["pending_verdict"] = "FATAL_INTEGRITY_HALT"
-            self.ctx["terminal_reason"] = f"{exc.code}: {exc}"
+            self.ctx["terminal_reason"] = str(exc)
             self._persist("FINALIZE_DOSSIER")
             self._finalize()
         except ToolchainError as exc:
             self.ctx["pending_verdict"] = "FATAL_TOOLCHAIN_HALT"
-            self.ctx["terminal_reason"] = f"{exc.code}: {exc}"
+            self.ctx["terminal_reason"] = str(exc)
             self._persist("FINALIZE_DOSSIER")
             self._finalize()
         return self.state
@@ -1068,14 +1071,19 @@ class ArtifaxFSM:
         front = certified_front(opt)
         closure = ir is not None and not open_metrics(ir, self.task)
         hv = None
+        # a cycle whose proposal never became a verifiable hypothesis reached neither Falsum nor the simulator: it is no
+        # evidence about the front, so it is not an observation of the hypervolume plateau (it still counts as a
+        # zero-progress cycle for the stall breaker and against the cycle caps)
+        evaluated = self.record.outcome != "PROPOSAL_UNTRANSLATABLE"
         if closure and opt is not None:
             hv = opt.get("hypervolume") if isinstance(opt.get("hypervolume"), (int, float)) else None
-            # every complete-closure cycle is one observation of the hypervolume plateau window (v1 recorded only
-            # committing cycles, so a closed model whose later cycles refuted/attempted bounds could never plateau)
-            prev = self.ctx["hv_history"][-1] if self.ctx["hv_history"] else None
-            self.ctx["hv_history"].append(hv)
-            self.record.hv_delta = None if prev is None or hv is None else hv - prev
-            self.ctx["empty_streak"] = 0 if front else self.ctx["empty_streak"] + 1
+            if evaluated:
+                # every evaluated complete-closure cycle is one observation of the hypervolume plateau window (v1 recorded
+                # only committing cycles, so a closed model whose later cycles refuted/attempted bounds could never plateau)
+                prev = self.ctx["hv_history"][-1] if self.ctx["hv_history"] else None
+                self.ctx["hv_history"].append(hv)
+                self.record.hv_delta = None if prev is None or hv is None else hv - prev
+                self.ctx["empty_streak"] = 0 if front else self.ctx["empty_streak"] + 1
         self.record.hypervolume = hv
         if self.record.outcome == "PROPOSAL_UNTRANSLATABLE":
             self.ctx["untranslatable_cycles"] = int(self.ctx.get("untranslatable_cycles") or 0) + 1

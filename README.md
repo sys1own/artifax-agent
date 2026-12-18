@@ -137,6 +137,10 @@ Model slugs are never hard-coded. Tiers resolve as CLI flag, then the artifax va
 | Fast tier (Call 2, wiring) | `--fast-model` | `ARTIFAX_LLM_TIER_FAST`, then `HYPO_LLM_TIER_FAST` |
 | Pricing table | `--pricing FILE` | `ARTIFAX_PRICING_FILE` |
 | Shared Cargo target | `--cargo-target-dir` | `ARTIFAX_CARGO_TARGET_DIR` |
+| Simulator runtime crate | none | `ARTIFAX_SIM_RUNTIME_DIR` (else `<repo>/crates/artifax_sim_runtime`, else the copy bundled in the wheel) |
+
+A wheel install bundles the simulator runtime crate (`<site-packages>/crates/artifax_sim_runtime`); it is staged once under
+the shared Cargo target directory before building, so Cargo never writes into a read-only site-packages.
 
 The pricing file maps model ids to `{"input_usd_per_1m": ..., "output_usd_per_1m": ...}`. A tier model without a
 price fails closed (exit 5). The provider API key is read from the provider's usual environment variable and is never

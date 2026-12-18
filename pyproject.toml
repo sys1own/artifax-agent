@@ -39,6 +39,11 @@ include = [
     { path = "artifax_agent/storage/schema.sql", format = ["sdist", "wheel"] },
     { path = "artifax_agent/data/shbt_pack/**", format = ["sdist", "wheel"] },
     { path = "artifax_agent/static/**", format = ["sdist", "wheel"] },
+    # The simulator runtime crate ships in the wheel (installed at <site-packages>/crates/artifax_sim_runtime) so a
+    # non-editable install can compile synthesized simulators; sim.rust_emitter resolves it after the env override and
+    # the repo checkout. target/ is never matched: only the manifest and the sources are listed.
+    { path = "crates/artifax_sim_runtime/Cargo.toml", format = ["sdist", "wheel"] },
+    { path = "crates/artifax_sim_runtime/src/*.rs", format = ["sdist", "wheel"] },
 ]
 
 [tool.pytest.ini_options]

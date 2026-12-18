@@ -123,7 +123,7 @@ class DocsReporter:
         rec = dict(record.__dict__)
         append_cycle(self.ws / PROGRESS_LOG, render_cycle(rec, spend=_cycle_spend(self.db, self.run_id, record.cycle_id),
                                                           remaining=remaining))
-        fsm._persist(fsm.state)  # make sure SQLite reflects the cycle before the dossier is rendered from it
+        fsm._persist(fsm.state, announce=False)  # SQLite must reflect the cycle before the dossier renders; no 2nd STATE event
         refresh_documents(self.ws, self.db, self.run_id)
         print(f"[artifax] cycle {record.cycle_id}: {record.outcome or 'n/a'}"
               + (f" best={record.best_objectives}" if record.best_objectives else ""), file=self.console)
