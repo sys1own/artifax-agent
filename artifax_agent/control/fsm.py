@@ -82,13 +82,16 @@ class CycleRecord:
 class ArtifaxFSM:
     def __init__(self, workspace: Path, *, db: StateDB, governor: BudgetGovernor, task: TaskSpec, run_id: str,
                  agent: Any, falsum: FalsumSeamProtocol, reporter: Reporter | None = None,
-                 cargo_target_dir: Path | None = None, falsum_root: Path | None = None) -> None:
+                 cargo_target_dir: Path | None = None, falsum_root: Path | None = None,
+                 cancel_check: Any = None, inherited: Any = None) -> None:
         self.ws = Path(workspace)
         self.art = self.ws / ".artifax"
         self.db, self.gov, self.task, self.run_id = db, governor, task, run_id
         self.agent, self.falsum, self.reporter = agent, falsum, reporter
         self.target_dir = cargo_target_dir
         self.falsum_root = falsum_root or (self.art / "falsum")
+        self.cancel_check = cancel_check
+        self.inherited = inherited
         self.store = TxStore(db, run_id)
         self.ledger = RefutationLedger(db, run_id)
         row = db.query_one("SELECT fsm_state, fsm_context_json, current_cycle FROM runs WHERE run_id=?", (run_id,))
@@ -197,9 +200,14 @@ class ArtifaxFSM:
                     self.ctx["pending_verdict"] = nxt
                     nxt = "FINALIZE_DOSSIER"
                 self._persist(nxt)
+                if self.cancel_check is not None and self.state != "FINALIZE_DOSSIER" and self.cancel_check() == "pause":
+                    return self.state
         except BudgetExceededAbort as exc:
             self.ctx["pending_verdict"] = "BUDGET_EXHAUSTED_CHECKPOINTED"
-            self.ctx["terminal_reason"] = f"budget cap reached on axis {exc.axis}"
+            if exc.axis == "user_stop" or (self.cancel_check is not None and self.cancel_check() == "stop"):
+                self.ctx["terminal_reason"] = "stopped by user (USER_STOP)"
+            else:
+                self.ctx["terminal_reason"] = f"budget cap reached on axis {exc.axis}"
             self._persist("FINALIZE_DOSSIER")
             self._finalize()
         except (VaultAdmissionError, IntegrityError) as exc:
@@ -289,7 +297,7 @@ class ArtifaxFSM:
         sl = self._shbt_slice(bns)
         return build_brief(self.task, ir, front=front, bottlenecks=bns, refutations=self.ledger.relevant(symbols),
                            phase=phase, directive=directive, l3_notes=self.ctx["l3_notes"],
-                           shbt_context=sl.summary_text if sl is not None else None)
+                           shbt_context=sl.summary_text if sl is not None else None, inherited=self.inherited)
 
     def _inventory(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> dict[str, Any]:
         return {"bottleneck_ids": [b.bottleneck_id for b in bns],
@@ -398,6 +406,19 @@ class ArtifaxFSM:
                 self.record.outcome = "UPPER_BOUND_NOT_COMPOSABLE"
                 return "EVALUATE_TERMINATION"
         blocked = self.ledger.screen(proposal, self.ctx["fingerprints"])
+        if blocked is None and self.inherited is not None:
+            inherited_refs = getattr(self.inherited, "refutations", None) or []
+            if inherited_refs:
+                fam = claim_family(
+                    proposal.target_subsystem,
+                    proposal.structured_target_form,
+                    proposal.nl_hypothesis_brief or "",
+                )
+                for ref in inherited_refs:
+                    if ref.get("claim_family") and ref.get("claim_family") == fam:
+                        from ..governance.refutation_ledger import BlockedProposal
+                        blocked = BlockedProposal(code="INHERITED_REFUTATION", detail=str(ref.get("claim", ""))[:160])
+                        break
         fp = proposal_fingerprint(proposal)
         if blocked is not None:
             self.ctx["dedup_hits"] += 1

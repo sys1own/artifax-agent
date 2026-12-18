@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Artifax</title>
+  <link rel="icon" type="image/png" href="/static/assets/favicon.png">
+  <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body data-rail="collapsed">
+  <header id="topbar" role="banner">
+    <div id="topbar-left">
+      <button id="rail-toggle" type="button" aria-controls="rail" aria-expanded="false" title="Toggle Projects rail (Ctrl+B)">☰</button>
+      <h1 id="brand">
+        <img id="brand-logo" src="/static/assets/logo.png" alt="Artifax">
+        <span class="sr-only">Artifax</span>
+      </h1>
+    </div>
+    <div id="topbar-right">
+      <span id="conn-pill" class="pill" hidden>Reconnecting…</span>
+      <span id="engine-chip" class="pill">Engine: loading…</span>
+      <span id="planner-chip" class="pill">Planner today $0.00 / $0.50</span>
+      <button id="billing-btn" type="button" aria-haspopup="dialog" title="Engine and billing status">⚙</button>
+    </div>
+  </header>
+
+  <div id="banners" role="status" aria-live="polite"></div>
+
+  <div id="shell">
+    <aside id="rail-slim" aria-label="Projects quick bar">
+      <button id="slim-projects-btn" type="button" title="Expand Projects rail">
+        <span aria-hidden="true">▤</span>
+        <span id="slim-count" class="slim-badge">0</span>
+      </button>
+      <button id="slim-trash-btn" type="button" title="Trash">▣</button>
+      <div id="slim-running-dots" aria-label="Active runs"></div>
+    </aside>
+
+    <nav id="rail" aria-label="Projects">
+      <div id="rail-header">
+        <span id="rail-title">Projects</span>
+        <button id="rail-new-btn" type="button" title="Start a new project">＋</button>
+      </div>
+      <div id="rail-filters">
+        <input id="project-filter" type="search" placeholder="Filter projects…" aria-label="Filter projects">
+        <select id="status-filter" aria-label="Filter by status">
+          <option value="">All statuses</option>
+          <option value="RUNNING">Running</option>
+          <option value="CERTIFIED_GOAL">Goal certified</option>
+          <option value="CERTIFIED_PARETO">Pareto certified</option>
+          <option value="CERTIFIED_INFEASIBLE">Infeasible</option>
+          <option value="BUDGET_CAPPED">Budget reached</option>
+          <option value="PAUSED">Paused</option>
+          <option value="STALLED">Stalled</option>
+          <option value="DRAFT">Not started</option>
+        </select>
+      </div>
+      <ul id="project-list" role="list"></ul>
+      <div id="rail-footer">
+        <button id="new-project" type="button">＋ New project</button>
+      </div>
+    </nav>
+
+    <main id="workspace">
+      <section id="feed" role="log" aria-live="polite" aria-label="Conversation"></section>
+
+      <form id="composer" autocomplete="off" novalidate>
+        <div id="tag-bar" hidden>
+          <span id="tag-chip"></span>
+          <div id="intent-seg" role="radiogroup" aria-label="Tagged project intent">
+            <button type="button" class="intent-btn active" data-intent="auto" aria-pressed="true">Auto</button>
+            <button type="button" class="intent-btn" data-intent="resume" aria-pressed="false">Resume</button>
+            <button type="button" class="intent-btn" data-intent="iterate" aria-pressed="false">Iterate</button>
+            <button type="button" class="intent-btn" data-intent="ask" aria-pressed="false">Ask</button>
+          </div>
+          <span id="intent-hint" class="muted-note"></span>
+        </div>
+
+        <div id="typeahead" class="popover-menu" hidden role="listbox" aria-label="Select project to tag"></div>
+
+        <label for="directive" class="sr-only">Research / Design Directive</label>
+        <textarea
+          id="directive"
+          rows="3"
+          maxlength="8000"
+          placeholder="Describe what to design, its objectives, design variables with bounds, constraints and fixed constants. Or switch on ✦ Plan with Flash and I'll help structure it."
+        ></textarea>
+
+        <div id="composer-meta">
+          <span id="context-note">New project · no context carried over · Do not paste API keys</span>
+          <span id="char-counter">0 / 8000</span>
+        </div>
+
+        <div id="composer-tools">
+          <div id="composer-tools-left">
+            <label class="toggle-label">
+              <input id="planner-toggle" type="checkbox">
+              <span>✦ Plan with Flash</span>
+            </label>
+            <button id="budget-btn" type="button" aria-haspopup="true" aria-expanded="false">Budget: Standard $2.00 · 40 cycles ▾</button>
+            <button id="physics-btn" type="button" aria-haspopup="true" aria-expanded="false">Physics: Standard ▾</button>
+          </div>
+          <button id="send" type="submit" class="primary">Start</button>
+        </div>
+
+        <div id="budget-popover" class="popover-panel" hidden>
+          <div class="pop-title">Run Budget Cap</div>
+          <div id="budget-preset-list"></div>
+          <div id="budget-custom-fields" hidden>
+            <label>Max USD <input id="custom-usd" type="number" step="0.01" min="0.05" max="25" value="1.00"></label>
+            <label>Max cycles <input id="custom-cycles" type="number" step="1" min="1" max="200" value="12"></label>
+            <label>Max wall s <input id="custom-wall" type="number" step="60" min="60" max="86400" value="1800"></label>
+          </div>
+          <div class="pop-note">Hard caps are enforced before every model request.</div>
+        </div>
+
+        <div id="physics-popover" class="popover-panel" hidden>
+          <div class="pop-title">Physics Profile</div>
+          <div id="physics-option-list"></div>
+          <div id="physics-note" class="pop-note">Standard verified physics.</div>
+        </div>
+      </form>
+    </main>
+
+    <aside id="inspector" role="dialog" aria-modal="true" aria-labelledby="insp-title" hidden>
+      <div id="insp-header">
+        <div id="insp-title-wrap">
+          <h2 id="insp-title">Project</h2>
+          <div id="insp-badges"></div>
+        </div>
+        <div id="insp-actions">
+          <button id="insp-tag-btn" type="button">Tag</button>
+          <button id="insp-close-btn" type="button" aria-label="Close inspector">✕</button>
+        </div>
+      </div>
+      <div id="insp-tabs" role="tablist">
+        <button id="tab-dossier" type="button" role="tab" aria-selected="true" data-tab="dossier">Design Dossier</button>
+        <button id="tab-progress" type="button" role="tab" aria-selected="false" data-tab="progress">Progress Log</button>
+        <button id="tab-pareto" type="button" role="tab" aria-selected="false" data-tab="pareto">Pareto &amp; Simulate</button>
+        <button id="tab-audit" type="button" role="tab" aria-selected="false" data-tab="audit">Audit &amp; Export</button>
+      </div>
+      <div id="insp-body"></div>
+    </aside>
+  </div>
+
+  <dialog id="confirm-dialog"></dialog>
+  <dialog id="billing-dialog"></dialog>
+  <div id="toasts" aria-live="assertive"></div>
+
+  <script src="/static/vendor/marked.min.js"></script>
+  <script src="/static/vendor/katex/katex.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,218 @@
+"""Subprocess / thread worker entry point for background Artifax runs (§4.1)."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from hypo_verify.llm.errors import redact_secrets
+
+from ..schemas.budget import BudgetLimits, ModelPricingRate
+from ..schemas.errors import ArtifaxError, ExitCode
+from ..schemas.falsum_envelope import BudgetExceededAbort
+from ..service import ART
+from ..service.assemble import assemble_fsm
+from ..service.lifecycle import resume_run, start_run
+from ..service.lineage import InheritedContext
+from ..service.locking import CancelFlag
+from ..service.pricing import load_pricing
+from ..service.readonly import audit_workspace, status_doc
+from ..storage.state_db import utc_now
+from .project_store import ALLOWED_INTENTS
+
+__all__ = ["run_job", "main"]
+
+
+def _append_journal(ws: Path, kind: str, payload: Mapping[str, Any]) -> None:
+    art = Path(ws) / ART
+    art.mkdir(parents=True, exist_ok=True)
+    line = json.dumps({"ts": utc_now(), "kind": kind, **payload}, sort_keys=True, default=str)
+    with open(art / "events.jsonl", "a", encoding="utf-8", newline="\n") as fh:
+        fh.write(line + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _safe_audit(ws: Path) -> dict[str, Any] | None:
+    try:
+        rep = audit_workspace(ws)
+        failed = [k for k, v in rep["checks"].items() if not v]
+        return {"ok": bool(rep["passed"]), "failed": failed}
+    except Exception:
+        return None
+
+
+def _next_intents_for(verdict: str | None, *, paused: bool) -> list[str]:
+    if paused:
+        return list(ALLOWED_INTENTS["PAUSED"])
+    vmap = {
+        "GOAL_ACHIEVED_CERTIFIED": "CERTIFIED_GOAL",
+        "PARETO_CONVERGED_CERTIFIED": "CERTIFIED_PARETO",
+        "DEFINITIVE_INFEASIBILITY_CERTIFIED": "CERTIFIED_INFEASIBLE",
+        "BUDGET_EXHAUSTED_CHECKPOINTED": "BUDGET_CAPPED",
+        "STALLED_CIRCUIT_BREAKER": "STALLED",
+        "FATAL_INTEGRITY_HALT": "HALTED_INTEGRITY",
+        "FATAL_TOOLCHAIN_HALT": "HALTED_TOOLCHAIN",
+    }
+    st = vmap.get(verdict or "", "PAUSED")
+    return list(ALLOWED_INTENTS.get(st, []))
+
+
+def run_job(
+    ws: Path,
+    job: Mapping[str, Any],
+    *,
+    pricing: Mapping[str, ModelPricingRate] | None = None,
+    assembler: Callable[..., tuple[Any, Any, Any]] | None = None,
+) -> int:
+    """Execute one run or resume job described by `.artifax/web/job.json`."""
+    ws = Path(ws).resolve()
+    cancel_flag = CancelFlag(ws)
+    cancel_flag.clear()
+    intent = str(job.get("intent") or "start")
+    parent_id = job.get("parent_project_id")
+    mode = str(job.get("directive_mode") or "goal")
+    _append_journal(ws, "WEB_RUN_STARTED", {"intent": intent, "mode": mode, "parent_id": parent_id})
+
+    resolved_pricing: Mapping[str, ModelPricingRate] = pricing if pricing is not None else {}
+    if not resolved_pricing:
+        pricing_path = job.get("pricing_path")
+        if pricing_path:
+            resolved_pricing = load_pricing(pricing_path)
+        elif job.get("pricing_inline"):
+            resolved_pricing = {
+                mid: ModelPricingRate.model_validate(r) for mid, r in job["pricing_inline"].items()
+            }
+
+    inherited = None
+    inherited_path = ws / ART / "web" / "inherited_context.json"
+    if inherited_path.is_file():
+        try:
+            inherited = InheritedContext.model_validate_json(inherited_path.read_text(encoding="utf-8"))
+        except Exception:
+            inherited = None
+
+    asm = assembler or assemble_fsm
+    try:
+        if intent == "resume":
+            outcome = resume_run(
+                ws,
+                budget_overrides=job.get("budget_overrides") or {},
+                pricing=resolved_pricing,
+                provider=job.get("provider"),
+                reasoning_model=job.get("reasoning_model"),
+                fast_model=job.get("fast_model"),
+                cargo_target_dir=job.get("cargo_target_dir"),
+                cancel_check=cancel_flag,
+                inherited=inherited,
+                assembler=asm,
+                emit_web_phases=True,
+            )
+        else:
+            limits = BudgetLimits.model_validate(job["limits"])
+            outcome = start_run(
+                ws,
+                goal=job.get("goal"),
+                task_spec_raw=job.get("task_spec_raw"),
+                physics_profile=str(job.get("physics_profile") or "standard"),
+                limits=limits,
+                pricing=resolved_pricing,
+                provider=job.get("provider"),
+                reasoning_model=job.get("reasoning_model"),
+                fast_model=job.get("fast_model"),
+                cargo_target_dir=job.get("cargo_target_dir"),
+                cancel_check=cancel_flag,
+                inherited=inherited,
+                assembler=asm,
+                emit_web_phases=True,
+            )
+        spent = 0.0
+        try:
+            spent = float(status_doc(ws).get("spend_usd") or 0.0)
+        except Exception:
+            pass
+        exit_kind = "paused" if outcome.paused else ("stopped" if "USER_STOP" in outcome.reason else "finished")
+        _append_journal(
+            ws,
+            "WEB_RUN_ENDED",
+            {
+                "exit": exit_kind,
+                "run_id": outcome.run_id,
+                "verdict": None if outcome.paused else outcome.verdict,
+                "reason": redact_secrets(outcome.reason)[:200],
+                "cycles": outcome.cycles,
+                "spent_usd": round(spent, 6),
+                "audit": _safe_audit(ws),
+                "next": _next_intents_for(None if outcome.paused else outcome.verdict, paused=outcome.paused),
+            },
+        )
+        return 0 if outcome.paused else int(outcome.exit_code)
+    except BudgetExceededAbort as exc:
+        reason = "stopped by user (USER_STOP)" if exc.axis == "user_stop" else f"budget cap reached on axis {exc.axis}"
+        _append_journal(
+            ws,
+            "WEB_RUN_ENDED",
+            {
+                "exit": "stopped" if exc.axis == "user_stop" else "finished",
+                "verdict": "BUDGET_EXHAUSTED_CHECKPOINTED",
+                "reason": reason,
+                "cycles": 0,
+                "spent_usd": 0.0,
+                "audit": _safe_audit(ws),
+                "next": list(ALLOWED_INTENTS["BUDGET_CAPPED"]),
+            },
+        )
+        return int(ExitCode.EXIT_BUDGET_EXHAUSTED)
+    except ArtifaxError as exc:
+        msg = redact_secrets(f"{exc.code}: {exc.message}")[:240]
+        _append_journal(ws, "WEB_ERROR", {"code": exc.code, "message": msg, "retryable": False})
+        _append_journal(
+            ws,
+            "WEB_RUN_ENDED",
+            {
+                "exit": "crashed",
+                "verdict": None,
+                "reason": msg,
+                "cycles": 0,
+                "spent_usd": 0.0,
+                "audit": _safe_audit(ws),
+                "next": ["resume", "iterate", "ask"],
+            },
+        )
+        return int(exc.exit_code)
+    except Exception as exc:
+        msg = redact_secrets(f"{type(exc).__name__}: {exc}")[:240]
+        _append_journal(ws, "WEB_ERROR", {"code": "WORKER_ERROR", "message": msg, "retryable": True})
+        _append_journal(
+            ws,
+            "WEB_RUN_ENDED",
+            {
+                "exit": "crashed",
+                "verdict": None,
+                "reason": msg,
+                "cycles": 0,
+                "spent_usd": 0.0,
+                "audit": _safe_audit(ws),
+                "next": ["resume", "iterate", "ask"],
+            },
+        )
+        return int(ExitCode.EXIT_CLI_OR_CONFIG_ERROR)
+    finally:
+        cancel_flag.clear()
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="artifax-web-worker")
+    ap.add_argument("--workspace", required=True)
+    ap.add_argument("--job", required=True)
+    args = ap.parse_args(argv)
+    ws = Path(args.workspace).resolve()
+    job = json.loads(Path(args.job).read_text(encoding="utf-8"))
+    return run_job(ws, job)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

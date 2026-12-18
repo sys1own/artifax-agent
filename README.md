@@ -108,6 +108,7 @@ tag 0x17), `BUDGET_EXHAUSTED_CHECKPOINTED`, `STALLED_CIRCUIT_BREAKER`, `FATAL_IN
 | `artifax simulate [--point NAME=VALUE ...] [--optimize]` | Probe or optimize the active certified simulator |
 | `artifax export-sim --lang rust\|python\|cpp20 --out DIR` | Standalone simulator source (Rust crate with vendored runtime, Python oracle, C++20) |
 | `artifax audit` | Recompute every seal, hash chain and Vault bundle digest |
+| `artifax serve --projects-dir DIR` | Launch the local zero-bundler Artifax Web Workspace (requires `[web]` extra) |
 
 All commands take `--workspace DIR` (default: current directory). Standard output carries one JSON document; progress
 goes to standard error.
@@ -266,6 +267,51 @@ Unsupported classes (refused up front, never advertised): `SPATIAL_PDE_FEM`, `DI
   - `no_go_invariants.json`, `regime_compatibility.json`, `shbt_index.json`, `verification_report.json`, and `shbt_pack_manifest.json` (BLAKE3 tag `0x18`).
 - **Conditional epistemic labeling & audit:** Every `TaskSpec`, `CertifiedComponent`, `SystemModelIR`, `RunCheckpointManifest`, `PROGRESS_LOG.md`, and `DESIGN_DOSSIER.md` using SHBT logic is tagged `epistemic_scope = "CONDITIONAL_SHBT_MODEL"` with an explicit deterministic disclaimer stating that certification proves formal, mathematical, and dimensional consistency conditional on the declared sealed SHBT pack (`0x18`) and does not constitute experimental validation of SHBT. `artifax audit` verifies `shbt_pack_0x18` whenever a run used SHBT.
 
+## Artifax Web Workspace
+
+`artifax-agent` includes a zero-bundler, offline-KaTeX local web console (`artifax_agent/web/`, `artifax_agent/static/`) backed by a headless Layer-5 service package (`artifax_agent/service/`) shared with the CLI. Specification: `docs/specs/ARTIFAX_WEB_UI_SPEC.md`.
+
+### Install and launch
+
+```bash
+pip install "artifax-agent[web]"
+```
+
+```bash
+artifax serve --projects-dir ./projects --host 127.0.0.1 --port 8000 \
+  --provider deepseek --pricing ./pricing.json
+```
+
+Optional flags: `--reasoning-model`, `--fast-model`, `--cargo-target-dir`, `--runner process|thread` (default `process`), `--max-concurrent-runs` (default `2`), `--planner-max-cost-usd` (default `0.50` per UTC day), `--allow-host`, `--open`.
+
+### Key capabilities
+
+- **Research / Design Directive composer:** Replaces legacy hypothesis framing with structured SI design directives, budget presets (`quick` / `standard` / `deep` / `custom`, capped by `ARTIFAX_WEB_MAX_RUN_USD`, default `$25.00`), physics profile selector (`Standard` / `SHBT` / `Auto-frontier`), and IME-safe submission.
+- **Background subprocess execution and live SSE progress log:** Each run executes in an isolated subprocess (`--runner process`) with cooperative `Pause`, `Stop` (`USER_STOP` checkpoint), and `Force stop` controls. The browser streams durable journal events via `fetch` SSE (`Last-Event-ID` reconnect, 7-step phase stepper, live `$spent / $cap` meter) while keeping raw briefs, JSON payloads, Cargo compiler logs, Z3 internals, and reasoning prose strictly in the background.
+- **Artifax Flash prompt planner (`POST /api/v1/planner/plan`):** FAST-tier-only authoring assistant governed by its own daily UTC `BudgetGovernor` ledger under `<projects_dir>/.artifax-web/planner/`. Produces clarifying question chips and `TaskSpecDraft` proposals dry-run validated against `draft_to_task_spec` before handing off to **Apply to Directive Input** or **Run Directive**.
+- **Collapsible Projects rail and `@project:<id>` tagging:** Starts collapsed at 48 px (`Ctrl+B` or menu toggle expands to 300 px; overlay drawer below 900 px). Clicking a project card tags `@project:<id>` with client-visible `Auto` intent resolution (`Resume` continues in place with budget-only overrides; `Iterate` creates an audit-gated Linked Revision child project leaving the parent sealed and untouched; `Ask` supports zero-token slash commands `/status`, `/audit`, `/dossier`, `/log`, `/pareto`, `/probe`, `/export` and read-only grounded Q&A).
+- **On-demand Project Inspector:** Four tabs — `Design Dossier` (sanitized Markdown + offline KaTeX rendered via CSSOM `katex.render()` under strict CSP), `Progress Log`, `Pareto & Simulate` (inline `<canvas>` scatter + zero-token native point probe), and `Audit & Export` (BLAKE3 integrity badge + lineage verification).
+- **Fail-closed exports:** Project bundle (`bundle.zip`, SQLite online backup snapshot, round-trippable with `artifax audit`) and standalone polyglot simulator (`sim.zip?lang=rust|python|cpp20`, refused unless `*_CERTIFIED` and `audit` passes, with `allow_unverified=true` overriding verdict only). Both stream through `hypo_verify.research.zip_export.write_scanned_zip` and fail closed with `409 EXPORT_BLOCKED` on any secret or host-path leak.
+
+### Security model and CLI interoperability
+
+- **Env-only credentials:** Provider API keys are read strictly from the launching server environment (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`). No route accepts or persists API keys over HTTP.
+- **Access control and browser hardening:** Localhost bind by default (`127.0.0.1`); binding to a non-loopback host without `ARTIFAX_API_TOKEN` exits `5`. When `ARTIFAX_API_TOKEN` is set, all `/api/v1/*` routes (including SSE and ZIP downloads, excluding `/api/v1/health`) require `Authorization: Bearer <token>`. Enforces Host allow-list (`421`), Origin CSRF check (`403`), JSON-only mutations (`415`), strict CSP (`default-src 'none'; script-src 'self'; style-src 'self'; ...`, zero `unsafe-inline` / `unsafe-eval`, zero external CDN URLs), and symlink/path-traversal containment.
+- **CLI and Web interoperability:** Every project directory under `--projects-dir` is a standard `artifax -w <dir>` workspace. CLI workspaces copied into `--projects-dir` are adopted automatically; web-created projects run with `artifax status`, `resume`, `simulate`, `export-sim`, and `audit` unchanged. Adding or removing `.artifax/web/**` never affects `0x16` seals or `artifax audit`.
+
+### Web Workspace verification results (measured in this session)
+
+- **Offline unit, security, legacy-purge, and Playwright browser suite (`tests/artifax/web/`):** 40 passed (0 console errors, 0 CSP violations, 0 external network requests, 0 legacy UI terms across static assets and Python string literals, exact 30-route inventory, `node --check` + `node --test` pure JS suite green, wheel packaging verified with all 30 files under `artifax_agent/static/**`).
+- **Full repository offline gates (`PYTHONUTF8` unset):** `cargo test --workspace --release` 94 passed; `ruff check --select F821,PLW1514` clean; parallel lane `pytest -m "not live and not serial" -n 4` 1911 passed, 1 skipped; serial lane `pytest -m "serial and not live" -n 0` 144 passed; `tests/test_import_dag.py` + `tests/test_frozen_core.py` 87 passed with empty diff on `hypo_verify/` and `tests/frozen_core_manifest.json`.
+- **Live end-to-end DeepSeek Web UI verification (`artifax serve --runner process`, `deepseek-v4-pro` / `deepseek-flash`, Playwright):**
+
+| Check | Measured result |
+|---|---|
+| Flash Prompt Planner (`POST /api/v1/planner/plan`) | Produced validated `TaskSpecDraft` proposal for 2-stage cryogenic wall; 2 Flash calls (`draft` + tagged `ask`), `$0.004268` |
+| Live subprocess run via browser SSE | `PARETO_CONVERGED_CERTIFIED` in 4 cycles (`32,369` in / `9,028` out tokens, `$0.033185`); 43 projected log lines; mid-run page reload reconnected cleanly with 0 duplicates |
+| Inspector, Audit, Simulate & Exports | Dossier rendered (3,267 chars, 0 console/CSP errors); Inspector audit + CLI `artifax audit` exit `0`; zero-token simulator probe passed; downloaded valid `bundle.zip` (9 files) and `sim.zip` (`python`, 6 files) |
+| `@project:<id>` tagging & total spend | Tagged project in collapsible rail, ran `/status`, `/audit` (0 tokens) and grounded Flash `Ask`; parent audit stayed green; total live spend **`$0.037453`** USD |
+
 ## Layout
 
 ```
@@ -284,10 +330,13 @@ artifax_agent/
   consistency/  layer 3          Level 1-4 gates, pipeline, infeasibility prover
   control/      layer 4          bottlenecks, cycle brief, two-stage LLM agent, termination, FSM
   docs_writer/  layer 5          PROGRESS_LOG.md, DESIGN_DOSSIER.md, reporter
-  cli.py        layer 5          artifax command line
+  service/      layer 5          headless lifecycle, locking, pricing, readonly queries, lineage (shared by CLI & Web)
+  web/          layer 5          FastAPI server, project store, subprocess run manager, SSE bridge, Flash planner, exports
+  static/       packaged data    zero-bundler offline SPA (index.html, app.js, styles.css, logo, vendored marked + KaTeX)
+  cli.py        layer 5          artifax command line (incl. artifax serve)
 crates/artifax_sim_runtime/      precompiled simulator runtime (#![forbid(unsafe_code)])
 scripts/                         5-stage SHBT verification harness (verify_shbt_pack.py)
-tests/                           Falsum suite, frozen-core and DAG gates, tests/artifax (M1-M5, ADV-01..08, shbt/)
+tests/                           Falsum suite, frozen-core and DAG gates, tests/artifax (M1-M5, ADV-01..08, shbt/, web/)
 ```
 
 ## License

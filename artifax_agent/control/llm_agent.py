@@ -110,13 +110,18 @@ class _RoleHook:
     """Budget hook bound to one outer-agent role: every wire request reserves scope OUTER_AGENT with that role."""
     default_scope = "OUTER_AGENT"
 
-    def __init__(self, governor: Any, role: str, cycle_id: int) -> None:
+    def __init__(self, governor: Any, role: str, cycle_id: int,
+                 cancel_check: Callable[[], str | None] | None = None) -> None:
         self.governor, self.role, self.cycle_id = governor, role, cycle_id
+        self.cancel_check = cancel_check
         self.reservations: list[str] = []
 
     def reserve(self, *, scope: str, cycle_id: int, model_id: str, prompt_tokens_est: int,
                 max_output_tokens: int) -> str:
         del scope, cycle_id
+        if self.cancel_check is not None and self.cancel_check() == "stop":
+            from ..schemas.falsum_envelope import BudgetExceededAbort
+            raise BudgetExceededAbort("user_stop", 0.0, 0.0, "stopped by user (USER_STOP)")
         rid = self.governor.reserve(scope="OUTER_AGENT", cycle_id=self.cycle_id, model_id=model_id,
                                     prompt_tokens_est=prompt_tokens_est, max_output_tokens=max_output_tokens,
                                     role=self.role)
@@ -144,10 +149,11 @@ class OuterLLMAgent:
     diagnostics: Callable[[str, dict[str, Any]], None] | None = None
     calls: list[CallRecord] = field(default_factory=list)
     projection_failures: dict[str, int] = field(default_factory=dict)
+    cancel_check: Callable[[], str | None] | None = None
 
     # --------------------------------------------------------------------------------------------------- clients
     def _client(self, model: str, tier: Tier, role: str, cycle_id: int) -> Any:
-        hook = _RoleHook(self.governor, role, cycle_id)
+        hook = _RoleHook(self.governor, role, cycle_id, cancel_check=self.cancel_check)
         if self.tiers.provider == "deepseek" and self.tiers.transport is None:
             return DeepSeekChatClient(tier=tier, api_key=self.tiers.api_key, model=model,
                                       base_url=self.tiers.base_url, budget_hook=hook)

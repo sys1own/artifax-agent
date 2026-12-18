@@ -22,7 +22,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "pytest-timeout>=2.3", "pytest-xdist>=3.6", "hypothesis>=6.100", "ruff"]
+web = ["fastapi>=0.115,<1", "uvicorn>=0.30"]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "pytest-timeout>=2.3", "pytest-xdist>=3.6", "hypothesis>=6.100", "ruff", "fastapi>=0.115,<1", "uvicorn>=0.30"]
 
 [project.scripts]
 artifax = "artifax_agent.cli:main"
@@ -37,6 +38,7 @@ python-packages = ["hypo_verify", "artifax_agent"]
 include = [
     { path = "artifax_agent/storage/schema.sql", format = ["sdist", "wheel"] },
     { path = "artifax_agent/data/shbt_pack/**", format = ["sdist", "wheel"] },
+    { path = "artifax_agent/static/**", format = ["sdist", "wheel"] },
 ]
 
 [tool.pytest.ini_options]
@@ -52,6 +54,8 @@ markers = [
     "serial: load-sensitive timing or solver-budget tests executed in the serial lane (-n 0)",
     "xdist_group(name): group tests onto the same pytest-xdist worker when using --dist loadgroup",
     "cargo: tests that compile a synthesized simulator crate with the local Rust toolchain",
+    "browser: Playwright real-browser offline smoke tests",
+    "slow: slower tests such as wheel packaging or subprocess SIGKILL recovery",
 ]
 
 [tool.ruff.lint]

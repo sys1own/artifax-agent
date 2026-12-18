@@ -126,18 +126,39 @@ def block_e(phase: str, directive: str) -> str:
 
 def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Mapping[str, Any]],
                 bottlenecks: Sequence[Bottleneck], refutations: Sequence[RefutationEntry], phase: str, directive: str,
-                l3_notes: Iterable[str] = (), shbt_context: str | None = None) -> CycleBrief:
+                l3_notes: Iterable[str] = (), shbt_context: str | None = None,
+                inherited: Any = None) -> CycleBrief:
     a = block_a(task)
     if estimate_tokens(a) > BLOCK_CAPS["A"]:
         raise ConfigError("PINNED_SPINE_OVER_CAP", "the locked TaskSpec spine exceeds its 1,200-token pinned block")
+    b_text = block_b(ir, front)
+    d_text = block_d(refutations)
+    if inherited is not None:
+        extra_b: list[str] = []
+        receipts = getattr(inherited, "vault_receipts", None) or []
+        if receipts:
+            extra_b.append("Previously certified parent components (re-verify required):")
+            for r in receipts[:8]:
+                extra_b.append(f"- {r.get('component_id', '?')} (vault {str(r.get('vault_run_id', ''))[:12]})")
+        refs = getattr(inherited, "refutations", None) or []
+        if refs:
+            extra_b.append("Carried-over parent refutations (advisory):")
+            for r in refs[:12]:
+                extra_b.append(f"- {r.get('subsystem', '?')}: {str(r.get('claim', ''))[:100]} at {r.get('witness', {})}")
+        if extra_b:
+            b_text = b_text + "\n" + "\n".join(extra_b[:20])
+        hints = getattr(inherited, "design_hints", None) or {}
+        if hints:
+            hint_str = ", ".join(f"{k}={v:.6g}" for k, v in sorted(hints.items()))
+            d_text = d_text + f"\nParent starting-point hints (advisory only): {hint_str}"
     c_text = block_c(bottlenecks, l3_notes)
     if shbt_context and task.physics_profile != "STANDARD":
         shbt_slice = _fit(shbt_context, 900)
         # Keep Block C (including the <=900-token SHBT slice) within its cap so total brief stays <= 6,000 tokens
         c_cap = max(300, BLOCK_CAPS["C"] - estimate_tokens(shbt_slice))
         c_text = _fit(c_text, c_cap) + "\n" + shbt_slice
-    blocks = {"A": a, "B": _fit(block_b(ir, front), BLOCK_CAPS["B"]),
-              "C": _fit(c_text, BLOCK_CAPS["C"]), "D": _fit(block_d(refutations), BLOCK_CAPS["D"]),
+    blocks = {"A": a, "B": _fit(b_text, BLOCK_CAPS["B"]),
+              "C": _fit(c_text, BLOCK_CAPS["C"]), "D": _fit(d_text, BLOCK_CAPS["D"]),
               "E": _fit(block_e(phase, directive), BLOCK_CAPS["E"])}
     brief = CycleBrief(blocks)
     if brief.tokens > MAX_BRIEF_TOKENS:  # unreachable with the caps above; kept as a fail-closed guard

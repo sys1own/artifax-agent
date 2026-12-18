@@ -179,7 +179,7 @@ _AX_LAYERS = {
     "falsum_seam": 2, "composition": 2, "sim": 2,
     "governance": 3, "consistency": 3,
     "control": 4,
-    "docs_writer": 5, "cli": 5, "__main__": 5,
+    "docs_writer": 5, "cli": 5, "__main__": 5, "service": 5, "web": 5,
 }
 _AX_MODULE_LAYERS = {
     "artifax_agent.extensions.shbt.loader": 1,

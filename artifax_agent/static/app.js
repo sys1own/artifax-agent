@@ -1,0 +1,2128 @@
+'use strict';
+
+(function () {
+  // ========================================================================= Pure helpers (unit-tested in Node)
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  var FAILURE_TEXT_RE = /^(request failed:|planner failed|run failed|invalid timeout:|error:|401 |403 |429 |500 |502 |503 )/i;
+
+  function isRunnablePrompt(text) {
+    var t = String(text || '').trim();
+    if (!t) return false;
+    return !FAILURE_TEXT_RE.test(t);
+  }
+
+  function stripProjectTag(text) {
+    return String(text || '').replace(/@project:[a-z0-9][a-z0-9_-]{1,63}/gi, '').replace(/\s{2,}/g, ' ').trim();
+  }
+
+  var RESUMABLE_STATUSES = { PAUSED: true, BUDGET_CAPPED: true };
+  var INTERROGATIVE_RE = /^(what|why|how|when|where|which|who|is|are|was|were|did|does|do|can|could|show|explain|list)\b/i;
+
+  function resolveAutoIntent(text, status) {
+    var t = stripProjectTag(text);
+    if (!t && RESUMABLE_STATUSES[status]) return 'resume';
+    if (t.startsWith('/') || t.endsWith('?') || INTERROGATIVE_RE.test(t)) return 'ask';
+    if (status === 'RUNNING') return 'ask';
+    return 'iterate';
+  }
+
+  var ALLOWED_TAGS = {
+    a: true, b: true, blockquote: true, br: true, code: true, del: true, em: true,
+    h1: true, h2: true, h3: true, h4: true, h5: true, h6: true, hr: true, i: true,
+    li: true, ol: true, p: true, pre: true, span: true, strong: true, sub: true,
+    sup: true, table: true, tbody: true, td: true, th: true, thead: true, tr: true, ul: true
+  };
+  var SAFE_HREF_RE = /^(https?:|mailto:|#)/i;
+
+  function sanitizeHtml(html) {
+    // Strip dangerous blocks completely
+    var out = String(html || '')
+      .replace(/<(script|style|iframe|object|embed|svg|math|form|input|button|textarea|select)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+      .replace(/<(script|style|iframe|object|embed|svg|math|img|link|meta|base)\b[^>]*\/?>/gi, '');
+
+    if (typeof document !== 'undefined' && document.createElement) {
+      var tpl = document.createElement('template');
+      tpl.innerHTML = out;
+      var walk = function (node) {
+        var children = Array.from(node.childNodes);
+        for (var i = 0; i < children.length; i++) {
+          var ch = children[i];
+          if (ch.nodeType === 1) {
+            var tag = ch.tagName.toLowerCase();
+            if (!ALLOWED_TAGS[tag]) {
+              var txt = document.createTextNode(ch.textContent || '');
+              node.replaceChild(txt, ch);
+              continue;
+            }
+            var attrs = Array.from(ch.attributes);
+            for (var j = 0; j < attrs.length; j++) {
+              var an = attrs[j].name.toLowerCase();
+              var av = attrs[j].value || '';
+              if (an === 'href' && tag === 'a' && SAFE_HREF_RE.test(av.trim())) {
+                ch.setAttribute('target', '_blank');
+                ch.setAttribute('rel', 'noopener noreferrer');
+              } else if (an === 'class' && /^[a-z0-9 _-]+$/i.test(av)) {
+                // keep safe class names
+              } else {
+                ch.removeAttribute(attrs[j].name);
+              }
+            }
+            walk(ch);
+          }
+        }
+      };
+      walk(tpl.content);
+      return tpl.innerHTML;
+    }
+
+    // String-level fallback for Node unit tests
+    out = out.replace(/<(\/?)([a-zA-Z0-9:-]+)([^>]*)>/g, function (_, slash, tag, attrs) {
+      var t = tag.toLowerCase();
+      if (!ALLOWED_TAGS[t]) return '';
+      if (slash) return '</' + t + '>';
+      if (t === 'a') {
+        var m = /href\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs || '');
+        var href = m ? (m[1] || m[2] || '').trim() : '';
+        if (SAFE_HREF_RE.test(href)) {
+          return '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">';
+        }
+        return '<a>';
+      }
+      return '<' + t + '>';
+    });
+    return out;
+  }
+
+  var TEX_SYMBOLS = {
+    alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', eps: 'ε', zeta: 'ζ',
+    eta: 'η', theta: 'θ', lambda: 'λ', mu: 'μ', nu: 'ν', pi: 'π', rho: 'ρ', sigma: 'σ',
+    tau: 'τ', phi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω', Delta: 'Δ', Sigma: 'Σ', Omega: 'Ω',
+    times: '×', cdot: '·', pm: '±', le: '≤', leq: '≤', ge: '≥', geq: '≥', ne: '≠', neq: '≠',
+    approx: '≈', infty: '∞', to: '→', rightarrow: '→', partial: '∂', nabla: '∇'
+  };
+
+  function texFallback(tex) {
+    var s = String(tex || '');
+    s = s.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)');
+    s = s.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
+    s = s.replace(/\\([A-Za-z]+)/g, function (_, w) {
+      return TEX_SYMBOLS[w] || w;
+    });
+    return s.replace(/[{}]/g, '').trim();
+  }
+
+  function renderMathExpr(expr, displayMode) {
+    var k = typeof window !== 'undefined' ? window.katex : null;
+    if (k && typeof k.renderToString === 'function') {
+      try {
+        return k.renderToString(expr, {
+          displayMode: !!displayMode,
+          throwOnError: true,
+          trust: false,
+          maxExpand: 1000,
+          maxSize: 50
+        });
+      } catch (_e) {
+        return '<span class="math-fallback">' + esc(texFallback(expr)) + '</span>';
+      }
+    }
+    return '<span class="math-fallback">' + esc(texFallback(expr)) + '</span>';
+  }
+
+  function renderMarkdownInto(container, md) {
+    var text = String(md || '');
+    var codeSlots = [];
+    text = text.replace(/```[\s\S]*?```/g, function (m) {
+      var idx = codeSlots.length;
+      codeSlots.push(m);
+      return '\uE000C' + idx + '\uE001';
+    });
+    text = text.replace(/`[^`\n]+`/g, function (m) {
+      var idx = codeSlots.length;
+      codeSlots.push(m);
+      return '\uE000C' + idx + '\uE001';
+    });
+
+    var mathSlots = [];
+    function parkMath(expr, display) {
+      var idx = mathSlots.length;
+      mathSlots.push({ expr: expr, display: display });
+      return '\uE000M' + idx + '\uE001';
+    }
+
+    text = text.replace(/\$\$([\s\S]+?)\$\$/g, function (_, e) { return parkMath(e.trim(), true); });
+    text = text.replace(/\\\[([\s\S]+?)\\\]/g, function (_, e) { return parkMath(e.trim(), true); });
+    text = text.replace(/\\\(([\s\S]+?)\\\)/g, function (_, e) { return parkMath(e.trim(), false); });
+    text = text.replace(/(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, function (full, pre, inner) {
+      if (/^\d+(?:[.,]\d+)?(?:\s|$)/.test(inner) && !/[\\^_=+\-*/<>a-zA-Z]/.test(inner)) {
+        return full;
+      }
+      return pre + parkMath(inner.trim(), false);
+    });
+
+    text = text.replace(/\uE000C(\d+)\uE001/g, function (_, i) { return codeSlots[Number(i)]; });
+
+    var rawHtml;
+    var mk = typeof window !== 'undefined' ? window.marked : null;
+    if (mk && typeof mk.parse === 'function') {
+      rawHtml = mk.parse(text, { gfm: true, breaks: false });
+    } else {
+      rawHtml = '<p>' + esc(text).replace(/\n/g, '<br>') + '</p>';
+    }
+
+    var safeHtml = sanitizeHtml(rawHtml);
+    safeHtml = safeHtml.replace(/\uE000M(\d+)\uE001/g, function (_, i) {
+      return '<span class="katex-slot" data-kidx="' + i + '"></span>';
+    });
+    container.innerHTML = safeHtml;
+
+    var k = typeof window !== 'undefined' ? window.katex : null;
+    var slots = container.querySelectorAll('span.katex-slot');
+    for (var i = 0; i < slots.length; i++) {
+      var el = slots[i];
+      var slot = mathSlots[Number(el.getAttribute('data-kidx'))];
+      if (!slot) continue;
+      if (k && typeof k.render === 'function') {
+        try {
+          k.render(slot.expr, el, {
+            displayMode: !!slot.display,
+            throwOnError: true,
+            trust: false,
+            maxExpand: 1000,
+            maxSize: 50
+          });
+          continue;
+        } catch (_e) {}
+      }
+      el.className = 'math-fallback';
+      el.textContent = texFallback(slot.expr);
+    }
+  }
+
+  function renderMarkdown(md) {
+    var text = String(md || '');
+    var codeSlots = [];
+    // Park fenced code blocks and inline code before math extraction
+    text = text.replace(/```[\s\S]*?```/g, function (m) {
+      var idx = codeSlots.length;
+      codeSlots.push(m);
+      return '\uE000C' + idx + '\uE001';
+    });
+    text = text.replace(/`[^`\n]+`/g, function (m) {
+      var idx = codeSlots.length;
+      codeSlots.push(m);
+      return '\uE000C' + idx + '\uE001';
+    });
+
+    var mathSlots = [];
+    function parkMath(expr, display) {
+      var idx = mathSlots.length;
+      mathSlots.push({ expr: expr, display: display });
+      return '\uE000M' + idx + '\uE001';
+    }
+
+    text = text.replace(/\$\$([\s\S]+?)\$\$/g, function (_, e) { return parkMath(e.trim(), true); });
+    text = text.replace(/\\\[([\s\S]+?)\\\]/g, function (_, e) { return parkMath(e.trim(), true); });
+    text = text.replace(/\\\(([\s\S]+?)\\\)/g, function (_, e) { return parkMath(e.trim(), false); });
+    // Inline $...$ heuristic: avoid currency like "$1.50 and $2"
+    text = text.replace(/(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, function (full, pre, inner) {
+      if (/^\d+(?:[.,]\d+)?(?:\s|$)/.test(inner) && !/[\\^_=+\-*/<>a-zA-Z]/.test(inner)) {
+        return full;
+      }
+      return pre + parkMath(inner.trim(), false);
+    });
+
+    // Restore code slots before marked parses them
+    text = text.replace(/\uE000C(\d+)\uE001/g, function (_, i) { return codeSlots[Number(i)]; });
+
+    var rawHtml;
+    var mk = typeof window !== 'undefined' ? window.marked : null;
+    if (mk && typeof mk.parse === 'function') {
+      rawHtml = mk.parse(text, { gfm: true, breaks: false });
+    } else {
+      rawHtml = '<p>' + esc(text).replace(/\n/g, '<br>') + '</p>';
+    }
+
+    var safeHtml = sanitizeHtml(rawHtml);
+    return safeHtml.replace(/\uE000M(\d+)\uE001/g, function (_, i) {
+      var slot = mathSlots[Number(i)];
+      return slot ? renderMathExpr(slot.expr, slot.display) : '';
+    });
+  }
+
+  function parseSseBuffer(state, chunk) {
+    state.buf += String(chunk || '').replace(/\r\n/g, '\n');
+    var events = [];
+    var sepIdx;
+    while ((sepIdx = state.buf.indexOf('\n\n')) !== -1) {
+      var block = state.buf.slice(0, sepIdx);
+      state.buf = state.buf.slice(sepIdx + 2);
+      if (!block.trim()) continue;
+      var evType = 'message';
+      var evId = null;
+      var dataLines = [];
+      var lines = block.split('\n');
+      for (var i = 0; i < lines.length; i++) {
+        var ln = lines[i];
+        if (ln.startsWith(':')) continue;
+        if (ln.startsWith('event:')) evType = ln.slice(6).trim();
+        else if (ln.startsWith('id:')) evId = ln.slice(3).trim();
+        else if (ln.startsWith('data:')) dataLines.push(ln.slice(5).trimStart());
+      }
+      if (dataLines.length > 0) {
+        events.push({ event: evType, id: evId, data: dataLines.join('\n') });
+      }
+    }
+    return events;
+  }
+
+  function dedupeEid(seenSet, eid) {
+    if (!eid) return true;
+    if (seenSet.has(eid)) return false;
+    seenSet.add(eid);
+    return true;
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      esc: esc,
+      isRunnablePrompt: isRunnablePrompt,
+      stripProjectTag: stripProjectTag,
+      resolveAutoIntent: resolveAutoIntent,
+      sanitizeHtml: sanitizeHtml,
+      texFallback: texFallback,
+      renderMathExpr: renderMathExpr,
+      renderMarkdown: renderMarkdown,
+      parseSseBuffer: parseSseBuffer,
+      dedupeEid: dedupeEid
+    };
+  }
+
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return;
+  }
+
+  // ========================================================================= Browser SPA state & DOM bindings
+  var $ = function (id) { return document.getElementById(id); };
+
+  var STEPS = [
+    { key: 'understand', label: '1 Understand' },
+    { key: 'diagnose', label: '2 Diagnose' },
+    { key: 'propose', label: '3 Propose' },
+    { key: 'verify', label: '4 Verify' },
+    { key: 'integrate', label: '5 Integrate' },
+    { key: 'simulate', label: '6 Simulate' },
+    { key: 'evaluate', label: '7 Evaluate' }
+  ];
+
+  var EXAMPLE_DIRECTIVES = [
+    {
+      label: 'Cryogenic insulation wall',
+      text: 'Design a two-stage steady-state cryogenic insulation wall separating 77 K and 300 K across thicknesses d_1 in [0.01, 0.15] m and d_2 in [0.01, 0.15] m with conductivities k_1 = 0.03 W/(m*K) and k_2 = 0.08 W/(m*K). Minimize total heat flux q_flux [W/m^2] and total thickness d_tot [m] subject to q_flux <= 150 W/m^2 and d_tot <= 0.25 m.'
+    },
+    {
+      label: 'Radiative-convective heat sink',
+      text: 'Design a flat-plate radiative-convective heat sink rejecting Q = 120 W into ambient T_a = 300 K with plate area A in [0.05, 0.40] m^2 and emissivity eps in [0.2, 0.95], convective coefficient h = 12 W/(m^2*K), Stefan-Boltzmann constant sigma = 5.670374419e-8 W/(m^2*K^4). Minimize surface temperature T_s [K] and area A [m^2] subject to T_s <= 385 K.'
+    },
+    {
+      label: 'Cantilever wing spar',
+      text: 'Design a hollow rectangular beam spar of length L = 2.0 m carrying tip load F = 800 N with width b in [0.03, 0.10] m and height h in [0.04, 0.14] m, material density rho = 1600 kg/m^3, yield strength sigma_y = 350e6 Pa. Minimize mass m_spar [kg] subject to peak bending stress sigma_max <= 175e6 Pa.'
+    }
+  ];
+
+  var state = {
+    config: null,
+    capabilities: null,
+    projects: [],
+    skipped: [],
+    taggedId: sessionStorage.getItem('artifax.tag') || null,
+    intentChoice: 'auto',
+    budgetPreset: 'standard',
+    physicsProfile: 'standard',
+    plannerOn: localStorage.getItem('artifax.planner') === '1',
+    plannerMessages: [],
+    pendingDraft: null,
+    inspectorId: null,
+    inspectorTab: 'dossier',
+    inspectorOpener: null,
+    activeStreams: {},
+    seenEids: {},
+    runCards: {},
+    lastEids: {},
+    token: sessionStorage.getItem('artifax.token') || null,
+    online: true
+  };
+
+  function getAuthHeaders(isJson) {
+    var h = {};
+    if (isJson) h['Content-Type'] = 'application/json';
+    if (state.token) h['Authorization'] = 'Bearer ' + state.token;
+    return h;
+  }
+
+  function promptForToken() {
+    return new Promise(function (resolve) {
+      var dlg = $('confirm-dialog');
+      dlg.innerHTML = '';
+      var title = document.createElement('h3');
+      title.textContent = 'Access token required';
+      var p = document.createElement('p');
+      p.className = 'muted-note';
+      p.textContent = 'This Artifax server requires ARTIFAX_API_TOKEN. Enter the bearer token for this session:';
+      var inp = document.createElement('input');
+      inp.type = 'password';
+      inp.style.width = '100%';
+      inp.autocomplete = 'off';
+      var acts = document.createElement('div');
+      acts.className = 'dialog-actions';
+      var cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.textContent = 'Cancel';
+      var okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'primary';
+      okBtn.textContent = 'Save token';
+      acts.appendChild(cancelBtn);
+      acts.appendChild(okBtn);
+      dlg.appendChild(title);
+      dlg.appendChild(p);
+      dlg.appendChild(inp);
+      dlg.appendChild(acts);
+      cancelBtn.addEventListener('click', function () { dlg.close(); resolve(false); });
+      okBtn.addEventListener('click', function () {
+        var v = inp.value.trim();
+        if (v) {
+          state.token = v;
+          sessionStorage.setItem('artifax.token', v);
+        }
+        dlg.close();
+        resolve(!!v);
+      });
+      dlg.showModal();
+      inp.focus();
+    });
+  }
+
+  async function api(path, opts) {
+    opts = opts || {};
+    var method = opts.method || 'GET';
+    var hasBody = opts.body !== undefined;
+    var headers = Object.assign(getAuthHeaders(hasBody), opts.headers || {});
+    var res = await fetch(path, {
+      method: method,
+      headers: headers,
+      body: hasBody ? JSON.stringify(opts.body) : undefined
+    });
+    if (res.status === 401 && !opts._retriedAuth) {
+      var got = await promptForToken();
+      if (got) {
+        opts._retriedAuth = true;
+        return api(path, opts);
+      }
+    }
+    if (res.status === 304) return { notModified: true };
+    var data = null;
+    try { data = await res.json(); } catch (_e) { data = null; }
+    if (!res.ok) {
+      var det = (data && data.detail) || {};
+      var err = new Error(det.message || ('HTTP ' + res.status));
+      err.status = res.status;
+      err.code = det.code || 'HTTP_ERROR';
+      err.detail = det;
+      throw err;
+    }
+    return data;
+  }
+
+  async function downloadBlob(url, fallbackName) {
+    var res = await fetch(url, { headers: getAuthHeaders(false) });
+    if (res.status === 401) {
+      var got = await promptForToken();
+      if (got) return downloadBlob(url, fallbackName);
+    }
+    if (!res.ok) {
+      var det = null;
+      try { det = (await res.json()).detail; } catch (_e) {}
+      var msg = (det && det.message) || ('Export failed (HTTP ' + res.status + ')');
+      showToast(msg, 'error');
+      return;
+    }
+    var blob = await res.blob();
+    var cd = res.headers.get('content-disposition') || '';
+    var m = /filename="?([^";]+)"?/i.exec(cd);
+    var fname = (m && m[1]) || fallbackName;
+    var a = document.createElement('a');
+    var objUrl = URL.createObjectURL(blob);
+    a.href = objUrl;
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(objUrl); }, 2000);
+    showToast('Downloaded ' + fname);
+  }
+
+  function showToast(text, kind, actionLabel, actionFn) {
+    var box = $('toasts');
+    var t = document.createElement('div');
+    t.className = 'toast';
+    var sp = document.createElement('span');
+    sp.textContent = text;
+    t.appendChild(sp);
+    if (actionLabel && actionFn) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'small';
+      btn.textContent = actionLabel;
+      btn.addEventListener('click', function () {
+        actionFn();
+        t.remove();
+      });
+      t.appendChild(btn);
+    }
+    box.appendChild(t);
+    setTimeout(function () { t.remove(); }, actionLabel ? 8000 : 4500);
+  }
+
+  function scrollFeed() {
+    var f = $('feed');
+    f.scrollTop = f.scrollHeight;
+  }
+
+  function addMessage(role, text, opts) {
+    opts = opts || {};
+    var div = document.createElement('div');
+    div.className = 'msg ' + role + (opts.extraClass ? ' ' + opts.extraClass : '');
+    var head = document.createElement('div');
+    head.className = 'msg-head';
+    var who = document.createElement('span');
+    who.textContent = opts.label || (role === 'user' ? 'You' : role === 'error' ? 'Error' : 'Artifax');
+    head.appendChild(who);
+    if (opts.meta) {
+      var m = document.createElement('span');
+      m.textContent = opts.meta;
+      head.appendChild(m);
+    }
+    div.appendChild(head);
+    var body = document.createElement('div');
+    if (opts.markdown) {
+      body.className = 'md';
+      renderMarkdownInto(body, text);
+    } else {
+      body.textContent = text;
+    }
+    div.appendChild(body);
+    $('feed').appendChild(div);
+    scrollFeed();
+    return div;
+  }
+
+  function renderWelcome() {
+    var feed = $('feed');
+    if (feed.children.length > 0) return;
+    var card = document.createElement('div');
+    card.className = 'msg system';
+    var h = document.createElement('div');
+    h.className = 'msg-head';
+    h.textContent = 'Artifax Workspace';
+    var p = document.createElement('p');
+    p.textContent = 'Describe a multi-subsystem engineering design task with objectives, design variables, bounds, constraints, and fixed constants.';
+    var steps = document.createElement('ol');
+    steps.className = 'welcome-steps';
+    [
+      'Directive: lock SI objectives, variables, and hard constraints.',
+      'Verify: prove candidate physical models and check integration consistency.',
+      'Simulate: compile the native simulator and optimize the Pareto front.',
+      'Dossier: seal the audit trail, dossier, and standalone simulator exports.'
+    ].forEach(function (s) {
+      var li = document.createElement('li');
+      li.textContent = s;
+      steps.appendChild(li);
+    });
+    var exWrap = document.createElement('div');
+    exWrap.className = 'welcome-examples';
+    EXAMPLE_DIRECTIVES.forEach(function (ex) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'small';
+      btn.textContent = ex.label;
+      btn.addEventListener('click', function () {
+        $('directive').value = ex.text;
+        updateComposerState();
+        $('directive').focus();
+      });
+      exWrap.appendChild(btn);
+    });
+    card.appendChild(h);
+    card.appendChild(p);
+    card.appendChild(steps);
+    card.appendChild(exWrap);
+    feed.appendChild(card);
+  }
+
+  // ========================================================================= Rail collapse & project list
+  function setRailExpanded(expanded) {
+    document.body.setAttribute('data-rail', expanded ? 'expanded' : 'collapsed');
+    $('rail-toggle').setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    localStorage.setItem('artifax.rail', expanded ? 'expanded' : 'collapsed');
+  }
+
+  function initRail() {
+    var saved = localStorage.getItem('artifax.rail');
+    setRailExpanded(saved === 'expanded');
+  }
+
+  function statusBadgeClass(st) {
+    if (!st) return '';
+    if (st.indexOf('CERTIFIED') === 0) return 'ok';
+    if (st === 'RUNNING') return 'accent';
+    if (st === 'BUDGET_CAPPED' || st === 'PAUSED' || st === 'STALLED' || st === 'INIT_INTERRUPTED') return 'warn';
+    if (st.indexOf('HALTED') === 0 || st === 'UNREADABLE') return 'bad';
+    return '';
+  }
+
+  function renderProjectList() {
+    var ul = $('project-list');
+    ul.innerHTML = '';
+    $('slim-count').textContent = String(state.projects.length);
+
+    var dots = $('slim-running-dots');
+    dots.innerHTML = '';
+    var runningCount = 0;
+    state.projects.forEach(function (p) {
+      if (p.status === 'RUNNING' && runningCount < 3) {
+        var d = document.createElement('span');
+        d.className = 'run-dot';
+        d.title = 'Running: ' + p.display_name;
+        dots.appendChild(d);
+        runningCount++;
+      }
+    });
+
+    if (state.skipped.length > 0) {
+      var sk = document.createElement('li');
+      sk.className = 'muted-note';
+      sk.textContent = 'Skipped folder(s) with invalid id — rename using lowercase letters, digits, _ or -.';
+      ul.appendChild(sk);
+    }
+
+    if (state.projects.length === 0) {
+      var empty = document.createElement('li');
+      empty.className = 'muted-note';
+      empty.textContent = 'No projects yet — start by describing a design.';
+      ul.appendChild(empty);
+      return;
+    }
+
+    state.projects.forEach(function (p) {
+      var li = document.createElement('li');
+      li.className = 'pcard' + (state.taggedId === p.project_id ? ' tagged' : '');
+      li.setAttribute('data-project-id', p.project_id);
+
+      var top = document.createElement('div');
+      top.className = 'pcard-top';
+      var name = document.createElement('span');
+      name.className = 'pcard-name';
+      name.textContent = p.display_name;
+      name.title = p.project_id;
+      var badges = document.createElement('span');
+      var scopeB = document.createElement('span');
+      scopeB.className = 'badge' + (p.conditional_shbt ? ' warn' : '');
+      scopeB.textContent = p.conditional_shbt ? (p.scope + ' ⚠') : p.scope;
+      if (p.conditional_shbt) scopeB.title = 'CONDITIONAL_SHBT_MODEL';
+      badges.appendChild(scopeB);
+      top.appendChild(name);
+      top.appendChild(badges);
+
+      var meta = document.createElement('div');
+      meta.className = 'pcard-meta';
+      var stSpan = document.createElement('span');
+      stSpan.className = 'badge ' + statusBadgeClass(p.status);
+      stSpan.textContent = p.status_label || p.status;
+      var costSpan = document.createElement('span');
+      costSpan.textContent = '$' + Number(p.spent_usd || 0).toFixed(2) + (p.cap_usd ? ' / $' + Number(p.cap_usd).toFixed(2) : '');
+      meta.appendChild(stSpan);
+      meta.appendChild(costSpan);
+
+      li.appendChild(top);
+      li.appendChild(meta);
+
+      if (p.parent_id) {
+        var lin = document.createElement('div');
+        lin.className = 'pcard-lineage';
+        lin.textContent = '↳ revision of ' + p.parent_id;
+        li.appendChild(lin);
+      }
+
+      var acts = document.createElement('div');
+      acts.className = 'pcard-actions';
+
+      var tagBtn = document.createElement('button');
+      tagBtn.type = 'button';
+      tagBtn.className = 'small';
+      tagBtn.textContent = state.taggedId === p.project_id ? 'Untag' : 'Tag';
+      tagBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        toggleTag(p.project_id);
+      });
+
+      var inspBtn = document.createElement('button');
+      inspBtn.type = 'button';
+      inspBtn.className = 'small';
+      inspBtn.textContent = 'Inspect';
+      inspBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        openInspector(p.project_id, inspBtn);
+      });
+
+      var expBtn = document.createElement('button');
+      expBtn.type = 'button';
+      expBtn.className = 'small';
+      expBtn.textContent = 'Export ▾';
+      expBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        openExportDialog(p);
+      });
+
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'small danger';
+      delBtn.textContent = 'Delete';
+      delBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        openDeleteDialog(p);
+      });
+
+      acts.appendChild(tagBtn);
+      acts.appendChild(inspBtn);
+      acts.appendChild(expBtn);
+      acts.appendChild(delBtn);
+      li.appendChild(acts);
+
+      li.addEventListener('click', function () {
+        toggleTag(p.project_id);
+      });
+
+      ul.appendChild(li);
+    });
+  }
+
+  async function refreshProjects() {
+    var q = $('project-filter').value.trim();
+    var st = $('status-filter').value;
+    var qs = [];
+    if (q) qs.push('q=' + encodeURIComponent(q));
+    if (st) qs.push('status=' + encodeURIComponent(st));
+    var url = '/api/v1/projects' + (qs.length ? '?' + qs.join('&') : '');
+    var data = await api(url);
+    state.projects = data.projects || [];
+    state.skipped = data.skipped || [];
+    renderProjectList();
+    updateTagBar();
+  }
+
+  function findProject(pid) {
+    for (var i = 0; i < state.projects.length; i++) {
+      if (state.projects[i].project_id === pid) return state.projects[i];
+    }
+    return null;
+  }
+
+  // ========================================================================= Tagging & Intent
+  function toggleTag(projectId) {
+    if (state.taggedId === projectId) {
+      setTag(null);
+    } else {
+      setTag(projectId);
+    }
+  }
+
+  function setTag(projectId) {
+    if (state.taggedId !== projectId) {
+      state.plannerMessages = [];
+      state.pendingDraft = null;
+    }
+    state.taggedId = projectId;
+    if (projectId) sessionStorage.setItem('artifax.tag', projectId);
+    else sessionStorage.removeItem('artifax.tag');
+    renderProjectList();
+    updateTagBar();
+    updateComposerState();
+    if (projectId) {
+      restoreProjectRun(projectId);
+    }
+  }
+
+  function effectiveIntent() {
+    if (!state.taggedId) return 'start';
+    var p = findProject(state.taggedId);
+    var st = p ? p.status : 'DRAFT';
+    if (state.intentChoice === 'auto') {
+      return resolveAutoIntent($('directive').value, st);
+    }
+    return state.intentChoice;
+  }
+
+  function updateTagBar() {
+    var bar = $('tag-bar');
+    if (!state.taggedId) {
+      bar.hidden = true;
+      $('context-note').textContent = 'New project · no context carried over · Do not paste API keys';
+      return;
+    }
+    var p = findProject(state.taggedId);
+    var label = p ? p.display_name : state.taggedId;
+    bar.hidden = false;
+    var chip = $('tag-chip');
+    chip.innerHTML = '';
+    var txt = document.createElement('span');
+    txt.textContent = '@project:' + label;
+    txt.title = state.taggedId + (p ? (' · ' + p.status) : '');
+    var xBtn = document.createElement('button');
+    xBtn.type = 'button';
+    xBtn.setAttribute('aria-label', 'Untag project');
+    xBtn.textContent = '×';
+    xBtn.addEventListener('click', function () { setTag(null); });
+    chip.appendChild(txt);
+    chip.appendChild(xBtn);
+
+    var st = p ? p.status : 'DRAFT';
+    var eff = effectiveIntent();
+    var btns = $('intent-seg').querySelectorAll('.intent-btn');
+    btns.forEach(function (b) {
+      var val = b.getAttribute('data-intent');
+      var active = val === state.intentChoice;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      if (val === 'auto') {
+        b.textContent = 'Auto → ' + eff.charAt(0).toUpperCase() + eff.slice(1);
+      }
+      if (val === 'resume') {
+        b.disabled = !(st === 'PAUSED' || st === 'BUDGET_CAPPED');
+      } else if (val === 'iterate') {
+        b.disabled = (st === 'RUNNING' || st === 'DRAFT' || st === 'HALTED_INTEGRITY' || st === 'UNREADABLE');
+      } else if (val === 'ask') {
+        b.disabled = (st === 'UNREADABLE');
+      }
+    });
+
+    if (eff === 'ask') {
+      $('intent-hint').textContent = 'Ask is read-only. To change the design, use Iterate.';
+    } else if (eff === 'iterate') {
+      $('intent-hint').textContent = 'Creates a Linked Revision child project (parent untouched).';
+    } else if (eff === 'resume') {
+      $('intent-hint').textContent = 'Continues in place with current or raised budget cap.';
+    } else {
+      $('intent-hint').textContent = '';
+    }
+    $('context-note').textContent = 'Tagged: ' + state.taggedId + ' · Do not paste API keys';
+  }
+
+  function updateComposerState() {
+    var val = $('directive').value;
+    var counter = $('char-counter');
+    counter.textContent = val.length + ' / 8000';
+    counter.classList.toggle('warn', val.length >= 7500);
+    updateTagBar();
+
+    var sendBtn = $('send');
+    var blockers = (state.config && state.config.blockers) || [];
+    var hasRunBlocker = blockers.length > 0;
+    var eff = effectiveIntent();
+    if (state.plannerOn) {
+      sendBtn.textContent = 'Plan';
+      sendBtn.disabled = !state.online || hasRunBlocker;
+    } else if (!state.taggedId) {
+      sendBtn.textContent = 'Start';
+      sendBtn.disabled = !state.online || hasRunBlocker;
+    } else if (eff === 'resume') {
+      sendBtn.textContent = 'Resume';
+      sendBtn.disabled = !state.online || hasRunBlocker;
+    } else if (eff === 'iterate') {
+      sendBtn.textContent = 'Create revision';
+      sendBtn.disabled = !state.online || hasRunBlocker;
+    } else {
+      sendBtn.textContent = 'Ask';
+      var isSlash = stripProjectTag(val).startsWith('/');
+      sendBtn.disabled = !state.online || (!isSlash && hasRunBlocker);
+    }
+  }
+
+  // ========================================================================= Live Run Card & SSE
+  function ensureRunCard(projectId) {
+    if (state.runCards[projectId]) return state.runCards[projectId];
+    var card = document.createElement('div');
+    card.className = 'run-card';
+    card.id = 'run-' + projectId;
+
+    var head = document.createElement('div');
+    head.className = 'run-head';
+    var title = document.createElement('div');
+    title.className = 'run-title';
+    title.textContent = 'RUN · ' + projectId;
+    var meterWrap = document.createElement('div');
+    meterWrap.className = 'meter-wrap';
+    var meterTxt = document.createElement('span');
+    meterTxt.textContent = '$0.00 / $0.00 (0%)';
+    var meterBar = document.createElement('div');
+    meterBar.className = 'meter-bar';
+    var meterFill = document.createElement('div');
+    meterFill.className = 'meter-fill';
+    meterBar.appendChild(meterFill);
+    meterWrap.appendChild(meterTxt);
+    meterWrap.appendChild(meterBar);
+    head.appendChild(title);
+    head.appendChild(meterWrap);
+
+    var stepper = document.createElement('div');
+    stepper.className = 'stepper';
+    var stepEls = {};
+    STEPS.forEach(function (s) {
+      var sp = document.createElement('span');
+      sp.className = 'step';
+      sp.textContent = s.label;
+      stepper.appendChild(sp);
+      stepEls[s.key] = sp;
+    });
+
+    var controls = document.createElement('div');
+    controls.className = 'run-controls';
+    var cycSpan = document.createElement('span');
+    cycSpan.textContent = 'Cycle 0';
+    var btns = document.createElement('div');
+    btns.className = 'run-btns';
+    var pauseBtn = document.createElement('button');
+    pauseBtn.type = 'button';
+    pauseBtn.className = 'small';
+    pauseBtn.textContent = 'Pause';
+    pauseBtn.addEventListener('click', function () { sendCancel(projectId, 'pause'); });
+    var stopBtn = document.createElement('button');
+    stopBtn.type = 'button';
+    stopBtn.className = 'small danger';
+    stopBtn.textContent = 'Stop';
+    stopBtn.addEventListener('click', function () { sendCancel(projectId, 'stop'); });
+    var inspBtn = document.createElement('button');
+    inspBtn.type = 'button';
+    inspBtn.className = 'small';
+    inspBtn.textContent = 'Inspect';
+    inspBtn.addEventListener('click', function () { openInspector(projectId, inspBtn); });
+    btns.appendChild(pauseBtn);
+    btns.appendChild(stopBtn);
+    btns.appendChild(inspBtn);
+    controls.appendChild(cycSpan);
+    controls.appendChild(btns);
+
+    var logEl = document.createElement('div');
+    logEl.className = 'log';
+    logEl.setAttribute('role', 'log');
+    logEl.setAttribute('aria-live', 'polite');
+
+    card.appendChild(head);
+    card.appendChild(stepper);
+    card.appendChild(controls);
+    card.appendChild(logEl);
+    $('feed').appendChild(card);
+    scrollFeed();
+
+    var rec = {
+      card: card,
+      title: title,
+      meterTxt: meterTxt,
+      meterFill: meterFill,
+      stepEls: stepEls,
+      cycSpan: cycSpan,
+      pauseBtn: pauseBtn,
+      stopBtn: stopBtn,
+      logEl: logEl,
+      terminal: false
+    };
+    state.runCards[projectId] = rec;
+    return rec;
+  }
+
+  function updateStepper(rec, phaseKey, failed) {
+    var reached = false;
+    for (var i = 0; i < STEPS.length; i++) {
+      var k = STEPS[i].key;
+      var el = rec.stepEls[k];
+      if (!el) continue;
+      el.className = 'step';
+      if (k === phaseKey) {
+        el.classList.add(failed ? 'failed' : 'active');
+        reached = true;
+      } else if (!reached) {
+        el.classList.add('completed');
+      }
+    }
+    if (phaseKey === 'finalize') {
+      STEPS.forEach(function (s) {
+        rec.stepEls[s.key].className = 'step completed';
+      });
+    }
+  }
+
+  function appendLogLine(rec, ts, text, level) {
+    var line = document.createElement('div');
+    line.className = 'line ' + (level || 'info');
+    var tspan = document.createElement('span');
+    tspan.className = 'ts';
+    tspan.textContent = (ts || '').slice(11, 19);
+    var mspan = document.createElement('span');
+    mspan.textContent = text;
+    line.appendChild(tspan);
+    line.appendChild(mspan);
+    rec.logEl.appendChild(line);
+    while (rec.logEl.children.length > 400) {
+      rec.logEl.removeChild(rec.logEl.firstChild);
+    }
+    rec.logEl.scrollTop = rec.logEl.scrollHeight;
+  }
+
+  async function sendCancel(projectId, mode) {
+    try {
+      await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/cancel', {
+        method: 'POST',
+        body: { mode: mode }
+      });
+      showToast(mode === 'pause' ? 'Pause requested (finishing current step)…' : 'Stop requested…');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  function handleSsePayload(projectId, payload) {
+    if (!payload || payload.event_version !== '2.0') return;
+    if (!state.seenEids[projectId]) state.seenEids[projectId] = new Set();
+    if (payload.eid && !dedupeEid(state.seenEids[projectId], payload.eid)) return;
+
+    var rec = ensureRunCard(projectId);
+    var t = payload.type;
+    var d = payload.data || {};
+    if (t === 'log') {
+      appendLogLine(rec, payload.ts, d.text || '', d.level || 'info');
+    } else if (t === 'cycle_update') {
+      updateStepper(rec, d.phase_step || 'diagnose', false);
+      rec.cycSpan.textContent = 'Cycle ' + (d.cycle || 0);
+    } else if (t === 'budget_update') {
+      var pct = Math.min(100, Math.max(0, Number(d.pct || 0)));
+      rec.meterTxt.textContent = '$' + Number(d.spent_usd || 0).toFixed(3) + ' / $' + Number(d.cap_usd || 0).toFixed(2) + ' (' + pct.toFixed(0) + '%)';
+      rec.meterFill.style.width = pct + '%';
+      if (d.cycles_cap) {
+        rec.cycSpan.textContent = 'Cycle ' + (d.cycles_used || 0) + ' / ' + d.cycles_cap;
+      }
+    } else if (t === 'artifact_updated') {
+      if (state.inspectorId === projectId) {
+        loadInspectorTab(projectId, state.inspectorTab);
+      }
+    } else if (t === 'run_terminal') {
+      rec.terminal = true;
+      rec.pauseBtn.disabled = true;
+      rec.stopBtn.disabled = true;
+      updateStepper(rec, 'finalize', d.status === 'crashed');
+      var verdictLabel = d.verdict || d.status || 'finished';
+      rec.title.textContent = 'RUN · ' + projectId + ' · ' + verdictLabel;
+      refreshProjects();
+    } else if (t === 'error') {
+      appendLogLine(rec, payload.ts, d.message || d.code || 'Error', 'error');
+    }
+  }
+
+  function startStream(projectId) {
+    if (state.activeStreams[projectId]) return;
+    var ctrl = new AbortController();
+    state.activeStreams[projectId] = ctrl;
+    var backoff = 500;
+
+    (async function loop() {
+      while (!ctrl.signal.aborted) {
+        try {
+          var hdrs = getAuthHeaders(false);
+          var lastId = state.lastEids[projectId];
+          if (lastId) hdrs['Last-Event-ID'] = String(lastId);
+          var res = await fetch('/api/v1/projects/' + encodeURIComponent(projectId) + '/stream', {
+            headers: hdrs,
+            signal: ctrl.signal
+          });
+          if (!res.ok || !res.body) throw new Error('Stream HTTP ' + res.status);
+          $('conn-pill').hidden = true;
+          backoff = 500;
+          var reader = res.body.getReader();
+          var dec = new TextDecoder('utf-8');
+          var parseState = { buf: '' };
+          while (!ctrl.signal.aborted) {
+            var chunk = await reader.read();
+            if (chunk.done) break;
+            var events = parseSseBuffer(parseState, dec.decode(chunk.value, { stream: true }));
+            for (var i = 0; i < events.length; i++) {
+              var ev = events[i];
+              if (ev.id) {
+                state.lastEids[projectId] = ev.id;
+                sessionStorage.setItem('artifax.eid.' + projectId, ev.id);
+              }
+              try {
+                handleSsePayload(projectId, JSON.parse(ev.data));
+              } catch (_e) {}
+            }
+            var rec = state.runCards[projectId];
+            if (rec && rec.terminal) {
+              ctrl.abort();
+              break;
+            }
+          }
+        } catch (_err) {
+          if (ctrl.signal.aborted) break;
+          $('conn-pill').hidden = false;
+          await new Promise(function (r) { setTimeout(r, backoff); });
+          backoff = Math.min(8000, backoff * 2);
+        }
+      }
+      delete state.activeStreams[projectId];
+    })();
+  }
+
+  async function restoreProjectRun(projectId) {
+    try {
+      var detail = await api('/api/v1/projects/' + encodeURIComponent(projectId));
+      if (detail.status === 'RUNNING' || detail.run) {
+        ensureRunCard(projectId);
+        if (detail.status === 'RUNNING') {
+          startStream(projectId);
+        }
+      }
+    } catch (_e) {}
+  }
+
+  // ========================================================================= Planner UI
+  function buildBudgetBody() {
+    if (state.budgetPreset === 'custom') {
+      return {
+        preset: 'custom',
+        max_cost_usd: Number($('custom-usd').value || 1.0),
+        max_cycles: Number($('custom-cycles').value || 12),
+        max_wall_clock_s: Number($('custom-wall').value || 1800)
+      };
+    }
+    return { preset: state.budgetPreset };
+  }
+
+  function renderPlannerResponse(resp) {
+    if (resp.usage) {
+      $('planner-chip').textContent = 'Planner today $' + Number(resp.usage.day_spent_usd || 0).toFixed(2) + ' / $' + Number(resp.usage.day_cap_usd || 0.5).toFixed(2);
+    }
+    var meta = '$' + Number((resp.usage && resp.usage.cost_usd) || 0).toFixed(4) + ' · today $' + Number((resp.usage && resp.usage.day_spent_usd) || 0).toFixed(2);
+    var card = addMessage('assistant', resp.message_md || '', {
+      label: 'Artifax Flash Planner',
+      meta: meta,
+      markdown: true,
+      extraClass: 'planner-card'
+    });
+
+    if (resp.kind === 'clarify' && resp.questions && resp.questions.length) {
+      resp.questions.forEach(function (q) {
+        var qb = document.createElement('div');
+        qb.className = 'proposal-box';
+        var qt = document.createElement('div');
+        qt.textContent = q.question;
+        qb.appendChild(qt);
+        if (q.suggested_answers && q.suggested_answers.length) {
+          var chips = document.createElement('div');
+          chips.className = 'q-chips';
+          q.suggested_answers.forEach(function (ans) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'small';
+            b.textContent = ans;
+            b.addEventListener('click', function () {
+              var cur = $('directive').value.trim();
+              $('directive').value = cur ? (cur + '\n' + ans) : ans;
+              updateComposerState();
+              $('directive').focus();
+            });
+            chips.appendChild(b);
+          });
+          qb.appendChild(chips);
+        }
+        card.appendChild(qb);
+      });
+    }
+
+    if (resp.kind === 'directive' && resp.proposal) {
+      var prop = resp.proposal;
+      var grid = document.createElement('div');
+      grid.className = 'proposal-grid';
+
+      var sumBox = document.createElement('div');
+      sumBox.className = 'proposal-box';
+      sumBox.textContent = 'Task: ' + prop.summary.task_id_hint + ' · Subsystems: ' + prop.summary.subsystems.join(', ') +
+        ' · Objectives: ' + prop.summary.objectives.length + ' · Variables: ' + prop.summary.design_variables.length +
+        ' · Constraints: ' + prop.summary.constraints.length;
+      grid.appendChild(sumBox);
+
+      var bf = prop.budget_fit;
+      var fitBox = document.createElement('div');
+      fitBox.className = 'proposal-box';
+      fitBox.textContent = 'Budget fit (' + bf.verdict + ', ' + bf.basis + ', estimate not a guarantee): $' +
+        bf.est_cost_usd_low.toFixed(2) + '–$' + bf.est_cost_usd_high.toFixed(2) + ' vs cap $' + bf.max_cost_usd.toFixed(2);
+      grid.appendChild(fitBox);
+      card.appendChild(grid);
+
+      if (prop.warnings && prop.warnings.length) {
+        var w = document.createElement('div');
+        w.className = 'muted-note';
+        w.textContent = 'Warnings: ' + prop.warnings.join(' | ');
+        card.appendChild(w);
+      }
+
+      var acts = document.createElement('div');
+      acts.className = 'proposal-actions';
+      var applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.textContent = 'Apply to Directive Input';
+      applyBtn.addEventListener('click', function () {
+        $('directive').value = prop.directive_text;
+        state.pendingDraft = prop.task_spec_draft || null;
+        $('planner-toggle').checked = false;
+        state.plannerOn = false;
+        localStorage.setItem('artifax.planner', '0');
+        updateComposerState();
+        $('directive').focus();
+        showToast('Applied proposal to Directive Input');
+      });
+      var runBtn = document.createElement('button');
+      runBtn.type = 'button';
+      runBtn.className = 'primary';
+      runBtn.textContent = 'Run Directive';
+      runBtn.addEventListener('click', function () {
+        runFromProposal(prop);
+      });
+      acts.appendChild(applyBtn);
+      acts.appendChild(runBtn);
+      card.appendChild(acts);
+    }
+    scrollFeed();
+  }
+
+  async function runFromProposal(prop) {
+    var mode = prop.task_spec_draft ? 'task_spec_draft' : 'goal';
+    var payload = {
+      directive: prop.directive_text,
+      directive_mode: mode,
+      task_spec_draft: prop.task_spec_draft || null,
+      physics_profile: prop.recommended_physics_profile || state.physicsProfile,
+      budget: buildBudgetBody()
+    };
+    try {
+      if (state.taggedId) {
+        payload.intent = 'iterate';
+        var rev = await api('/api/v1/projects/' + encodeURIComponent(state.taggedId) + '/revisions', {
+          method: 'POST',
+          body: payload
+        });
+        addMessage('system', 'Revision of ' + rev.parent_project_id + ' started -> ' + rev.child_project_id);
+        await refreshProjects();
+        setTag(rev.child_project_id);
+        ensureRunCard(rev.child_project_id);
+        startStream(rev.child_project_id);
+      } else {
+        var proj = await api('/api/v1/projects', {
+          method: 'POST',
+          body: { display_name: prop.summary.task_id_hint, physics_profile: payload.physics_profile }
+        });
+        await api('/api/v1/projects/' + encodeURIComponent(proj.project_id) + '/run', {
+          method: 'POST',
+          body: payload
+        });
+        await refreshProjects();
+        setTag(proj.project_id);
+        ensureRunCard(proj.project_id);
+        startStream(proj.project_id);
+      }
+    } catch (err) {
+      addMessage('error', err.message);
+    }
+  }
+
+  // ========================================================================= Slash commands (0 tokens)
+  async function handleSlashCommand(projectId, cmdLine) {
+    var parts = cmdLine.trim().split(/\s+/);
+    var cmd = parts[0].toLowerCase();
+    try {
+      if (cmd === '/status') {
+        var det = await api('/api/v1/projects/' + encodeURIComponent(projectId));
+        addMessage('system', 'Status: ' + det.status_label + ' (' + det.status + ') · cycle ' + det.cycle + ' · spent $' + Number(det.spent_usd).toFixed(4));
+      } else if (cmd === '/audit') {
+        var au = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/audit');
+        addMessage('system', 'Audit: ' + (au.ok ? 'PASS ✓' : 'FAIL (' + au.failed.join(', ') + ')') + ' · task lock ' + (au.task_lock_blake3 || '').slice(0, 12));
+      } else if (cmd === '/dossier') {
+        openInspector(projectId, $('send'), 'dossier');
+      } else if (cmd === '/log') {
+        openInspector(projectId, $('send'), 'progress');
+      } else if (cmd === '/pareto') {
+        openInspector(projectId, $('send'), 'pareto');
+      } else if (cmd === '/probe') {
+        var pt = {};
+        parts.slice(1).forEach(function (kv) {
+          var eq = kv.indexOf('=');
+          if (eq > 0) pt[kv.slice(0, eq)] = Number(kv.slice(eq + 1));
+        });
+        var sim = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/simulate', {
+          method: 'POST',
+          body: { point: pt, allow_out_of_bounds: false }
+        });
+        addMessage('system', 'Probe (' + sim.fidelity + ', 0 tokens): objectives=' + JSON.stringify(sim.objectives));
+      } else if (cmd === '/export') {
+        var kind = (parts[1] || 'bundle').toLowerCase();
+        if (kind === 'bundle') {
+          downloadBlob('/api/v1/projects/' + encodeURIComponent(projectId) + '/export/bundle.zip', projectId + '-bundle.zip');
+        } else if (kind === 'sim') {
+          var lang = (parts[2] || 'rust').toLowerCase();
+          downloadBlob('/api/v1/projects/' + encodeURIComponent(projectId) + '/export/sim.zip?lang=' + encodeURIComponent(lang), projectId + '-sim-' + lang + '.zip');
+        } else {
+          addMessage('error', 'Unknown export target. Use /export bundle or /export sim rust|python|cpp20.');
+        }
+      } else {
+        addMessage('error', 'Unknown command: ' + cmd + '. Available: /status, /audit, /dossier, /log, /pareto, /probe, /export');
+      }
+    } catch (err) {
+      addMessage('error', err.message);
+    }
+  }
+
+  // ========================================================================= Send Directive
+  async function sendDirective(ev) {
+    if (ev) ev.preventDefault();
+    var rawText = $('directive').value;
+    var text = stripProjectTag(rawText);
+    var eff = effectiveIntent();
+
+    if (state.plannerOn) {
+      if (!text) return;
+      addMessage('user', text);
+      $('directive').value = '';
+      updateComposerState();
+      state.plannerMessages.push({ role: 'user', text: text });
+      try {
+        var resp = await api('/api/v1/planner/plan', {
+          method: 'POST',
+          body: {
+            mode: 'draft',
+            draft: text,
+            messages: state.plannerMessages.slice(-6),
+            tagged_project_id: state.taggedId,
+            physics_profile: state.physicsProfile,
+            budget_preset: state.budgetPreset,
+            budget_custom: state.budgetPreset === 'custom' ? buildBudgetBody() : null,
+            want_task_spec_draft: true
+          }
+        });
+        state.plannerMessages.push({ role: 'assistant', text: resp.message_md || '' });
+        renderPlannerResponse(resp);
+      } catch (err) {
+        addMessage('error', err.message);
+      }
+      return;
+    }
+
+    if (state.taggedId && eff === 'ask') {
+      if (!text) return;
+      addMessage('user', text);
+      $('directive').value = '';
+      updateComposerState();
+      if (text.startsWith('/')) {
+        await handleSlashCommand(state.taggedId, text);
+        return;
+      }
+      try {
+        var ans = await api('/api/v1/planner/plan', {
+          method: 'POST',
+          body: {
+            mode: 'ask',
+            draft: text,
+            messages: [{ role: 'user', text: text }],
+            tagged_project_id: state.taggedId,
+            physics_profile: state.physicsProfile,
+            budget_preset: state.budgetPreset
+          }
+        });
+        renderPlannerResponse(ans);
+      } catch (err) {
+        addMessage('error', err.message);
+      }
+      return;
+    }
+
+    if (state.taggedId && eff === 'resume') {
+      try {
+        await api('/api/v1/projects/' + encodeURIComponent(state.taggedId) + '/resume', {
+          method: 'POST',
+          body: { budget: buildBudgetBody(), intent: 'resume' }
+        });
+        addMessage('system', 'Resuming project ' + state.taggedId);
+        ensureRunCard(state.taggedId);
+        startStream(state.taggedId);
+        refreshProjects();
+      } catch (err) {
+        addMessage('error', err.message);
+      }
+      return;
+    }
+
+    if (!isRunnablePrompt(text) && !state.pendingDraft) {
+      showToast('Enter a Research / Design Directive first.', 'warn');
+      return;
+    }
+
+    var mode = state.pendingDraft ? 'task_spec_draft' : 'goal';
+    var draftToSend = state.pendingDraft;
+    state.pendingDraft = null;
+    addMessage('user', text);
+    $('directive').value = '';
+    updateComposerState();
+
+    var body = {
+      directive: text,
+      directive_mode: mode,
+      task_spec_draft: draftToSend,
+      physics_profile: state.physicsProfile,
+      budget: buildBudgetBody()
+    };
+
+    try {
+      if (state.taggedId && eff === 'iterate') {
+        body.intent = 'iterate';
+        var rev = await api('/api/v1/projects/' + encodeURIComponent(state.taggedId) + '/revisions', {
+          method: 'POST',
+          body: body
+        });
+        addMessage('system', 'Revision of ' + rev.parent_project_id + ' started -> ' + rev.child_project_id);
+        await refreshProjects();
+        setTag(rev.child_project_id);
+        ensureRunCard(rev.child_project_id);
+        startStream(rev.child_project_id);
+      } else {
+        var displayName = text.slice(0, 60);
+        var proj = await api('/api/v1/projects', {
+          method: 'POST',
+          body: { display_name: displayName, physics_profile: state.physicsProfile }
+        });
+        await api('/api/v1/projects/' + encodeURIComponent(proj.project_id) + '/run', {
+          method: 'POST',
+          body: body
+        });
+        await refreshProjects();
+        setTag(proj.project_id);
+        ensureRunCard(proj.project_id);
+        startStream(proj.project_id);
+      }
+    } catch (err) {
+      addMessage('error', err.message);
+    }
+  }
+
+  // ========================================================================= Project Inspector Drawer
+  async function openInspector(projectId, opener, tab) {
+    state.inspectorId = projectId;
+    state.inspectorOpener = opener || null;
+    state.inspectorTab = tab || 'dossier';
+    var insp = $('inspector');
+    insp.hidden = false;
+    try {
+      var det = await api('/api/v1/projects/' + encodeURIComponent(projectId));
+      $('insp-title').textContent = det.display_name;
+      var badges = $('insp-badges');
+      badges.innerHTML = '';
+      var sb = document.createElement('span');
+      sb.className = 'badge ' + statusBadgeClass(det.status);
+      sb.textContent = det.status_label || det.status;
+      badges.appendChild(sb);
+      var sc = document.createElement('span');
+      sc.className = 'badge' + (det.conditional_shbt ? ' warn' : '');
+      sc.textContent = det.conditional_shbt ? (det.scope + ' · CONDITIONAL_SHBT_MODEL') : det.scope;
+      badges.appendChild(sc);
+      $('insp-tag-btn').textContent = state.taggedId === projectId ? 'Untag' : 'Tag';
+    } catch (_e) {
+      $('insp-title').textContent = projectId;
+    }
+    selectInspectorTab(state.inspectorTab);
+    $('insp-close-btn').focus();
+  }
+
+  function closeInspector() {
+    $('inspector').hidden = true;
+    state.inspectorId = null;
+    if (state.inspectorOpener && typeof state.inspectorOpener.focus === 'function') {
+      state.inspectorOpener.focus();
+    }
+  }
+
+  function selectInspectorTab(tab) {
+    state.inspectorTab = tab;
+    var tabEls = {
+      dossier: $('tab-dossier'),
+      progress: $('tab-progress'),
+      pareto: $('tab-pareto'),
+      audit: $('tab-audit')
+    };
+    Object.keys(tabEls).forEach(function (k) {
+      if (tabEls[k]) tabEls[k].setAttribute('aria-selected', k === tab ? 'true' : 'false');
+    });
+    if (state.inspectorId) {
+      loadInspectorTab(state.inspectorId, tab);
+    }
+  }
+
+  async function loadInspectorTab(projectId, tab) {
+    var body = $('insp-body');
+    body.textContent = 'Loading…';
+    try {
+      if (tab === 'dossier') {
+        var doc = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/dossier');
+        body.innerHTML = '';
+        var wrap = document.createElement('div');
+        wrap.className = 'md';
+        if (doc.content) renderMarkdownInto(wrap, doc.content);
+        else wrap.innerHTML = '<p class="muted-note">No Design Dossier written yet.</p>';
+        body.appendChild(wrap);
+      } else if (tab === 'progress') {
+        var pl = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/progress-log');
+        body.innerHTML = '';
+        var pwrap = document.createElement('div');
+        pwrap.className = 'md';
+        if (pl.content) renderMarkdownInto(pwrap, pl.content);
+        else pwrap.innerHTML = '<p class="muted-note">No Progress Log written yet.</p>';
+        body.appendChild(pwrap);
+      } else if (tab === 'pareto') {
+        var par = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/pareto');
+        renderParetoTab(body, projectId, par);
+      } else if (tab === 'audit') {
+        var au = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/audit');
+        var det = await api('/api/v1/projects/' + encodeURIComponent(projectId));
+        renderAuditTab(body, projectId, au, det);
+      }
+    } catch (err) {
+      body.textContent = 'Error: ' + err.message;
+    }
+  }
+
+  function renderParetoTab(container, projectId, par) {
+    container.innerHTML = '';
+    if (!par.has_model) {
+      var m = document.createElement('p');
+      m.className = 'muted-note';
+      m.textContent = 'No certified simulator model committed yet.';
+      container.appendChild(m);
+      return;
+    }
+
+    if (par.points && par.points.length && par.objectives && par.objectives.length >= 2) {
+      var canvas = document.createElement('canvas');
+      canvas.className = 'pareto-canvas';
+      canvas.width = 460;
+      canvas.height = 190;
+      container.appendChild(canvas);
+      drawParetoScatter(canvas, par.points, par.objectives[0].id, par.objectives[1].id);
+    }
+
+    var h = document.createElement('h3');
+    h.textContent = 'Point Probe (0 tokens)';
+    container.appendChild(h);
+
+    var form = document.createElement('form');
+    form.className = 'sim-form';
+    var inputs = {};
+    (par.design_variables || []).forEach(function (dv) {
+      var field = document.createElement('label');
+      field.className = 'sim-field';
+      var lbl = document.createElement('span');
+      lbl.textContent = dv.name + ' [' + dv.lo + ', ' + dv.hi + '] ' + dv.unit;
+      var inp = document.createElement('input');
+      inp.type = 'number';
+      inp.step = 'any';
+      inp.value = String(Number(((dv.lo + dv.hi) * 0.5).toPrecision(5)));
+      inputs[dv.name] = inp;
+      field.appendChild(lbl);
+      field.appendChild(inp);
+      form.appendChild(field);
+    });
+    container.appendChild(form);
+
+    var runBtn = document.createElement('button');
+    runBtn.type = 'button';
+    runBtn.className = 'primary';
+    runBtn.textContent = 'Simulate (0 tokens)';
+    var outBox = document.createElement('div');
+    outBox.className = 'md';
+    outBox.style.marginTop = '10px';
+    runBtn.addEventListener('click', async function () {
+      var pt = {};
+      Object.keys(inputs).forEach(function (k) { pt[k] = Number(inputs[k].value); });
+      outBox.textContent = 'Running native simulator…';
+      try {
+        var sim = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/simulate', {
+          method: 'POST',
+          body: { point: pt, allow_out_of_bounds: false }
+        });
+        var rows = sim.constraints.map(function (c) {
+          return '| ' + c.id + ' | ' + c.value.toPrecision(5) + ' | ' + c.comparator + ' ' + c.rhs.toPrecision(5) + ' | ' + c.margin.toPrecision(4) + ' | ' + (c.passed ? 'PASS' : 'FAIL') + ' |';
+        }).join('\n');
+        var md = '**Status:** `' + sim.fidelity + '` · **Badge:** `' + sim.badge + '` · **0 tokens**\n\n' +
+          '**Objectives:** `' + JSON.stringify(sim.objectives) + '`\n\n' +
+          (rows ? '| Constraint | Value | Limit | Margin | Result |\n|---|---|---|---|---|\n' + rows : '');
+        renderMarkdownInto(outBox, md);
+      } catch (err) {
+        outBox.textContent = 'Probe error: ' + err.message;
+      }
+    });
+    container.appendChild(runBtn);
+    container.appendChild(outBox);
+  }
+
+  function drawParetoScatter(canvas, points, objX, objY) {
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    var xs = points.map(function (p) { return Number((p.objectives && p.objectives[objX]) || 0); });
+    var ys = points.map(function (p) { return Number((p.objectives && p.objectives[objY]) || 0); });
+    var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
+    var minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
+    if (maxX === minX) maxX = minX + 1;
+    if (maxY === minY) maxY = minY + 1;
+    var pad = 28;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = '#334155';
+    ctx.strokeRect(pad, 10, canvas.width - pad - 12, canvas.height - 34);
+    ctx.fillStyle = '#38bdf8';
+    for (var i = 0; i < points.length; i++) {
+      var px = pad + ((xs[i] - minX) / (maxX - minX)) * (canvas.width - pad - 20);
+      var py = (canvas.height - 26) - ((ys[i] - minY) / (maxY - minY)) * (canvas.height - 42);
+      ctx.beginPath();
+      ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '11px sans-serif';
+    ctx.fillText(objX, canvas.width / 2 - 20, canvas.height - 6);
+    ctx.fillText(objY, 4, 20);
+  }
+
+  function renderAuditTab(container, projectId, au, det) {
+    container.innerHTML = '';
+    var badge = document.createElement('div');
+    badge.className = 'badge ' + (au.ok ? 'ok' : 'bad');
+    badge.textContent = (au.ok ? '✓ BLAKE3 Integrity Verified' : '✕ Integrity Check Failed') + (au.live ? ' (live — advisory)' : '');
+    container.appendChild(badge);
+
+    var list = document.createElement('ul');
+    list.style.fontSize = '12px';
+    Object.keys(au.checks || {}).sort().forEach(function (k) {
+      var li = document.createElement('li');
+      li.textContent = (au.checks[k] ? '✓ ' : '✕ ') + k;
+      list.appendChild(li);
+    });
+    container.appendChild(list);
+
+    if (au.lineage) {
+      var lin = document.createElement('p');
+      lin.className = 'muted-note';
+      lin.textContent = 'Lineage: ' + (au.lineage.ok ? '✓ ' : '⚠ ') + (au.lineage.detail || '');
+      container.appendChild(lin);
+    }
+
+    var expTitle = document.createElement('h3');
+    expTitle.textContent = 'Exports';
+    container.appendChild(expTitle);
+
+    var optsWrap = document.createElement('div');
+    optsWrap.style.display = 'flex';
+    optsWrap.style.flexDirection = 'column';
+    optsWrap.style.gap = '6px';
+    optsWrap.style.marginBottom = '10px';
+    optsWrap.style.fontSize = '12px';
+
+    var unvCb = document.createElement('input');
+    unvCb.type = 'checkbox';
+    if (!det.export.sim.allowed) {
+      var unvLbl = document.createElement('label');
+      unvLbl.appendChild(unvCb);
+      unvLbl.appendChild(document.createTextNode(' Include unverified models (exploratory only)'));
+      optsWrap.appendChild(unvLbl);
+    }
+    var chatCb = document.createElement('input');
+    chatCb.type = 'checkbox';
+    var chatLbl = document.createElement('label');
+    chatLbl.appendChild(chatCb);
+    chatLbl.appendChild(document.createTextNode(' Include chat history in bundle'));
+    optsWrap.appendChild(chatLbl);
+
+    var reasCb = document.createElement('input');
+    reasCb.type = 'checkbox';
+    var reasLbl = document.createElement('label');
+    reasLbl.appendChild(reasCb);
+    reasLbl.appendChild(document.createTextNode(' Include redacted reasoning logs in bundle'));
+    optsWrap.appendChild(reasLbl);
+    container.appendChild(optsWrap);
+
+    var btnRow = document.createElement('div');
+    btnRow.className = 'proposal-actions';
+    var bunBtn = document.createElement('button');
+    bunBtn.type = 'button';
+    bunBtn.textContent = 'Export project bundle (.zip)';
+    bunBtn.disabled = !det.export.bundle;
+    bunBtn.addEventListener('click', function () {
+      var u = '/api/v1/projects/' + encodeURIComponent(projectId) + '/export/bundle.zip?include_chat=' + chatCb.checked + '&include_reasoning=' + reasCb.checked;
+      downloadBlob(u, projectId + '-bundle.zip');
+    });
+    btnRow.appendChild(bunBtn);
+
+    ['rust', 'python', 'cpp20'].forEach(function (lang) {
+      var sb = document.createElement('button');
+      sb.type = 'button';
+      sb.textContent = 'Sim: ' + lang;
+      sb.addEventListener('click', function () {
+        var u = '/api/v1/projects/' + encodeURIComponent(projectId) + '/export/sim.zip?lang=' + lang + '&allow_unverified=' + unvCb.checked;
+        downloadBlob(u, projectId + '-sim-' + lang + '.zip');
+      });
+      btnRow.appendChild(sb);
+    });
+    container.appendChild(btnRow);
+  }
+
+  // ========================================================================= Dialogs (Export, Delete, Billing, Trash)
+  function openExportDialog(p) {
+    var dlg = $('confirm-dialog');
+    dlg.innerHTML = '';
+    var h = document.createElement('h3');
+    h.textContent = 'Export · ' + p.display_name;
+    dlg.appendChild(h);
+    var row = document.createElement('div');
+    row.className = 'proposal-actions';
+    var bun = document.createElement('button');
+    bun.type = 'button';
+    bun.textContent = 'Project bundle (.zip)';
+    bun.addEventListener('click', function () {
+      dlg.close();
+      downloadBlob('/api/v1/projects/' + encodeURIComponent(p.project_id) + '/export/bundle.zip', p.project_id + '-bundle.zip');
+    });
+    row.appendChild(bun);
+    var certified = p.verdict && p.verdict.endsWith('_CERTIFIED');
+    ['rust', 'python', 'cpp20'].forEach(function (lang) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = 'Simulator — ' + lang.toUpperCase();
+      if (!certified) {
+        b.disabled = true;
+        b.title = 'Not certified — enable Include unverified in the Inspector';
+      }
+      b.addEventListener('click', function () {
+        dlg.close();
+        downloadBlob('/api/v1/projects/' + encodeURIComponent(p.project_id) + '/export/sim.zip?lang=' + lang, p.project_id + '-sim-' + lang + '.zip');
+      });
+      row.appendChild(b);
+    });
+    dlg.appendChild(row);
+    var acts = document.createElement('div');
+    acts.className = 'dialog-actions';
+    var cl = document.createElement('button');
+    cl.type = 'button';
+    cl.textContent = 'Close';
+    cl.addEventListener('click', function () { dlg.close(); });
+    acts.appendChild(cl);
+    dlg.appendChild(acts);
+    dlg.showModal();
+  }
+
+  function openDeleteDialog(p) {
+    var dlg = $('confirm-dialog');
+    dlg.innerHTML = '';
+    var h = document.createElement('h3');
+    h.textContent = 'Move project to Trash';
+    var msg = document.createElement('p');
+    msg.className = 'muted-note';
+    msg.textContent = 'Type the project id "' + p.project_id + '" to confirm soft delete.';
+    var inp = document.createElement('input');
+    inp.type = 'text';
+    inp.placeholder = p.project_id;
+    inp.style.width = '100%';
+    var detachCb = document.createElement('input');
+    detachCb.type = 'checkbox';
+    var detachLbl = document.createElement('label');
+    detachLbl.className = 'muted-note';
+    detachLbl.style.display = p.child_count > 0 ? 'block' : 'none';
+    detachLbl.appendChild(detachCb);
+    detachLbl.appendChild(document.createTextNode(' Detach ' + p.child_count + ' linked child revision(s)'));
+    var acts = document.createElement('div');
+    acts.className = 'dialog-actions';
+    var cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = 'Cancel';
+    var delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'danger';
+    delBtn.textContent = 'Delete';
+    acts.appendChild(cancelBtn);
+    acts.appendChild(delBtn);
+    dlg.appendChild(h);
+    dlg.appendChild(msg);
+    dlg.appendChild(inp);
+    dlg.appendChild(detachLbl);
+    dlg.appendChild(acts);
+    cancelBtn.addEventListener('click', function () { dlg.close(); });
+    delBtn.addEventListener('click', async function () {
+      try {
+        var res = await api(
+          '/api/v1/projects/' + encodeURIComponent(p.project_id) +
+          '?confirm=' + encodeURIComponent(inp.value.trim()) +
+          '&detach_children=' + detachCb.checked,
+          { method: 'DELETE' }
+        );
+        dlg.close();
+        if (state.taggedId === p.project_id) setTag(null);
+        await refreshProjects();
+        showToast('Moved ' + p.project_id + ' to trash', 'info', 'Undo', async function () {
+          await api('/api/v1/trash/' + encodeURIComponent(res.trashed_as) + '/restore', { method: 'POST' });
+          await refreshProjects();
+        });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+    dlg.showModal();
+    inp.focus();
+  }
+
+  function openBillingDialog() {
+    var dlg = $('billing-dialog');
+    dlg.innerHTML = '';
+    var cfg = state.config || {};
+    var h = document.createElement('h3');
+    h.textContent = 'Engine & Billing (Read-Only)';
+    dlg.appendChild(h);
+    var ul = document.createElement('ul');
+    ul.style.fontSize = '13px';
+    var r = cfg.tiers && cfg.tiers.reasoning;
+    var f = cfg.tiers && cfg.tiers.fast;
+    [
+      'Version: ' + (cfg.version || '0.1.0') + ' · Runner: ' + (cfg.runner || 'process'),
+      'Provider: ' + (cfg.provider || 'unset') + ' · API key: ' + (cfg.api_key_present ? 'configured (' + (cfg.api_key_env || 'env') + ')' : 'missing'),
+      'Reasoning tier: ' + (r && r.model ? r.model : 'unset') + ' (' + (r && r.priced ? 'priced ✓' : 'unpriced ✕') + ')',
+      'Fast tier: ' + (f && f.model ? f.model : 'unset') + ' (' + (f && f.priced ? 'priced ✓' : 'unpriced ✕') + ')',
+      'Rust cargo: ' + (cfg.cargo && cfg.cargo.present ? (cfg.cargo.version || 'present') : 'missing'),
+      'Planner today: $' + Number((cfg.planner && cfg.planner.day_spent_usd) || 0).toFixed(4) + ' / $' + Number((cfg.planner && cfg.planner.day_cap_usd) || 0.5).toFixed(2),
+      'Run cost ceiling: $' + Number(cfg.max_run_cost_usd || 25).toFixed(2)
+    ].forEach(function (line) {
+      var li = document.createElement('li');
+      li.textContent = line;
+      ul.appendChild(li);
+    });
+    dlg.appendChild(ul);
+    var note = document.createElement('p');
+    note.className = 'muted-note';
+    note.textContent = 'API keys are read only from the launching server environment and are never entered in the browser.';
+    dlg.appendChild(note);
+    var acts = document.createElement('div');
+    acts.className = 'dialog-actions';
+    var cl = document.createElement('button');
+    cl.type = 'button';
+    cl.textContent = 'Close';
+    cl.addEventListener('click', function () { dlg.close(); });
+    acts.appendChild(cl);
+    dlg.appendChild(acts);
+    dlg.showModal();
+  }
+
+  async function openTrashDialog() {
+    var dlg = $('confirm-dialog');
+    dlg.innerHTML = '';
+    var h = document.createElement('h3');
+    h.textContent = 'Trash';
+    dlg.appendChild(h);
+    try {
+      var tr = await api('/api/v1/trash');
+      if (!tr.items.length) {
+        var p = document.createElement('p');
+        p.className = 'muted-note';
+        p.textContent = 'Trash is empty.';
+        dlg.appendChild(p);
+      } else {
+        tr.items.forEach(function (it) {
+          var row = document.createElement('div');
+          row.className = 'pcard-top';
+          row.style.marginBottom = '6px';
+          var sp = document.createElement('span');
+          sp.textContent = it.project_id + ' (' + it.age_hours + 'h ago)';
+          var rb = document.createElement('button');
+          rb.type = 'button';
+          rb.className = 'small';
+          rb.textContent = 'Restore';
+          rb.addEventListener('click', async function () {
+            await api('/api/v1/trash/' + encodeURIComponent(it.name) + '/restore', { method: 'POST' });
+            dlg.close();
+            await refreshProjects();
+            showToast('Restored ' + it.project_id);
+          });
+          row.appendChild(sp);
+          row.appendChild(rb);
+          dlg.appendChild(row);
+        });
+      }
+    } catch (err) {
+      var e = document.createElement('p');
+      e.textContent = err.message;
+      dlg.appendChild(e);
+    }
+    var acts = document.createElement('div');
+    acts.className = 'dialog-actions';
+    var cl = document.createElement('button');
+    cl.type = 'button';
+    cl.textContent = 'Close';
+    cl.addEventListener('click', function () { dlg.close(); });
+    acts.appendChild(cl);
+    dlg.appendChild(acts);
+    dlg.showModal();
+  }
+
+  // ========================================================================= Config, Preflight Banners & Popovers
+  function renderBanners() {
+    var box = $('banners');
+    box.innerHTML = '';
+    var blockers = (state.config && state.config.blockers) || [];
+    blockers.forEach(function (b) {
+      var div = document.createElement('div');
+      div.className = 'banner warn';
+      var txt = document.createElement('span');
+      txt.textContent = b.message + ' ' + b.fix;
+      div.appendChild(txt);
+      box.appendChild(div);
+    });
+  }
+
+  function renderPopovers() {
+    var bList = $('budget-preset-list');
+    bList.innerHTML = '';
+    var presets = (state.config && state.config.presets) || [];
+    presets.concat([{ id: 'custom', label: 'Custom', max_cost_usd: 1.0, max_cycles: 12 }]).forEach(function (pr) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'pop-opt' + (state.budgetPreset === pr.id ? ' primary' : '');
+      b.textContent = pr.id === 'custom'
+        ? 'Custom cap…'
+        : (pr.label + ' ($' + Number(pr.max_cost_usd).toFixed(2) + ' · ' + pr.max_cycles + ' cycles)');
+      b.addEventListener('click', function () {
+        state.budgetPreset = pr.id;
+        $('budget-custom-fields').hidden = pr.id !== 'custom';
+        updateBudgetLabel();
+        renderPopovers();
+      });
+      bList.appendChild(b);
+    });
+
+    var pList = $('physics-option-list');
+    pList.innerHTML = '';
+    var profs = (state.capabilities && state.capabilities.physics_profiles) || [
+      { id: 'standard', label: 'Standard', available: true }
+    ];
+    profs.forEach(function (pf) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'pop-opt' + (state.physicsProfile === pf.id ? ' primary' : '');
+      b.textContent = pf.label;
+      b.disabled = !pf.available;
+      if (pf.reason) b.title = pf.reason;
+      b.addEventListener('click', function () {
+        state.physicsProfile = pf.id;
+        $('physics-btn').textContent = 'Physics: ' + pf.label + ' ▾';
+        $('physics-note').textContent = pf.id === 'standard'
+          ? 'Standard verified physics.'
+          : 'Results will be labelled conditional on an extended model.';
+        $('physics-popover').hidden = true;
+        renderPopovers();
+      });
+      pList.appendChild(b);
+    });
+  }
+
+  function updateBudgetLabel() {
+    if (state.budgetPreset === 'custom') {
+      $('budget-btn').textContent = 'Budget: Custom $' + Number($('custom-usd').value || 1).toFixed(2) + ' · ' + $('custom-cycles').value + ' cycles ▾';
+      return;
+    }
+    var presets = (state.config && state.config.presets) || [];
+    for (var i = 0; i < presets.length; i++) {
+      if (presets[i].id === state.budgetPreset) {
+        $('budget-btn').textContent = 'Budget: ' + presets[i].label + ' $' + Number(presets[i].max_cost_usd).toFixed(2) + ' · ' + presets[i].max_cycles + ' cycles ▾';
+        return;
+      }
+    }
+  }
+
+  async function refreshConfig() {
+    var cfg = await api('/api/v1/config');
+    state.config = cfg;
+    var ready = cfg.blockers.length === 0;
+    var ec = $('engine-chip');
+    ec.className = 'pill ' + (ready ? 'ok' : 'warn');
+    ec.textContent = 'Engine: ' + (cfg.provider || 'unset') + ' · ' + (ready ? 'ready ✓' : 'setup needed');
+    $('planner-chip').textContent = 'Planner today $' + Number(cfg.planner.day_spent_usd || 0).toFixed(2) + ' / $' + Number(cfg.planner.day_cap_usd || 0.5).toFixed(2);
+    renderBanners();
+    updateBudgetLabel();
+    updateComposerState();
+  }
+
+  // ========================================================================= Boot & Event Wiring
+  function wireEvents() {
+    $('rail-toggle').addEventListener('click', function () {
+      var exp = document.body.getAttribute('data-rail') === 'expanded';
+      setRailExpanded(!exp);
+    });
+    $('slim-projects-btn').addEventListener('click', function () { setRailExpanded(true); });
+    $('slim-trash-btn').addEventListener('click', openTrashDialog);
+    $('rail-new-btn').addEventListener('click', function () { setTag(null); $('directive').focus(); });
+    $('new-project').addEventListener('click', function () { setTag(null); $('directive').focus(); });
+    $('billing-btn').addEventListener('click', openBillingDialog);
+
+    $('project-filter').addEventListener('input', refreshProjects);
+    $('status-filter').addEventListener('change', refreshProjects);
+
+    $('intent-seg').querySelectorAll('.intent-btn').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.intentChoice = b.getAttribute('data-intent');
+        updateComposerState();
+      });
+    });
+
+    $('planner-toggle').checked = state.plannerOn;
+    $('planner-toggle').addEventListener('change', function () {
+      state.plannerOn = $('planner-toggle').checked;
+      localStorage.setItem('artifax.planner', state.plannerOn ? '1' : '0');
+      updateComposerState();
+    });
+
+    $('budget-btn').addEventListener('click', function () {
+      var p = $('budget-popover');
+      p.hidden = !p.hidden;
+      $('physics-popover').hidden = true;
+      $('budget-btn').setAttribute('aria-expanded', p.hidden ? 'false' : 'true');
+    });
+    $('physics-btn').addEventListener('click', function () {
+      var p = $('physics-popover');
+      p.hidden = !p.hidden;
+      $('budget-popover').hidden = true;
+      $('physics-btn').setAttribute('aria-expanded', p.hidden ? 'false' : 'true');
+    });
+    ['custom-usd', 'custom-cycles', 'custom-wall'].forEach(function (id) {
+      $(id).addEventListener('input', updateBudgetLabel);
+    });
+
+    $('directive').addEventListener('input', function () {
+      state.pendingDraft = null;
+      updateComposerState();
+      var v = $('directive').value;
+      var m = /@project:([a-z0-9_-]*)$/i.exec(v);
+      var ta = $('typeahead');
+      if (m && state.projects.length) {
+        var q = m[1].toLowerCase();
+        var hits = state.projects.filter(function (p) {
+          return p.project_id.indexOf(q) !== -1 || p.display_name.toLowerCase().indexOf(q) !== -1;
+        }).slice(0, 6);
+        ta.innerHTML = '';
+        if (hits.length) {
+          hits.forEach(function (p) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'pop-opt';
+            b.textContent = p.display_name + ' (' + p.project_id + ')';
+            b.addEventListener('click', function () {
+              $('directive').value = v.replace(/@project:[a-z0-9_-]*$/i, '').trim();
+              setTag(p.project_id);
+              ta.hidden = true;
+              $('directive').focus();
+            });
+            ta.appendChild(b);
+          });
+          ta.hidden = false;
+        } else {
+          ta.hidden = true;
+        }
+      } else {
+        ta.hidden = true;
+      }
+    });
+
+    $('directive').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+        ev.preventDefault();
+        sendDirective();
+      }
+    });
+
+    $('composer').addEventListener('submit', sendDirective);
+
+    $('insp-close-btn').addEventListener('click', closeInspector);
+    $('insp-tag-btn').addEventListener('click', function () {
+      if (state.inspectorId) {
+        toggleTag(state.inspectorId);
+        $('insp-tag-btn').textContent = state.taggedId === state.inspectorId ? 'Untag' : 'Tag';
+      }
+    });
+    $('insp-tabs').querySelectorAll('button[role="tab"]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        selectInspectorTab(b.getAttribute('data-tab'));
+      });
+    });
+
+    document.addEventListener('keydown', function (ev) {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'b') {
+        ev.preventDefault();
+        var exp = document.body.getAttribute('data-rail') === 'expanded';
+        setRailExpanded(!exp);
+      } else if (ev.key === 'Escape') {
+        if (!$('inspector').hidden) closeInspector();
+        $('budget-popover').hidden = true;
+        $('physics-popover').hidden = true;
+        $('typeahead').hidden = true;
+        if (window.innerWidth <= 900 && document.body.getAttribute('data-rail') === 'expanded') {
+          setRailExpanded(false);
+        }
+      }
+    });
+  }
+
+  async function boot() {
+    initRail();
+    wireEvents();
+    renderWelcome();
+
+    // KaTeX boot self-test (Q6)
+    var selfTest = renderMathExpr('x^2', false);
+    if (selfTest.indexOf('class="katex"') === -1) {
+      showToast('Offline math renderer did not initialize cleanly.', 'warn');
+    }
+
+    try {
+      await refreshConfig();
+      state.capabilities = await api('/api/v1/capabilities');
+      renderPopovers();
+      await refreshProjects();
+      if (state.taggedId && findProject(state.taggedId)) {
+        restoreProjectRun(state.taggedId);
+      } else if (state.taggedId) {
+        setTag(null);
+      }
+    } catch (err) {
+      showToast('Failed to load workspace: ' + err.message, 'error');
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();

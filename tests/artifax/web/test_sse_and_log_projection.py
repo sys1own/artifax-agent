@@ -1,0 +1,120 @@
+"""Log projector whitelist, sentinel leak guard, and durable SSE Last-Event-ID replay tests."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from artifax_agent.service import ART
+from artifax_agent.storage.state_db import utc_now
+from artifax_agent.web.config import WebConfig
+from artifax_agent.web.log_projector import ProjectorContext, project_event
+from artifax_agent.web.server import create_app
+
+from .conftest import PRICING_FIXTURE, seed_workspace
+
+ALLOWED_SSE_TYPES = {"log", "cycle_update", "budget_update", "artifact_updated", "run_terminal", "error"}
+SAFE_LOG_RE = re.compile(r"^[^\x00-\x08\x0b-\x1f\x7f]{1,240}$")
+
+
+def test_log_projector_whitelists_known_events_and_drops_unknown() -> None:
+    ctx = ProjectorContext(project_id="demo-1234", run_id="run_1")
+    samples = [
+        {"kind": "WEB_RUN_STARTED", "intent": "start", "ts": "2026-12-18T10:00:00Z"},
+        {"kind": "WEB_PHASE", "phase": "init_lock_start", "ts": "2026-12-18T10:00:01Z"},
+        {"kind": "WEB_PHASE", "phase": "init_lock_done", "n_objectives": 2, "n_design_variables": 3, "n_constraints": 1, "ts": "2026-12-18T10:00:02Z"},
+        {"kind": "STATE", "state": "DIAGNOSE_SIM_BOTTLENECK", "cycle": 1, "ts": "2026-12-18T10:00:03Z"},
+        {"kind": "CYCLE_BRIEF", "tokens": 1234, "cycle": 1, "ts": "2026-12-18T10:00:04Z"},
+        {"kind": "STATE", "state": "PROPOSE_HYPOTHESIS", "cycle": 1, "ts": "2026-12-18T10:00:05Z"},
+        {"kind": "TRANSLATION", "attempt": 2, "cycle": 1, "ts": "2026-12-18T10:00:06Z"},
+        {"kind": "TRANSLATION_FAILED", "step": "PROPOSE", "error": "SECRET_SENTINEL", "cycle": 1, "ts": "2026-12-18T10:00:07Z"},
+        {"kind": "PROPOSAL_BLOCKED", "code": "INHERITED_REFUTATION", "detail": "RAW_DETAIL", "cycle": 1, "ts": "2026-12-18T10:00:08Z"},
+        {"kind": "TARGET_FORM_PROJECTED", "attempt": 1, "cycle": 1, "ts": "2026-12-18T10:00:09Z"},
+        {"kind": "MODE_B_FALLBACK_MODE_A", "target": "T1", "cycle": 1, "ts": "2026-12-18T10:00:10Z"},
+        {"kind": "CONSISTENCY_AUDIT", "l1_passed": True, "l3_passed": True, "l4_passed": True, "diff_parity_max_rel_err": 1e-6, "cycle": 1, "ts": "2026-12-18T10:00:11Z"},
+        {"kind": "INFEASIBILITY_CERTIFICATE", "digest": "abcdef1234567890", "cycle": 1, "ts": "2026-12-18T10:00:12Z"},
+        {"kind": "AUTO_FRONTIER_ESCALATION", "reason": "infeasible", "cycle": 1, "ts": "2026-12-18T10:00:13Z"},
+        {"kind": "WEB_RUN_ENDED", "exit": "finished", "verdict": "GOAL_ACHIEVED_CERTIFIED", "cycles": 1, "spent_usd": 0.05, "ts": "2026-12-18T10:00:14Z"},
+    ]
+    for ev in samples:
+        frames = project_event(ev, ctx)
+        assert frames, f"expected frames for {ev['kind']}"
+        for fr in frames:
+            assert fr.event_type in ALLOWED_SSE_TYPES
+            if fr.event_type == "log":
+                assert SAFE_LOG_RE.match(fr.data["text"])
+
+    # Unknown kind -> dropped completely
+    assert project_event({"kind": "UNKNOWN_INTERNAL_DUMP", "raw": "LEAK"}, ctx) == []
+
+
+def test_sentinel_never_leaks_through_projector() -> None:
+    sentinels = [
+        "SENTINEL_BRIEF_TEXT",
+        "SENTINEL_REASONING_PROSE",
+        "SENTINEL_CARGO_STDERR",
+        "sk-SentinelKeyValue12345678901234",
+    ]
+    ctx = ProjectorContext(project_id="leak-test-01", run_id="run_leak")
+    events = [
+        {"kind": "CYCLE_BRIEF", "tokens": 500, "brief": sentinels[0], "cycle": 1, "ts": utc_now()},
+        {"kind": "REASONING_ARTIFACT", "text": sentinels[1], "cycle": 1, "ts": utc_now()},
+        {"kind": "TRANSLATION_FAILED", "error": sentinels[2] + " " + sentinels[3], "cycle": 1, "ts": utc_now()},
+        {"kind": "PROPOSAL_BLOCKED", "code": "REFUTED", "detail": sentinels[0], "cycle": 1, "ts": utc_now()},
+        {"kind": "WEB_ERROR", "code": "ERR", "message": "failed with " + sentinels[3], "ts": utc_now()},
+    ]
+    for ev in events:
+        for fr in project_event(ev, ctx):
+            blob = json.dumps(fr.data)
+            for s in sentinels:
+                assert s not in blob, f"sentinel {s} leaked in {fr}"
+
+
+def test_sse_durable_replay_and_last_event_id(tmp_path: Path) -> None:
+    cfg = WebConfig(
+        projects_dir=tmp_path / "projects",
+        provider="test",
+        reasoning_model="fake-pro",
+        fast_model="fake-flash",
+        pricing=PRICING_FIXTURE,
+        runner="thread",
+    )
+    pid = "sse-replay-01"
+    ws = seed_workspace(cfg.projects_dir / pid)
+    ev_path = ws / ART / "events.jsonl"
+    lines = [
+        json.dumps({"ts": utc_now(), "kind": "WEB_RUN_STARTED", "intent": "start"}),
+        json.dumps({"ts": utc_now(), "kind": "STATE", "state": "INIT", "cycle": 1}),
+        json.dumps({"ts": utc_now(), "kind": "CYCLE_BRIEF", "tokens": 900, "cycle": 1}),
+        json.dumps({"ts": utc_now(), "kind": "WEB_RUN_ENDED", "exit": "finished", "verdict": "GOAL_ACHIEVED_CERTIFIED", "cycles": 1, "spent_usd": 0.02}),
+    ]
+    ev_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # First app instance: full replay
+    app1 = create_app(cfg)
+    app1.state.rate_limits_enabled = False
+    with TestClient(app1, base_url="http://127.0.0.1:8000") as c1:
+        r1 = c1.get(f"/api/v1/projects/{pid}/stream?once=true")
+        assert r1.status_code == 200
+        assert "text/event-stream" in r1.headers["content-type"]
+        assert r1.headers["x-accel-buffering"] == "no"
+        frames1 = [json.loads(ln[6:]) for ln in r1.text.splitlines() if ln.startswith("data: ")]
+        assert all(f["event_version"] == "2.0" and f["type"] in ALLOWED_SSE_TYPES for f in frames1)
+        assert any(f["type"] == "run_terminal" for f in frames1)
+        assert any(f["type"] == "budget_update" and f["eid"] is None for f in frames1)
+
+    # Second app instance (simulated server restart) with Last-Event-ID: 2 -> replays only lines 3..4
+    app2 = create_app(cfg)
+    app2.state.rate_limits_enabled = False
+    with TestClient(app2, base_url="http://127.0.0.1:8000") as c2:
+        r2 = c2.get(f"/api/v1/projects/{pid}/stream?once=true", headers={"Last-Event-ID": "2"})
+        assert r2.status_code == 200
+        durable = [
+            json.loads(ln[6:])
+            for ln in r2.text.splitlines()
+            if ln.startswith("data: ") and json.loads(ln[6:])["eid"] is not None
+        ]
+        assert durable
+        assert all(int(f["eid"].split(":")[0]) > 2 for f in durable)

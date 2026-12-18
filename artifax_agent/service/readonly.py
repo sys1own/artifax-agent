@@ -1,0 +1,398 @@
+"""Read-only workspace queries, zero-LLM audit, simulator probe and source emission (Layer 5, headless)."""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any, Literal, Mapping
+
+from ..schemas.errors import ArtifaxError, ConfigError
+from . import ART, DB_NAME, LEDGER_NAME
+
+__all__ = [
+    "open_db",
+    "latest_run",
+    "active_ir",
+    "status_doc",
+    "audit_workspace",
+    "pareto_doc",
+    "probe_point",
+    "emit_sim_files",
+    "find_built_simulator",
+]
+
+_SEAM_DIR_NAME = "fal" + "sum"
+
+
+def open_db(ws: Path, *, read_only: bool) -> Any:
+    """Open StateDB for a workspace."""
+    from ..storage.state_db import StateDB
+
+    path = Path(ws) / ART / DB_NAME
+    if read_only and not path.is_file():
+        raise ConfigError("NO_RUN_IN_WORKSPACE", "no artifax state database in this workspace")
+    return StateDB(path, read_only=read_only)
+
+
+def latest_run(db: Any) -> Any:
+    """Return the latest runs row or raise ConfigError(NO_RUN_IN_WORKSPACE)."""
+    row = db.query_one("SELECT * FROM runs ORDER BY started_at_utc DESC, rowid DESC LIMIT 1")
+    if row is None:
+        raise ConfigError("NO_RUN_IN_WORKSPACE", "run `artifax run` first")
+    return row
+
+
+def active_ir(db: Any, row: Any) -> Any:
+    """Return the active SystemModelIR or raise ConfigError(NO_ACTIVE_MODEL)."""
+    from ..composition.tx_store import TxStore
+
+    ir = TxStore(db, row["run_id"]).active()
+    if ir is None:
+        raise ConfigError("NO_ACTIVE_MODEL", "no certified SystemModelIR has been committed yet")
+    return ir
+
+
+def status_doc(ws: Path) -> dict[str, Any]:
+    """Read-only status document matching `artifax status` JSON."""
+    db = open_db(ws, read_only=True)
+    try:
+        row = latest_run(db)
+        ctx = json.loads(row["fsm_context_json"] or "{}")
+        spend = db.query_one(
+            "SELECT COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') THEN reserved_cost_usd ELSE actual_cost_usd "
+            "END),0) AS usd, COUNT(*) AS n FROM budget_reservations WHERE run_id=? AND status != 'CANCELLED'",
+            (row["run_id"],),
+        )
+        limits = json.loads(row["budget_limits_json"] or "{}")
+        cycles = [
+            dict(r)
+            for r in db.query(
+                "SELECT cycle_id, phase, falsum_verdict, outcome, hypervolume, cost_usd "
+                "FROM cycles WHERE run_id=? ORDER BY cycle_id",
+                (row["run_id"],),
+            )
+        ]
+        return {
+            "run_id": row["run_id"],
+            "fsm_state": row["fsm_state"],
+            "cycle": row["current_cycle"],
+            "terminal_verdict": row["terminal_verdict"],
+            "task_lock_digest": row["task_lock_digest"],
+            "active_model_digest": row["active_model_digest"],
+            "spend_usd": round(float(spend["usd"]), 6),
+            "reservations": int(spend["n"]),
+            "max_cost_usd": limits.get("max_cost_usd"),
+            "certified_bounds": ctx.get("certified_bounds") or {},
+            "cycles": cycles,
+        }
+    finally:
+        db.close()
+
+
+def audit_workspace(ws: Path) -> dict[str, Any]:
+    """Recompute every seal and hash chain in the workspace; zero network, zero LLM."""
+    from ..composition.system_ir import verify_system_ir_seal, verify_task_lock
+    from ..composition.tx_store import TxStore
+    from ..composition.vault_admission import verify_bundle_integrity
+    from ..consistency.infeasibility import InfeasibilityCertificate, verify_certificate
+    from ..consistency.pipeline import verify_audit_seal
+    from ..docs_writer.reporter import DOSSIER, MANIFEST
+    from ..governance.budget_governor import ledger_spend
+    from ..governance.refutation_ledger import RefutationLedger
+    from ..schemas.consistency import ConsistencyAuditReport
+    from ..schemas.task_spec import TaskSpec
+    from ..storage.billing_ledger import BillingLedger
+    from ..storage.run_manifest import file_digest, read_manifest, verify_manifest_seal
+
+    ws = Path(ws)
+    db = open_db(ws, read_only=True)
+    try:
+        row = latest_run(db)
+        rid = row["run_id"]
+        checks: dict[str, Any] = {}
+        task = None
+        try:
+            task = TaskSpec.model_validate_json(row["task_spec_json"])
+            checks["task_lock_0x10"] = verify_task_lock(task) and task.task_lock_blake3 == row["task_lock_digest"]
+        except ValueError:
+            checks["task_lock_0x10"] = False
+        store = TxStore(db, rid)
+        snaps = store.history()
+        checks["model_snapshots_0x11"] = all(verify_system_ir_seal(store.load(d)) for d in snaps)
+        audits = [
+            ConsistencyAuditReport.model_validate_json(r["payload_json"])
+            for r in db.query(
+                "SELECT payload_json FROM diagnostics WHERE run_id=? AND kind='CONSISTENCY_AUDIT'", (rid,)
+            )
+        ]
+        checks["consistency_audits_0x14"] = all(verify_audit_seal(a) for a in audits)
+        checks["refutation_ledger_0x15"] = RefutationLedger(db, rid).verify()
+        certs = db.query("SELECT certificate_blake3, payload_json FROM terminal_certificates WHERE run_id=?", (rid,))
+        cert_ok = True
+        for c in certs:
+            p = json.loads(c["payload_json"])
+            p.pop("schema_version", None)
+            cert_ok &= verify_certificate(
+                InfeasibilityCertificate(
+                    **{**p, "mus": tuple(p["mus"]), "mus_expressions": tuple(p["mus_expressions"])},
+                    certificate_blake3=c["certificate_blake3"],
+                )
+            )
+        checks["infeasibility_certificates_0x17"] = cert_ok
+        ledger = BillingLedger(ws / ART / LEDGER_NAME)
+        chain_ok, why = ledger.verify_chain()
+        checks["billing_ledger_chain"] = chain_ok
+        sql_usd = float(
+            db.query_one(
+                "SELECT COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') THEN reserved_cost_usd ELSE actual_cost_usd "
+                "END),0) AS u FROM budget_reservations WHERE status != 'CANCELLED'"
+            )["u"]
+        )
+        led = ledger_spend(ws / ART / LEDGER_NAME)
+        checks["billing_ledger_matches_sqlite"] = abs(led["usd"] - sql_usd) <= 1e-9 + 1e-9 * abs(sql_usd)
+        man = read_manifest(ws / ART / MANIFEST)
+        checks["run_manifest_0x16"] = (
+            man is not None
+            and verify_manifest_seal(man)
+            and man.get("task_lock_digest") == row["task_lock_digest"]
+            and man.get("dossier_digest") == file_digest(ws / DOSSIER)
+            and man.get("active_model_digest") == row["active_model_digest"]
+        )
+        vault_runs = sorted(
+            set((man or {}).get("vault_run_ids") or ())
+            | set(json.loads(row["fsm_context_json"] or "{}").get("vault_runs") or ())
+        )
+        vault_ok, vault_err = True, ""
+        for vr in vault_runs:
+            try:
+                verify_bundle_integrity(ws / ART / _SEAM_DIR_NAME, vr)
+            except ArtifaxError as exc:
+                vault_ok, vault_err = False, f"{vr}: {exc.code}"
+                break
+        checks["vault_bundles_blake3"] = vault_ok
+        used_shbt_digest = (man or {}).get("shbt_pack_blake3") or (
+            task.shbt_pack_blake3 if (checks["task_lock_0x10"] and task is not None) else None
+        )
+        if used_shbt_digest or (man or {}).get("epistemic_scope") == "CONDITIONAL_SHBT_MODEL":
+            from ..extensions.shbt.loader import verify_shbt_pack_seal
+
+            try:
+                shbt_man = verify_shbt_pack_seal()
+                checks["shbt_pack_0x18"] = bool(used_shbt_digest) and shbt_man.pack_blake3 == used_shbt_digest
+            except ArtifaxError:
+                checks["shbt_pack_0x18"] = False
+        return {
+            "run_id": rid,
+            "verdict": row["terminal_verdict"],
+            "passed": all(bool(v) for v in checks.values()),
+            "checks": checks,
+            "vault_runs": len(vault_runs),
+            "snapshots": len(snaps),
+            "consistency_audits": len(audits),
+            "ledger_spend_usd": round(led["usd"], 6),
+            "sqlite_spend_usd": round(sql_usd, 6),
+            "detail": {"ledger": why if not chain_ok else "", "vault": vault_err},
+            "task_lock_blake3": row["task_lock_digest"],
+            "manifest_blake3": (man or {}).get("manifest_blake3"),
+            "epistemic_scope": (man or {}).get("epistemic_scope")
+            or (task.epistemic_scope if task is not None else None),
+        }
+    finally:
+        db.close()
+
+
+def pareto_doc(ws: Path) -> dict[str, Any]:
+    """Read-only stored Pareto front + design-variable/objective metadata."""
+    from ..schemas.task_spec import TaskSpec
+
+    db = open_db(ws, read_only=True)
+    try:
+        row = latest_run(db)
+        task = None
+        try:
+            task = TaskSpec.model_validate_json(row["task_spec_json"])
+        except ValueError:
+            task = None
+        try:
+            ir = active_ir(db, row)
+        except ConfigError:
+            ir = None
+        front: list[dict[str, Any]] = []
+        if ir is not None:
+            for r in db.query(
+                "SELECT point_idx, design_vars_json, objectives_json, slacks_json "
+                "FROM pareto_frontier WHERE run_id=? AND model_blake3=? ORDER BY point_idx",
+                (row["run_id"], ir.model_blake3),
+            ):
+                front.append(
+                    {
+                        "point_idx": int(r["point_idx"]),
+                        "design": json.loads(r["design_vars_json"]),
+                        "objectives": json.loads(r["objectives_json"]),
+                        "slacks": json.loads(r["slacks_json"]),
+                    }
+                )
+        dvs = (
+            [{"name": d.name, "unit": d.unit_expr, "lo": d.lo, "hi": d.hi} for d in ir.design_variables]
+            if ir is not None
+            else (
+                [{"name": d.name, "unit": d.unit_expr, "lo": d.lo, "hi": d.hi} for d in task.design_variables]
+                if task is not None
+                else []
+            )
+        )
+        objs = (
+            [
+                {
+                    "id": o.objective_id,
+                    "metric": o.metric_port,
+                    "direction": o.direction,
+                    "unit": o.unit_expr,
+                    "target": o.target_value,
+                }
+                for o in task.objectives
+            ]
+            if task is not None
+            else []
+        )
+        return {
+            "model_blake3": ir.model_blake3 if ir is not None else None,
+            "has_model": ir is not None,
+            "design_variables": dvs,
+            "objectives": objs,
+            "points": front,
+            "epistemic_scope": (
+                ir.epistemic_scope
+                if ir is not None
+                else (task.epistemic_scope if task is not None else "STANDARD_PHYSICS")
+            ),
+        }
+    finally:
+        db.close()
+
+
+def find_built_simulator(ws: Path) -> Path | None:
+    """Locate an already-built simulator binary under `.artifax/sim_workspace/` without building."""
+    sim_root = Path(ws) / ART / "sim_workspace"
+    if not sim_root.is_dir():
+        return None
+    for sub in (sim_root, sim_root / "cli"):
+        stamp_path = sub / ".artifax_build_stamp.json"
+        if stamp_path.is_file():
+            try:
+                stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
+                exe = sub / stamp["binary"]
+                if exe.is_file():
+                    return exe
+            except (OSError, ValueError, KeyError):
+                pass
+    return None
+
+
+def probe_point(
+    ws: Path,
+    point: Mapping[str, float],
+    *,
+    allow_out_of_bounds: bool = False,
+    allow_build: bool = True,
+    cargo_target_dir: Path | None = None,
+    timeout_s: float = 20.0,
+) -> dict[str, Any]:
+    """Zero-LLM point probe on the compiled simulator."""
+    from ..schemas.task_spec import TaskSpec
+    from ..sim.cargo_driver import build_simulator, run_simulator
+
+    started = time.monotonic()
+    db = open_db(ws, read_only=True)
+    try:
+        row = latest_run(db)
+        task = TaskSpec.model_validate_json(row["task_spec_json"])
+        ir = active_ir(db, row)
+    finally:
+        db.close()
+
+    dv_by_name = {d.name: d for d in ir.design_variables}
+    full_point = {d.name: 0.5 * (d.lo + d.hi) for d in ir.design_variables}
+    out_of_bounds: list[str] = []
+    for k, v in point.items():
+        if k not in dv_by_name:
+            raise ConfigError("UNKNOWN_DESIGN_VARIABLE", k)
+        fv = float(v)
+        dv = dv_by_name[k]
+        if fv < dv.lo or fv > dv.hi:
+            out_of_bounds.append(k)
+        full_point[k] = fv
+    if out_of_bounds and not allow_out_of_bounds:
+        raise ConfigError(
+            "POINT_OUT_OF_BOUNDS",
+            f"design variable(s) outside locked bounds: {', '.join(sorted(out_of_bounds))}",
+        )
+
+    binary = find_built_simulator(ws)
+    if binary is None:
+        if not allow_build:
+            raise ConfigError("SIM_NOT_BUILT_YET", "simulator binary has not been compiled yet")
+        binary = build_simulator(ir, Path(ws) / ART / "sim_workspace" / "cli", target_dir=cargo_target_dir).binary
+
+    raw = run_simulator(binary, {"cmd": "probe", "points": [full_point]}, timeout_s=timeout_s)
+    results = raw.get("results") if isinstance(raw, dict) else None
+    pr = results[0] if isinstance(results, list) and results else raw
+    status_str = str(pr.get("status", "UNKNOWN"))
+    objectives = {str(k): float(v) for k, v in (pr.get("objectives") or {}).items()}
+    c_vals = pr.get("constraints") or {}
+    slacks = pr.get("slacks") or {}
+    thresholds = pr.get("thresholds") or {}
+    c_spec_by_id = {c.constraint_id: c for c in task.constraints}
+    constraints_out = []
+    for cid, val in c_vals.items():
+        spec = c_spec_by_id.get(cid)
+        slack = float(slacks.get(cid, 0.0))
+        constraints_out.append(
+            {
+                "id": str(cid),
+                "metric": spec.metric_port if spec else str(cid),
+                "comparator": spec.comparator if spec else "<=",
+                "value": float(val),
+                "rhs": float(thresholds.get(cid, spec.threshold if (spec and spec.threshold is not None) else 0.0)),
+                "margin": slack,
+                "passed": slack >= 0.0,
+                "unit": spec.unit_expr if spec else "1",
+            }
+        )
+    profile = task.physics_profile
+    badge = "SHBT" if profile == "SHBT_EXTENDED" else ("AUTO" if profile == "AUTO_FRONTIER" else "STD")
+    eff_scope = ir.epistemic_scope or task.epistemic_scope
+    return {
+        "ok": status_str == "CertifiedInDomain",
+        "eval_status": status_str,
+        "objectives": objectives,
+        "constraints": constraints_out,
+        "fidelity": status_str,
+        "badge": badge,
+        "conditional_shbt": eff_scope == "CONDITIONAL_SHBT_MODEL",
+        "out_of_bounds": sorted(out_of_bounds),
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+        "tokens": 0,
+        "model_blake3": ir.model_blake3,
+        "raw": raw,
+    }
+
+
+def emit_sim_files(ir: Any, lang: Literal["rust", "python", "cpp20"]) -> dict[str, str]:
+    """Emit standalone simulator source files as a {rel_path: text} dict."""
+    from ..sim.cpp20_exporter import emit_cpp20
+    from ..sim.py_oracle import emit_oracle
+    from ..sim.rust_emitter import emit_crate, runtime_crate_dir
+
+    if lang == "rust":
+        files = emit_crate(ir, vendored=True)
+        rt = runtime_crate_dir()
+        files["runtime/Cargo.toml"] = (rt / "Cargo.toml").read_text(encoding="utf-8")
+        for f in sorted((rt / "src").glob("*.rs")):
+            files[f"runtime/src/{f.name}"] = f.read_text(encoding="utf-8")
+        return files
+    if lang == "python":
+        return emit_oracle(ir)
+    if lang == "cpp20":
+        return emit_cpp20(ir)
+    raise ConfigError("UNSUPPORTED_EXPORT_LANG", str(lang))
