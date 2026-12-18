@@ -368,7 +368,7 @@ if __name__ == '__main__':
         import resource
         resource.setrlimit(resource.RLIMIT_CPU, (25, 25))
         resource.setrlimit(resource.RLIMIT_AS, (512*1024*1024, 512*1024*1024))
-    except ImportError:
+    except (ImportError, ValueError, OSError):  # macOS rejects RLIMIT_AS; the CPU limit above still applies
         pass
     try:
         print(json.dumps(_run(json.load(sys.stdin)), allow_nan=False))

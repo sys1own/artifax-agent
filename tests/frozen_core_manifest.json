@@ -57,7 +57,7 @@
   "hypo_verify/runtime/kernel_runner.py": "cc82d469fa1be73afc85dffcc8f41125ccea58503f8f521565c14ff74dec3c54",
   "hypo_verify/runtime/killable.py": "83a78204068fe4b6f358cd96fa6dfe05ce7c268934fb30a3ba3efaa03f207ded",
   "hypo_verify/runtime/purity.py": "6cbf37091151575558d4d2f73a8efe13435d84debfe98d70c026adf9eb0e16b6",
-  "hypo_verify/runtime/research_reference.py": "71216de4a65545c73e76478829bf58b58f3987f9f924bf317f623759dc6c0f6b",
+  "hypo_verify/runtime/research_reference.py": "d487b773f3799bbba98c831d4bcafbde8e289cbc986d14c9e3475b716fa60904",
   "hypo_verify/schemas/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "hypo_verify/schemas/research.py": "adaef0956767580d64a81a438024a89cc376898326621a00bd0b788f13b4a226",
   "hypo_verify/verification/__init__.py": "1a81fa6d1b40332489882ad7b5c3ce99308828c526e9c6b47d96f64a90fd61d9",
@@ -71,5 +71,8 @@
   "hypo_verify/algorithms",
   "hypo_verify/schemas"
  ],
+ "local_patches": {
+  "hypo_verify/runtime/research_reference.py": "approved by the repository owner: also catch ValueError/OSError from setrlimit(RLIMIT_AS), which macOS rejects (upstream only expected ImportError)"
+ },
  "schema_version": "artifax.frozen_core.v1"
 }
