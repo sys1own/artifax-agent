@@ -5,6 +5,7 @@ FAILED (resumable), never 'Paused', and `WEB_RUN_ENDED.spent_usd` equals the rec
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -35,8 +36,9 @@ def test_worker_env_preserves_proxy_and_ca_variables_and_strips_unrelated_secret
     for k, v in {**keep, **drop}.items():
         monkeypatch.setenv(k, v)
     env = _sanitized_worker_env()
+    folded = {k.upper(): v for k, v in env.items()}  # Windows environment names are case-insensitive (stored upper-case)
     for k, v in keep.items():
-        assert env.get(k) == v, k
+        assert (folded.get(k.upper()) if sys.platform == "win32" else env.get(k)) == v, k
     for k in drop:
         assert k not in env, k
 

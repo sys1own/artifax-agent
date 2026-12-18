@@ -117,7 +117,7 @@ def test_built_wheel_bundles_the_runtime_and_compiles_a_simulator_outside_the_ch
     out = tmp_path / "wheelhouse"
     env = {**os.environ, "CARGO_TARGET_DIR": str(cache)}
     res = subprocess.run([*mat, "build", "--release", "-o", str(out)], cwd=REPO, env=env, capture_output=True, text=True,
-                         timeout=1700)
+                         encoding="utf-8", errors="replace", timeout=1700)
     assert res.returncode == 0, res.stderr[-2000:]
     [wheel] = list(out.glob("artifax_agent-*.whl"))
     with zipfile.ZipFile(wheel) as zf:
@@ -146,7 +146,8 @@ def test_built_wheel_bundles_the_runtime_and_compiles_a_simulator_outside_the_ch
         target = Path(shared)
     try:
         proc = subprocess.run([sys.executable, "-I", "-c", _CHILD, str(extracted), str(ir_file), str(target),
-                               str(run_dir / "sim")], cwd=run_dir, env=child_env, capture_output=True, text=True, timeout=1700)
+                               str(run_dir / "sim")], cwd=run_dir, env=child_env, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=1700)
     finally:
         for root, dirs, files in os.walk(extracted):
             for name in [*dirs, *files]:
