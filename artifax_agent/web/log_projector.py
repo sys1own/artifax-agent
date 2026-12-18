@@ -74,6 +74,8 @@ class ProjectorContext:
     seen_reasoning: bool = False
     closed_cycles_emitted: set[int] = field(default_factory=set)
     objective_units: dict[str, str] = field(default_factory=dict)
+    flushed_through: int = 0
+    last_log_key: tuple[Any, Any] | None = None
 
 
 def _friendly_code(code: Any) -> str:

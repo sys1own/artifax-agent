@@ -1,0 +1,93 @@
+"""Structured revision deltas for Linked Revisions (Layer 5, deterministic, zero LLM).
+
+A revision child must lock the SAME engineering problem as its parent plus exactly the requested change. v1 re-translated
+the whole problem from prose and silently drifted (heat load 400 W -> 100 W, inlet 310 K -> 293 K, different variables).
+Here the parent's sealed TaskSpec is converted losslessly to a `TaskSpecDraft`, the LLM emits only a `TaskSpecDelta`, and
+`apply_delta` merges it deterministically, so every unmentioned constant, variable, objective and constraint survives
+byte for byte. `changes_vs_parent` is the deterministic diff recorded next to the child.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from ..schemas.errors import ConfigError
+from ..schemas.llm_io import (
+    ConstantDraft, ConstraintDraft, DesignVariableDraft, ObjectiveDraft, TaskSpecDelta, TaskSpecDraft,
+)
+from ..schemas.task_spec import TaskSpec
+
+__all__ = ["task_to_draft", "apply_delta", "changes_vs_parent"]
+
+
+def task_to_draft(task: TaskSpec) -> TaskSpecDraft:
+    """Lossless inverse of the deterministic lock for every field the draft carries."""
+    return TaskSpecDraft(
+        task_id=task.task_id, physical_regime=task.physical_regime, required_subsystems=tuple(task.required_subsystems),
+        design_variables=tuple(DesignVariableDraft(name=d.name, unit_expr=d.unit_expr, lo=d.lo, hi=d.hi)
+                               for d in task.design_variables),
+        objectives=tuple(ObjectiveDraft(objective_id=o.objective_id, metric_port=o.metric_port, direction=o.direction,
+                                        unit_expr=o.unit_expr, hypervolume_ref=o.hypervolume_ref,
+                                        target_value=o.target_value) for o in task.objectives),
+        constraints=tuple(ConstraintDraft(constraint_id=k.constraint_id, description=k.description,
+                                          metric_port=k.metric_port, comparator=k.comparator, threshold=k.threshold,
+                                          unit_expr=k.unit_expr, rhs_expr=k.rhs_expr) for k in task.constraints),
+        global_constants=tuple(ConstantDraft(name=n, value=v[0], unit_expr=v[1])
+                               for n, v in task.global_constants.items()))
+
+
+def _merge(old: tuple[Any, ...], key: str, removes: tuple[str, ...], sets: tuple[Any, ...], kind: str) -> tuple[Any, ...]:
+    ids = {getattr(x, key) for x in old}
+    unknown = [r for r in removes if r not in ids]
+    if unknown:
+        raise ConfigError("REVISION_DELTA_UNKNOWN_ID", f"cannot remove {kind} {unknown}: not in the parent specification "
+                                                        f"(parent has {sorted(ids)})")
+    new = {getattr(x, key): x for x in sets}
+    out = [new.pop(getattr(x, key), x) for x in old if getattr(x, key) not in removes]
+    out.extend(v for k, v in new.items() if k not in removes)
+    return tuple(out)
+
+
+def apply_delta(parent: TaskSpecDraft, delta: TaskSpecDelta) -> TaskSpecDraft:
+    """Parent draft + delta -> child draft. Pure; unmentioned entries are the parent's own objects, unchanged."""
+    subsystems = tuple(dict.fromkeys(list(parent.required_subsystems) + list(delta.add_required_subsystems)))
+    return TaskSpecDraft(
+        task_id=parent.task_id,
+        physical_regime=delta.physical_regime if delta.physical_regime else parent.physical_regime,
+        required_subsystems=subsystems,
+        design_variables=_merge(parent.design_variables, "name", delta.remove_design_variables,
+                                delta.set_design_variables, "design variable"),
+        objectives=_merge(parent.objectives, "objective_id", delta.remove_objectives, delta.set_objectives, "objective"),
+        constraints=_merge(parent.constraints, "constraint_id", delta.remove_constraints, delta.set_constraints,
+                           "constraint"),
+        global_constants=_merge(parent.global_constants, "name", delta.remove_constants, delta.set_constants,
+                                "constant"))
+
+
+def _index(items: tuple[Any, ...], key: str) -> dict[str, dict[str, Any]]:
+    return {getattr(x, key): x.model_dump(mode="json") for x in items}
+
+
+def changes_vs_parent(parent: TaskSpecDraft, child: TaskSpecDraft) -> list[dict[str, Any]]:
+    """Deterministic parent->child diff: one record per added / removed / modified entry (order-stable)."""
+    out: list[dict[str, Any]] = []
+    for kind, key, a, b in (("constant", "name", parent.global_constants, child.global_constants),
+                            ("design_variable", "name", parent.design_variables, child.design_variables),
+                            ("objective", "objective_id", parent.objectives, child.objectives),
+                            ("constraint", "constraint_id", parent.constraints, child.constraints)):
+        ia, ib = _index(a, key), _index(b, key)
+        for k in sorted(ia.keys() - ib.keys()):
+            out.append({"change": "removed", "kind": kind, "id": k, "before": ia[k]})
+        for k in sorted(ib.keys() - ia.keys()):
+            out.append({"change": "added", "kind": kind, "id": k, "after": ib[k]})
+        for k in sorted(ia.keys() & ib.keys()):
+            if ia[k] != ib[k]:
+                fields = sorted(f for f in ia[k] if ia[k].get(f) != ib[k].get(f))
+                out.append({"change": "modified", "kind": kind, "id": k, "fields": fields,
+                            "before": {f: ia[k][f] for f in fields}, "after": {f: ib[k][f] for f in fields}})
+    if parent.physical_regime != child.physical_regime:
+        out.append({"change": "modified", "kind": "physical_regime", "id": "physical_regime",
+                    "before": parent.physical_regime, "after": child.physical_regime})
+    for s in child.required_subsystems:
+        if s not in parent.required_subsystems:
+            out.append({"change": "added", "kind": "subsystem", "id": s})
+    return out

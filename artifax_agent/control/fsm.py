@@ -8,6 +8,7 @@ continues from the exact committed state (states after RUN_FALSUM re-enter from 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Protocol
@@ -231,7 +232,9 @@ class ArtifaxFSM:
 
     def _diagnose(self) -> str:
         nxt = self.cycle_id + 1
-        self.gov.check_cycle_cap(nxt)
+        # P1-6: cycles that ended PROPOSAL_UNTRANSLATABLE (no verifier work was reached) are budgeted separately; the total
+        # number of cycles stays hard-bounded and the stall circuit breaker still counts them as zero progress
+        self.gov.check_cycle_cap(nxt, free_cycles=int(self.ctx.get("untranslatable_cycles") or 0))
         self.ctx["cycle_id"] = nxt
         self.gov.current_cycle = nxt
         ir = self.active_ir()
@@ -282,11 +285,26 @@ class ArtifaxFSM:
             return False
         if key not in self.ctx["infeas_checked"]:
             self.ctx["infeas_checked"].append(key)
-        cert = prove_infeasibility(ir, self.task)
+        notes: list[str] = []
+        cert = prove_infeasibility(ir, self.task, notes=notes)
+        for n in notes:
+            self.diagnostic("INFEASIBILITY_PROOF_WITHHELD", {"reason": n[:400]})
         if cert is None:
             return False
         self._store_certificate(cert)
         return True
+
+    _CODE_RE = re.compile(r"\b((?:E|L\d|CLAIM|ORACLE|DERIVED|PLANNING|VAULT|FALSUM|TASK)_[A-Z0-9_]{3,}|IDENTIFIABILITY_FAILED"
+                          r"|TOO_MANY_SLOTS|TAUTOLOGICAL_TARGET|NEEDS_CLARIFICATION)\b")
+
+    def _remember(self, code: str, detail: str) -> None:
+        """Bounded structured rejection memory (cross-cycle, deterministic reason + offender) fed to Block C of the next
+        brief so the reasoning tier does not re-propose what was just refused (audit v1 P1-1: A4a repeated one doomed
+        proposal in 3 of 3 cycles)."""
+        codes = list(dict.fromkeys(self._CODE_RE.findall(detail)))[:3]
+        entry = f"c{self.cycle_id} {code}" + (f" [{', '.join(codes)}]" if codes else "") + f": {' '.join(detail.split())[:170]}"
+        mem = [m for m in (self.ctx.get("rejection_memory") or []) if m != entry]
+        self.ctx["rejection_memory"] = (mem + [entry])[-8:]
 
     # ------------------------------------------------------------------------------------------ PROPOSE + DEDUP
     def _brief(self, ir: SystemModelIR | None, bns: list[Bottleneck], phase: str, directive: str):
@@ -297,7 +315,8 @@ class ArtifaxFSM:
         sl = self._shbt_slice(bns)
         return build_brief(self.task, ir, front=front, bottlenecks=bns, refutations=self.ledger.relevant(symbols),
                            phase=phase, directive=directive, l3_notes=self.ctx["l3_notes"],
-                           shbt_context=sl.summary_text if sl is not None else None, inherited=self.inherited)
+                           shbt_context=sl.summary_text if sl is not None else None, inherited=self.inherited,
+                           rejections=self.ctx.get("rejection_memory") or ())
 
     def _inventory(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> dict[str, Any]:
         return {"bottleneck_ids": [b.bottleneck_id for b in bns],
@@ -308,7 +327,8 @@ class ArtifaxFSM:
                                        | {k.metric_port for k in self.task.constraints}),
                 "active_ports": sorted(f"{c.component_id}.{p.name}" for c in (ir.components if ir else ())
                                        for p in c.ports),
-                "locked_constants": sorted(self.task.global_constants)}
+                "locked_constants": sorted(self.task.global_constants),
+                "locked_constant_values": {n: [v[0], v[1]] for n, v in sorted(self.task.global_constants.items())}}
 
     def _validate_proposal(self, ir: SystemModelIR | None, bns: list[Bottleneck]):
         ids = {b.bottleneck_id for b in bns}
@@ -322,6 +342,20 @@ class ArtifaxFSM:
             ):
                 return ("CERTIFY_PHYSICAL_UPPER_BOUND is only valid when a B5 upper-bound bottleneck is present; "
                         "use NEW_SUBSYSTEM_MODEL")
+            if p.shbt_law_id is not None:
+                routed = sorted(getattr(self.agent, "shbt_laws", {}) or {})
+                if p.shbt_law_id not in routed:
+                    return ("shbt_law_id must be null or one of the SHBT laws listed in the brief "
+                            + (str(routed) if routed else "(none: this task runs under STANDARD physics)"))
+                box = p.shbt_domain_box or {}
+                law = self.agent.shbt_laws[p.shbt_law_id]
+                orig = {s_["name"]: (float(s_["low"]), float(s_["high"]))
+                        for s_ in (law.mode_b_target_form_template.get("searched") or ())}
+                for n, (lo, hi) in box.items():
+                    if n not in orig or not (orig[n][0] <= lo < hi <= orig[n][1]):
+                        return f"shbt_domain_box[{n}] must lie inside the law's own box {orig}"
+                if p.hypothesis_intent in ("CERTIFY_PHYSICAL_UPPER_BOUND", "TEST_GLOBAL_INFEASIBILITY"):
+                    return "shbt_law_id is only valid with NEW_SUBSYSTEM_MODEL / EXTEND_VALIDITY_DOMAIN / UPGRADE_MODEL_FIDELITY"
             if p.hypothesis_intent == "TEST_GLOBAL_INFEASIBILITY":
                 return None  # deterministic prover only: needs no verifier mode, form or component id, any closure level
             if p.falsum_mode == "MODE_B_STRUCTURED" and p.hypothesis_intent != "CERTIFY_PHYSICAL_UPPER_BOUND":
@@ -343,32 +377,39 @@ class ArtifaxFSM:
         ir = self.active_ir()
         bns = [Bottleneck(**b) for b in self.ctx["bottlenecks"]]
         top = bns[0]
-        directive = (f"Address bottleneck {top.bottleneck_id} ({top.intent}). Decide one hypothesis: the target "
-                     "subsystem, a new component id, the exact physical law written explicitly as output = f(inputs, "
-                     "constants) directly over the locked design variables (no dummy reparameterizations) with every "
-                     "parameter value and SI unit, the input ranges it must hold over, and a self-contained "
-                     "claim over the input box stating ONE clear inequality (<= or >= against a plain numeric scalar "
-                     "bound, not a chained a <= x <= b) so the verifier certifies a discovery rather than compute-only. "
-                     "The claim must be TRUE at every point of the box: derive a safe envelope bound from the box "
-                     "corners (monotone laws) with margin, never the hard-constraint limit itself, which the optimizer "
-                     "enforces afterwards; a claim that fails anywhere in the box is falsified and the cycle is wasted. "
-                     "Choose falsum_mode MODE_B_STRUCTURED (leave structured_target_form and nl_hypothesis_brief null; "
-                     "a dedicated step encodes your derivation) for closed-form algebraic maps, fractional-power "
-                     "correlations such as (M - 1)^1.35, and well-posed implicit balances whose unknown must be solved "
-                     "(falsum_target_id FIXED_POINT_STABILITY, claim: for every swept input a stable equilibrium of the "
-                     "unknown exists with a stated bound; write the balance as the net rate of that unknown in ITS OWN "
-                     "unit, e.g. T_s in K from Q/(h*A) - (T_s - T_a) - eps*sigma*(T_s^4 - T_a^4)/h); choose MODE_A_NL with a self-contained nl_hypothesis_brief only for "
-                     "prose-shaped claims. "
-                     "Explain why it is physically sound and how it avoids the refuted claims. If instead the locked hard "
-                     "constraints themselves look jointly contradictory under established physics, choose "
-                     "hypothesis_intent TEST_GLOBAL_INFEASIBILITY: no verifier run is spent and a deterministic prover "
-                     "checks them against every law admitted so far.")
+        directive = (f"Address bottleneck {top.bottleneck_id} ({top.intent}). Decide ONE hypothesis: the target subsystem, a "
+                     "new component id, the physical law written explicitly as output = f(inputs, constants) directly over "
+                     "the locked design variables, with every parameter value and SI unit, the input box it must hold over, "
+                     "and a self-contained claim stating ONE inequality (<= or >=) against a plain numeric bound (never a "
+                     "chain a <= x <= b). The claim must be TRUE on the whole box: derive a safe envelope bound from the box "
+                     "corners with margin, never the hard-constraint limit itself. "
+                     "RULES: (1) every dimensional parameter must be a locked constant (use its exact locked name and value) "
+                     "or a design variable; never pin an unlocked physical quantity such as a wall temperature, a heat load "
+                     "or a fluid property as a fixed number, and never fix an unknown state variable that another law should "
+                     "determine; (2) symbols must differ by more than letter case (W and w, T_w and t_w collide in the "
+                     "verifier: use W_base and w_ch); (3) keep one component to at most 20 symbols/terms: split a large "
+                     "multiphysics model into several small subsystem components, one per cycle; (4) write an implicit "
+                     "balance as the net rate of its unknown in that unknown's own unit. "
+                     "Choose falsum_mode MODE_B_STRUCTURED (leave structured_target_form and nl_hypothesis_brief null) for "
+                     "closed-form maps, fractional-power correlations and implicit balances (FIXED_POINT_STABILITY); "
+                     "MODE_A_NL with a self-contained nl_hypothesis_brief only for prose-shaped claims. "
+                     "Use CERTIFY_PHYSICAL_UPPER_BOUND only when a B5 bottleneck is listed. If the locked hard constraints "
+                     "look jointly contradictory under established physics choose TEST_GLOBAL_INFEASIBILITY (no verifier run "
+                     "is spent; a deterministic prover checks them against every law admitted so far).")
         if self.ctx.get("recent_inconclusive"):
             directive += " PRIOR INCONCLUSIVE ATTEMPTS (change formulation/component): " + " | ".join(
                 self.ctx["recent_inconclusive"][-4:]
             )
         if self.ctx["exclusion_cards"]:
             directive += " EXCLUDED (already tried or refuted): " + " | ".join(self.ctx["exclusion_cards"])
+        sl = self._shbt_slice(bns)
+        self.agent.shbt_laws = {l.law_id: l for l in sl.laws} if sl is not None else {}
+        if self.agent.shbt_laws:
+            directive += (" SHBT PACK: the brief lists pre-verified shbt_pack.v1 laws. When one of them models the open "
+                          "bottleneck, name it by its exact law id as shbt_law_id (optionally narrow its box with "
+                          "shbt_domain_box) and leave falsum_mode MODE_B_STRUCTURED: the application instantiates its "
+                          "sealed form and the verifier re-proves it; do not re-derive it. Results stay CONDITIONAL on the "
+                          "pack.")
         brief = self._brief(ir, bns, self.record.phase, directive)
         self.diagnostic("CYCLE_BRIEF", {"tokens": brief.tokens, "blocks": {k: len(v) for k, v in brief.blocks.items()}})
         try:
@@ -377,6 +418,7 @@ class ArtifaxFSM:
         except TranslationFailed as exc:
             self.record.outcome = "PROPOSAL_UNTRANSLATABLE"
             self.record.notes.append(exc.error[:300])
+            self._remember("PROPOSAL_UNTRANSLATABLE", f"{exc.step}: {exc.error}")
             self.ctx["recent_inconclusive"] = (self.ctx.get("recent_inconclusive", []) + [
                 f"c{self.cycle_id}:{exc.step} rejected: {exc.error[:200]}"])[-4:]
             return "EVALUATE_TERMINATION"
@@ -391,6 +433,8 @@ class ArtifaxFSM:
                 self.record.outcome = "INFEASIBILITY_CERTIFIED"
             else:
                 self.record.outcome = "INFEASIBILITY_NOT_PROVEN"
+                self._remember("INFEASIBILITY_NOT_PROVEN", "the deterministic prover found no contradiction; model the "
+                               "open bottleneck instead of asserting infeasibility")
                 self.ctx["recent_inconclusive"] = (self.ctx.get("recent_inconclusive", []) + [
                     f"c{self.cycle_id}:TEST_GLOBAL_INFEASIBILITY not proven by the Z3/interval prover; "
                     "address the open bottleneck instead"])[-4:]
@@ -404,6 +448,8 @@ class ArtifaxFSM:
                 if b5 is not None:  # never re-propose a bound that cannot be composed
                     self.ctx["bound_attempts"][b5.detail["objective_id"]] = "NOT_COMPOSABLE"
                 self.record.outcome = "UPPER_BOUND_NOT_COMPOSABLE"
+                self._remember("UPPER_BOUND_NOT_COMPOSABLE", "the ceiling of this objective cannot be composed from the "
+                               "active laws; model the missing subsystem (NEW_SUBSYSTEM_MODEL) instead")
                 return "EVALUATE_TERMINATION"
         blocked = self.ledger.screen(proposal, self.ctx["fingerprints"])
         if blocked is None and self.inherited is not None:
@@ -484,13 +530,14 @@ class ArtifaxFSM:
         except ValueError as exc:  # a payload the verifier cannot even canonicalise is a rejected proposal, not a crash
             self.record.outcome = "FALSUM_INPUT_REJECTED"
             self.record.notes.append(str(exc)[:200])
+            self._remember("FALSUM_INPUT_REJECTED", str(exc))
             self.ctx.setdefault("recent_inconclusive", []).append(
                 f"c{self.cycle_id}:{p.candidate_component_id}:input rejected: {str(exc)[:120]}")
             self.ctx["recent_inconclusive"] = self.ctx["recent_inconclusive"][-4:]
             if p.hypothesis_intent == "CERTIFY_PHYSICAL_UPPER_BOUND" and self.ctx.get("bound_claim"):
                 self.ctx["bound_attempts"][self.ctx["bound_claim"]["objective_id"]] = "INPUT_REJECTED"
             return "EVALUATE_TERMINATION"
-        self.ctx["envelope"] = env.model_dump(mode="json")
+        self.ctx["envelope"] = self._portable_envelope(env)
         self.record.falsum_verdict = env.verdict.value
         self.record.vault_run_id = env.vault_run_id
         self.record.vault_manifest = env.vault_manifest_blake3
@@ -520,11 +567,24 @@ class ArtifaxFSM:
             self.record.notes.append(f"reason {env.reason_code}")
         if env.verdict == FalsumVerdict.INCONCLUSIVE_UNVERIFIED:
             why = (env.reason_code or "inconclusive")[:160]
+            self._remember("FALSUM_INCONCLUSIVE", f"{p.candidate_component_id}: {why}")
             self.ctx.setdefault("recent_inconclusive", []).append(
                 f"c{self.cycle_id}:{p.candidate_component_id}:{why}"[:220]
             )
             self.ctx["recent_inconclusive"] = self.ctx["recent_inconclusive"][-4:]
         return "EVALUATE_TERMINATION"
+
+    def _portable_envelope(self, env: FalsumOutcomeEnvelope) -> dict[str, Any]:
+        """Persistable envelope: `vault_dir` becomes a workspace-relative POSIX path (never an absolute host path), so the
+        SQLite state, the exported bundle and a moved workspace stay host-independent (audit v1 P0-2)."""
+        out = env.model_dump(mode="json")
+        raw = Path(out["vault_dir"])
+        try:
+            rel = raw.resolve().relative_to(self.ws.resolve()).as_posix()
+        except (ValueError, OSError):
+            rel = f".artifax/falsum/.hypo/research_vault/{env.vault_run_id}"
+        out["vault_dir"] = rel
+        return out
 
     def _envelope(self) -> FalsumOutcomeEnvelope:
         return FalsumOutcomeEnvelope.model_validate(self.ctx["envelope"])
@@ -717,6 +777,7 @@ class ArtifaxFSM:
                         (canonical_json(self.record.consistency), self.run_id, self.cycle_id))
         if not out.passed:
             self.record.outcome = f"REJECTED_{out.code}"
+            self._remember(f"REJECTED_{out.code}", out.report.diagnostic_summary or "")
             return "EVALUATE_TERMINATION"
         return self._commit_and_optimize(out, cand)
 
@@ -726,6 +787,7 @@ class ArtifaxFSM:
 
     def _commit_and_optimize(self, out: GateOutcome, cand: CertifiedComponent) -> str:
         cir = out.candidate_ir
+        parent_ir = self.active_ir()  # before the commit: the aux/progress test compares open metrics against it
         try:
             digest = self.store.commit_candidate(cir, cycle_id=self.cycle_id, gates=[as_gate(out)],
                                                  diff_parity_passed=bool(out.l3 and out.l3.diff and out.l3.diff.passed))
@@ -734,7 +796,19 @@ class ArtifaxFSM:
             return "EVALUATE_TERMINATION"
         self.record.committed_digest = digest
         self.record.outcome = "COMMITTED"
-        self.ctx["cycle_progress"] = True
+        parent_open = len(open_metrics(parent_ir, self.task)) if parent_ir is not None else \
+            len(self.task.objectives) + len(self.task.constraints)
+        child_open = set(open_metrics(cir, self.task))
+        binds_new = len(child_open) < parent_open
+        if binds_new or out.report.supersedes_component_id or not child_open:
+            self.ctx["aux_streak"] = 0
+            self.ctx["cycle_progress"] = True
+        else:
+            # P1-5: a certified component that binds no new objective/constraint is auxiliary. It is committed (it may be
+            # a needed intermediate), but only the first two in a row count as progress for the stall breaker
+            self.ctx["aux_streak"] = int(self.ctx.get("aux_streak") or 0) + 1
+            self.ctx["cycle_progress"] = self.ctx["aux_streak"] <= 2
+            self.record.notes.append(f"auxiliary component (binds no new objective/constraint; streak {self.ctx['aux_streak']})")
         if out.report.supersedes_component_id:
             self.ctx["examined_upgrades"].append(out.report.supersedes_component_id)
         with self.db.begin_immediate() as cur:
@@ -769,6 +843,7 @@ class ArtifaxFSM:
                         "VALUES (?,?,?,?)", (cert.certificate_blake3, self.run_id, "INFEASIBILITY_0x17",
                                              canonical_json(cert.payload())))
         self.ctx["infeasibility_cert"] = cert.certificate_blake3
+        self.ctx["infeasibility_scope"] = cert.scope
         self.diagnostic("INFEASIBILITY_CERTIFICATE", {"digest": cert.certificate_blake3, **cert.payload()})
 
     def _evaluate(self) -> str:
@@ -786,6 +861,8 @@ class ArtifaxFSM:
             self.record.hv_delta = None if prev is None or hv is None else hv - prev
             self.ctx["empty_streak"] = 0 if front else self.ctx["empty_streak"] + 1
         self.record.hypervolume = hv
+        if self.record.outcome == "PROPOSAL_UNTRANSLATABLE":
+            self.ctx["untranslatable_cycles"] = int(self.ctx.get("untranslatable_cycles") or 0) + 1
         if front:
             best = {}
             for o in self.task.objectives:
@@ -816,6 +893,19 @@ class ArtifaxFSM:
             self.record.shbt_pack_blake3 = self.ctx.get("shbt_pack_blake3")
         verdict, reason = evaluate_termination(st)
         if (
+            verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED"
+            and self.task.physics_profile == "AUTO_FRONTIER"
+            and not self.ctx.get("shbt_frontier_active")
+            and self.ctx.get("infeasibility_scope", "CERTIFIED_LAWS") != "CERTIFIED_LAWS"
+        ):
+            # P1-4: a TASKSPEC_ONLY certificate is a contradiction inside the locked specification itself; no SHBT law
+            # can resolve it, so a "continuation" would only re-prove the identical MUS under a different label.
+            self.diagnostic("AUTO_FRONTIER_ESCALATION_SKIPPED", {
+                "reason_code": "TASKSPEC_LOCK_CONTRADICTION", "scope": self.ctx.get("infeasibility_scope"),
+                "standard_infeasibility_cert": self.ctx.get("infeasibility_cert")})
+            reason = (f"TASKSPEC_LOCK_CONTRADICTION: the locked constraints contradict each other without any certified "
+                      f"law; AUTO_FRONTIER escalation skipped (no SHBT law can resolve it). {reason}")
+        elif (
             verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED"
             and self.task.physics_profile == "AUTO_FRONTIER"
             and not self.ctx.get("shbt_frontier_active")

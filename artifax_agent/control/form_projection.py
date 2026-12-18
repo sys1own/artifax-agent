@@ -28,7 +28,7 @@ from ..schemas.llm_io import TargetId
 from ..sim.lowering import INTRINSICS
 
 __all__ = ["target_schema", "expected_schema_version", "form_guidance", "preflight_form", "FormPreflightError",
-           "MODE_B_TARGETS"]
+           "MODE_B_TARGETS", "disambiguate_case_collisions"]
 
 MODE_B_TARGETS = tuple(t for t in TargetId.__args__ if t in FORM_BY_TARGET)  # type: ignore[attr-defined]
 
@@ -89,6 +89,66 @@ _EXAMPLES = {
 
 class FormPreflightError(ValueError):
     pass
+
+
+_NO_RENAME_KEYS = frozenset({"schema_version", "unit", "claim_unit", "scientific_domain", "quantifier", "op", "kind"})
+
+
+def _declared_names(node: Any, out: list[str]) -> None:
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k in ("name", "unknown") and isinstance(v, str):
+                out.append(v)
+            else:
+                _declared_names(v, out)
+    elif isinstance(node, list):
+        for v in node:
+            _declared_names(v, out)
+
+
+def _rename_in(node: Any, mapping: dict[str, str]) -> Any:
+    if isinstance(node, dict):
+        return {k: (v if k in _NO_RENAME_KEYS else _rename_in(v, mapping)) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_rename_in(v, mapping) for v in node]
+    if isinstance(node, str):
+        out = node
+        for old, new in mapping.items():
+            out = re.sub(rf"(?<![A-Za-z0-9_.]){re.escape(old)}(?![A-Za-z0-9_])", new, out)
+        return out
+    return node
+
+
+def disambiguate_case_collisions(form: dict[str, Any], protected: set[str]) -> tuple[dict[str, Any], dict[str, str]]:
+    """Deterministic repair of the verifier's case-insensitive alias rule (E_ALIAS_COLLISION: `W`/`w`, `h`/`H`).
+
+    Symbols of the projected form that differ only by letter case are renamed consistently everywhere in the form (names,
+    formulas, conditions, quote); a symbol that is a locked task name (`protected`) is never renamed. Returns the
+    (possibly unchanged) form and the rename map. Pure and semantics-preserving: both colliding symbols stay distinct."""
+    names: list[str] = []
+    _declared_names(form, names)
+    uniq = list(dict.fromkeys(names))
+    used = {n.lower() for n in uniq} | {n.lower() for n in protected}
+    mapping: dict[str, str] = {}
+    seen: dict[str, str] = {}
+    for n in sorted(uniq, key=lambda x: (x not in protected, uniq.index(x))):
+        key = n.lower()
+        if key not in seen:
+            seen[key] = n
+            continue
+        keep = seen[key]
+        victim = n if n not in protected else keep
+        if victim in protected:
+            continue  # two locked names: the lock gate owns this
+        new, i = f"{victim}_aux", 1
+        while new.lower() in used:
+            i += 1
+            new = f"{victim}_aux{i}"
+        used.add(new.lower())
+        mapping[victim] = new
+    if not mapping:
+        return form, {}
+    return _rename_in(form, mapping), mapping
 
 
 def expected_schema_version(target_id: str) -> str:

@@ -45,6 +45,20 @@ def _safe_audit(ws: Path) -> dict[str, Any] | None:
         return None
 
 
+def _mark_crashed(ws: Path, code: str, message: str) -> None:
+    (ws / ART / "web").mkdir(parents=True, exist_ok=True)
+    (ws / ART / "web" / "crashed.json").write_text(
+        json.dumps({"ts": utc_now(), "code": code, "message": message[:240]}, sort_keys=True), encoding="utf-8")
+
+
+def _spent_usd(ws: Path) -> float:
+    """Reconciled spend (SQLite == ledger) so `WEB_RUN_ENDED.spent_usd` is exact on every exit path, crashes included."""
+    try:
+        return round(float(status_doc(ws).get("spend_usd") or 0.0), 6)
+    except Exception:
+        return 0.0
+
+
 def _next_intents_for(verdict: str | None, *, paused: bool) -> list[str]:
     if paused:
         return list(ALLOWED_INTENTS["PAUSED"])
@@ -72,6 +86,7 @@ def run_job(
     ws = Path(ws).resolve()
     cancel_flag = CancelFlag(ws)
     cancel_flag.clear()
+    (ws / ART / "web" / "crashed.json").unlink(missing_ok=True)  # a fresh job supersedes an earlier crash marker
     intent = str(job.get("intent") or "start")
     parent_id = job.get("parent_project_id")
     mode = str(job.get("directive_mode") or "goal")
@@ -160,7 +175,7 @@ def run_job(
                 "verdict": "BUDGET_EXHAUSTED_CHECKPOINTED",
                 "reason": reason,
                 "cycles": 0,
-                "spent_usd": 0.0,
+                "spent_usd": _spent_usd(ws),
                 "audit": _safe_audit(ws),
                 "next": list(ALLOWED_INTENTS["BUDGET_CAPPED"]),
             },
@@ -169,6 +184,7 @@ def run_job(
     except ArtifaxError as exc:
         msg = redact_secrets(f"{exc.code}: {exc.message}")[:240]
         _append_journal(ws, "WEB_ERROR", {"code": exc.code, "message": msg, "retryable": False})
+        _mark_crashed(ws, exc.code, msg)
         _append_journal(
             ws,
             "WEB_RUN_ENDED",
@@ -177,7 +193,7 @@ def run_job(
                 "verdict": None,
                 "reason": msg,
                 "cycles": 0,
-                "spent_usd": 0.0,
+                "spent_usd": _spent_usd(ws),
                 "audit": _safe_audit(ws),
                 "next": ["resume", "iterate", "ask"],
             },
@@ -186,6 +202,7 @@ def run_job(
     except Exception as exc:
         msg = redact_secrets(f"{type(exc).__name__}: {exc}")[:240]
         _append_journal(ws, "WEB_ERROR", {"code": "WORKER_ERROR", "message": msg, "retryable": True})
+        _mark_crashed(ws, "WORKER_ERROR", msg)
         _append_journal(
             ws,
             "WEB_RUN_ENDED",
@@ -194,7 +211,7 @@ def run_job(
                 "verdict": None,
                 "reason": msg,
                 "cycles": 0,
-                "spent_usd": 0.0,
+                "spent_usd": _spent_usd(ws),
                 "audit": _safe_audit(ws),
                 "next": ["resume", "iterate", "ask"],
             },

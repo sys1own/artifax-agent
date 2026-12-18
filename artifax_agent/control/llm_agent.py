@@ -5,7 +5,8 @@ Reasoning models reason worse while forced to emit structured JSON, so every hig
 
   Call 1  `reasoning` tier, free-form Markdown prose. Input: the fixed-token StatelessCycleBrief (<= 6,000 tokens,
           Block A pinned verbatim). NO response_format, NO JSON schema, NO tool calling. Output: a ReasoningArtifact
-          (<= 1,600 output tokens) persisted to the cycle diagnostics.
+          (<= 4,096 output tokens, one bounded continuation if the provider reports finish_reason "length") persisted to
+          the cycle diagnostics.
   Call 2  `fast` tier, pure translation. Input: ONLY the ReasoningArtifact, the exact valid id/port/constant inventory
           and the single strict Pydantic v2 target schema, decoded through Falsum's 4-tier JSON ladder
           (hypo_verify/llm/structured.py). Zero new scientific content.
@@ -33,23 +34,30 @@ from hypo_verify.llm.deepseek import DeepSeekChatClient
 from hypo_verify.llm.structured import call_structured_llm
 from hypo_verify.llm.telemetry import llm_call_context
 
+from ..governance import provider_errors as _pe
 from ..schemas.errors import ConfigError
-from .form_projection import MODE_B_TARGETS, expected_schema_version, form_guidance, preflight_form, target_schema
+from .form_projection import (
+    MODE_B_TARGETS, disambiguate_case_collisions, expected_schema_version, form_guidance, preflight_form, target_schema,
+)
 from ..schemas.llm_io import (
-    AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, ReasoningArtifact, TaskSpecDraft, WiringIntent,
+    AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, NlBriefOut, ReasoningArtifact, TaskSpecDelta,
+    TaskSpecDraft, WiringIntent,
 )
 
 __all__ = ["TierConfig", "resolve_tier_config", "OuterLLMAgent", "TranslationFailed", "MAX_BRIEF_TOKENS",
-           "REASONING_MAX_OUTPUT_TOKENS", "TRANSLATION_STAGE", "PROJECTION_STAGE", "MAX_PROJECTION_ATTEMPTS"]
+           "REASONING_MAX_OUTPUT_TOKENS", "CONTINUATION_MAX_OUTPUT_TOKENS", "INIT_LOCK_TRANSLATION_ATTEMPTS",
+           "TRANSLATION_STAGE", "PROJECTION_STAGE", "MAX_PROJECTION_ATTEMPTS"]
 
 M = TypeVar("M", bound=BaseModel)
 FORM_SCHEMA_NAME = "TargetForm"
 _FORMLESS_INTENTS = ("CERTIFY_PHYSICAL_UPPER_BOUND", "TEST_GLOBAL_INFEASIBILITY")
 MAX_BRIEF_TOKENS = 6000
-REASONING_MAX_OUTPUT_TOKENS = 1600
+REASONING_MAX_OUTPUT_TOKENS = 4096
+CONTINUATION_MAX_OUTPUT_TOKENS = 2048
 TRANSLATION_STAGE = "artifax_outer_translate"  # unknown to Falsum's NL routing -> FAST tier
 PROJECTION_STAGE = "artifax_outer_project"  # Mode B target-form projection, also FAST tier
 MAX_TRANSLATION_ATTEMPTS = 2
+INIT_LOCK_TRANSLATION_ATTEMPTS = 3  # the lock is the one step whose failure ends the whole run: one more repair round
 MAX_PROJECTION_ATTEMPTS = 4
 MODE_A_FALLBACK_AFTER = 2
 
@@ -59,7 +67,8 @@ REASONING_SYSTEM = (
     "conservatively. Think in plain Markdown prose: analyze the physics, the ranked bottlenecks, the refuted dead "
     "ends, dimensional consistency and the single best next engineering move. Do NOT write JSON, code, or any "
     "machine-readable schema; a separate translator will encode your conclusion. Keep the pinned constraints exactly "
-    "as stated.")
+    "as stated. Budget your reply: finish the derivation and END with the final explicit law and the single claim; a "
+    "reply cut off mid-derivation is discarded.")
 TRANSLATOR_SYSTEM = (
     "You translate an engineer's written conclusion into one JSON object that matches the given schema exactly. Copy "
     "decisions, identifiers, bounds and formulas from the conclusion; never invent new physics, numbers or "
@@ -149,6 +158,7 @@ class OuterLLMAgent:
     diagnostics: Callable[[str, dict[str, Any]], None] | None = None
     calls: list[CallRecord] = field(default_factory=list)
     projection_failures: dict[str, int] = field(default_factory=dict)
+    shbt_laws: dict[str, Any] = field(default_factory=dict)  # routed pack laws; EMPTY under STANDARD (no leakage)
     cancel_check: Callable[[], str | None] | None = None
 
     # --------------------------------------------------------------------------------------------------- clients
@@ -166,42 +176,99 @@ class OuterLLMAgent:
             self.diagnostics(kind, payload)
 
     # ------------------------------------------------------------------------------------------------- Call 1
+    def _refund(self, client: Any) -> None:
+        """Zero the charge of this client's PROVIDER_ERROR reservations (a connection failure sent nothing)."""
+        refund = getattr(self.governor, "refund_unsent", None)
+        hook = getattr(client, "budget_hook", None)
+        if refund is not None and hook is not None and hook.reservations:
+            n = refund(list(hook.reservations))
+            if n:
+                self._emit("PROVIDER_CONNECTION_REFUNDED", {"reservations": n})
+
+    def _generate(self, messages: list[dict[str, str]], step: str, cycle_id: int, max_tokens: int) -> tuple[Any, str]:
+        """One Call-1 wire request. A connection failure (nothing sent) is refunded and retried with backoff."""
+        def attempt() -> tuple[Any, str]:
+            client = self._client(self.tiers.reasoning_model, Tier.REASONING, "reasoning", cycle_id)
+            try:
+                with llm_call_context(phase=f"artifax_{step.lower()}", tier="reasoning", attempt=1):
+                    if isinstance(client, DeepSeekChatClient):
+                        text = client.generate(messages, temperature=0.2, max_tokens=max_tokens,
+                                               thinking=False)  # raw NL mode; disable hidden CoT burn on bounded budget
+                    else:
+                        text = client.generate(messages, temperature=0.2, max_tokens=max_tokens)  # raw NL mode
+            except Exception as exc:  # noqa: BLE001
+                if _pe.is_unsent_connection_error(exc):
+                    self._refund(client)
+                raise
+            return client, text
+
+        return _pe.retry_unsent(attempt, on_failure=lambda exc: self._emit(
+            "PROVIDER_CONNECTION_RETRY", {"step": step, "error": str(exc)[:200]}))
+
     def reason(self, step: str, brief: str, *, cycle_id: int) -> ReasoningArtifact:
         messages = [{"role": "system", "content": REASONING_SYSTEM}, {"role": "user", "content": brief}]
         est = estimate_prompt_tokens(messages)
         if est > MAX_BRIEF_TOKENS:
             raise ConfigError("CYCLE_BRIEF_OVER_CAP", f"brief estimate {est} > {MAX_BRIEF_TOKENS} tokens")
-        client = self._client(self.tiers.reasoning_model, Tier.REASONING, "reasoning", cycle_id)
-        with llm_call_context(phase=f"artifax_{step.lower()}", tier="reasoning", attempt=1):
-            if isinstance(client, DeepSeekChatClient):
-                text = client.generate(messages, temperature=0.2, max_tokens=REASONING_MAX_OUTPUT_TOKENS,
-                                       thinking=False)  # raw NL mode; disable hidden CoT burn on bounded budget
-            else:
-                text = client.generate(messages, temperature=0.2, max_tokens=REASONING_MAX_OUTPUT_TOKENS)  # raw NL mode
+        client, text = self._generate(messages, step, cycle_id, REASONING_MAX_OUTPUT_TOKENS)
         resp = client._last_response
         tin, tout = (resp.input_tokens, resp.output_tokens) if resp is not None else (est, 0)
         res_id = client.budget_hook.reservations[-1] if client.budget_hook.reservations else ""
+        truncated = resp is not None and getattr(resp, "finish_reason", None) == "length"
+        if truncated:
+            # P1-2: a derivation cut off mid-equation reaches Call 2 / Mode B half written. One bounded continuation.
+            self._emit("REASONING_TRUNCATED", {"step": step, "output_tokens": tout, "cap": REASONING_MAX_OUTPUT_TOKENS})
+            cont = messages + [
+                {"role": "assistant", "content": text or ""},
+                {"role": "user", "content": "Your reply was cut off by the output limit. Continue exactly where it stopped "
+                 "without repeating earlier text: finish the derivation and END with the final explicit law, with every "
+                 "parameter value and SI unit, and the single claim."}]
+            if estimate_prompt_tokens(cont) <= MAX_BRIEF_TOKENS + REASONING_MAX_OUTPUT_TOKENS:
+                client2, more = self._generate(cont, step, cycle_id, CONTINUATION_MAX_OUTPUT_TOKENS)
+                r2 = client2._last_response
+                text = (text or "") + ("\n" if text and not str(text).endswith("\n") else "") + (more or "")
+                if r2 is not None:
+                    tin, tout = tin + r2.input_tokens, tout + r2.output_tokens
+                    truncated = getattr(r2, "finish_reason", None) == "length"
+                    res_id = client2.budget_hook.reservations[-1] if client2.budget_hook.reservations else res_id
+                self._emit("REASONING_CONTINUED", {"step": step, "still_truncated": truncated})
         art = ReasoningArtifact(step=step, cycle_id=cycle_id, model_id=self.tiers.reasoning_model,
-                                text=(text or "").strip(), input_tokens=tin, output_tokens=tout, reservation_id=res_id)
+                                text=(text or "").strip(), input_tokens=tin, output_tokens=tout, reservation_id=res_id,
+                                truncated=bool(truncated))
         self.calls.append(CallRecord(step, "reasoning", self.tiers.reasoning_model, tin, tout))
         self._emit("REASONING_ARTIFACT", art.model_dump(mode="json"))
         return art
 
+    def _structured(self, *, stage: str, messages: list[dict[str, str]], schema: dict[str, Any], schema_name: str,
+                    cycle_id: int) -> Any:
+        """One structured Call-2 request; a connection failure (nothing sent) is refunded and retried with backoff."""
+        attempt = 0
+        while True:
+            client = self._client(self.tiers.fast_model, Tier.FAST, "fast", cycle_id)
+            res = call_structured_llm(stage=stage, messages=messages, schema=schema, schema_name=schema_name,
+                                      provider=self.tiers.provider, api_key=self.tiers.api_key or "",
+                                      tier_overrides={"fast": self.tiers.fast_model}, injected_client=client)
+            if res.ok or not _pe.is_unsent_connection_text(res.error):
+                return res
+            self._refund(client)
+            self._emit("PROVIDER_CONNECTION_RETRY", {"step": schema_name, "error": str(res.error)[:200]})
+            if attempt >= _pe.MAX_CONNECTION_RETRIES:
+                return res
+            _pe.sleep(_pe.backoff_seconds(attempt))
+            attempt += 1
+
     # ------------------------------------------------------------------------------------------------- Call 2
     def translate(self, step: str, source_text: str, model: type[M], inventory: Mapping[str, Any], *, cycle_id: int,
-                  validate: Callable[[M], str | None] | None = None) -> M:
+                  validate: Callable[[M], str | None] | None = None, max_attempts: int | None = None) -> M:
         schema = model.model_json_schema()
         inv = json.dumps(inventory, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
         error = ""
-        for attempt in range(1, MAX_TRANSLATION_ATTEMPTS + 1):
+        for attempt in range(1, (max_attempts or MAX_TRANSLATION_ATTEMPTS) + 1):
             user = (f"ENGINEER CONCLUSION\n{source_text}\n\nVALID INVENTORY\n{inv}\n\nTARGET SCHEMA {model.__name__}"
                     + (f"\n\nPREVIOUS ATTEMPT WAS REJECTED: {error}" if error else ""))
             messages = [{"role": "system", "content": TRANSLATOR_SYSTEM}, {"role": "user", "content": user}]
-            client = self._client(self.tiers.fast_model, Tier.FAST, "fast", cycle_id)
-            res = call_structured_llm(stage=TRANSLATION_STAGE, messages=messages, schema=schema,
-                                      schema_name=model.__name__, provider=self.tiers.provider,
-                                      api_key=self.tiers.api_key or "", tier_overrides={"fast": self.tiers.fast_model},
-                                      injected_client=client)
+            res = self._structured(stage=TRANSLATION_STAGE, messages=messages, schema=schema,
+                                   schema_name=model.__name__, cycle_id=cycle_id)
             self.calls.append(CallRecord(step, "fast", self.tiers.fast_model, res.input_tokens, res.output_tokens,
                                          model.__name__))
             if not res.ok or res.parsed is None:
@@ -223,11 +290,13 @@ class OuterLLMAgent:
         raise TranslationFailed(step, error)
 
     def two_stage(self, step: str, brief: str, model: type[M], inventory: Mapping[str, Any], *, cycle_id: int,
-                  validate: Callable[[M], str | None] | None = None) -> tuple[M, ReasoningArtifact]:
+                  validate: Callable[[M], str | None] | None = None,
+                  max_attempts: int | None = None) -> tuple[M, ReasoningArtifact]:
         art = self.reason(step, brief, cycle_id=cycle_id)
         if not art.text:
             raise TranslationFailed(step, "reasoning call returned no text")
-        return self.translate(step, art.text, model, inventory, cycle_id=cycle_id, validate=validate), art
+        return self.translate(step, art.text, model, inventory, cycle_id=cycle_id, validate=validate,
+                              max_attempts=max_attempts), art
 
     # ------------------------------------------------------------------------------------------- the four steps
     def init_lock(self, goal_text: str, inventory: Mapping[str, Any], *, cycle_id: int = 0,
@@ -237,13 +306,38 @@ class OuterLLMAgent:
                  "constants and the required subsystems. A hard constraint compares a metric against EITHER a numeric "
                  "threshold OR, when the goal states a relation between quantities (for example pi_d >= 1 - 0.075*(M_0 - "
                  "1)^1.35 or eta <= 1 - T_C/T_H), a symbolic right-hand side over the locked design variables and "
-                 "constants with the same SI unit as the metric. Use prose only.")
-        return self.two_stage("INIT_LOCK", brief, TaskSpecDraft, inventory, cycle_id=cycle_id, validate=validate)[0]
+                 "constants with the same SI unit as the metric. LOCK RULES: (1) copy every number of the goal EXACTLY "
+                 "(a fraction such as 100/1089 is the value 0.09183, never rewritten); invent no number, bound or "
+                 "constraint the goal does not state; (2) every dimensional literal inside a symbolic right-hand side "
+                 "(for example the 0.005 m in R >= 0.005 m + 0.002 m*(M-5)^1.5) must be declared as a locked constant and "
+                 "referenced by name, because bare literals are dimensionless; (3) identifiers must differ by more than "
+                 "letter case (W and w, T_w and t_w collide: use W_base and w_ch); (4) unit exponents must be integers: "
+                 "fold a constant with a fractional exponent into a grouped constant with an integer-dimension unit; "
+                 "(5) a quantity the goal leaves to be determined by a balance is not a constant or a design variable "
+                 "unless the goal bounds it. Use prose only.")
+        return self.two_stage("INIT_LOCK", brief, TaskSpecDraft, inventory, cycle_id=cycle_id, validate=validate,
+                              max_attempts=INIT_LOCK_TRANSLATION_ATTEMPTS)[0]
+
+    def revise_lock(self, parent_spec_json: str, directive: str, inventory: Mapping[str, Any], *, cycle_id: int = 0,
+                    validate: Callable[[TaskSpecDelta], str | None] | None = None) -> TaskSpecDelta:
+        """Linked Revision lock (P0-3): the engineer states ONLY what changes; a deterministic merge applies it to the
+        parent's sealed specification, so nothing the directive does not mention can drift."""
+        brief = ("## Parent locked specification (JSON, authoritative, do NOT restate it)\n" + parent_spec_json
+                 + "\n\n## Refinement directive (verbatim)\n" + directive.strip()
+                 + "\n\n## Task\nList ONLY the changes this directive asks for, in prose: which constraint, bound, "
+                 "constant, objective or variable is tightened, relaxed, added or removed, with its exact new number and "
+                 "SI unit, and the id of the parent entry it replaces. Everything the directive does not mention stays "
+                 "exactly as in the parent: say nothing about it. Copy every number of the directive exactly. A new "
+                 "dimensional literal needed inside a symbolic right-hand side must be a new locked constant. Use prose only.")
+        return self.two_stage("INIT_LOCK", brief, TaskSpecDelta, inventory, cycle_id=cycle_id, validate=validate,
+                              max_attempts=INIT_LOCK_TRANSLATION_ATTEMPTS)[0]
 
     def propose_hypothesis(self, brief: str, inventory: Mapping[str, Any], *, cycle_id: int,
                            validate: Callable[[HypothesisProposal], str | None] | None = None) -> HypothesisProposal:
         proposal, art = self.two_stage("PROPOSE_HYPOTHESIS", brief, HypothesisProposal, inventory, cycle_id=cycle_id,
                                        validate=validate)
+        if proposal.shbt_law_id:
+            return self._instantiate_shbt_law(proposal)
         if proposal.hypothesis_intent in _FORMLESS_INTENTS:
             return proposal
         was_mode_a = proposal.falsum_mode == "MODE_A_NL"
@@ -261,15 +355,47 @@ class OuterLLMAgent:
             form = self.project_target_form(art.text, proposal.falsum_target_id, inventory, cycle_id=cycle_id)
         except TranslationFailed:
             # The prose route costs an order of magnitude more verifier tokens than a structured retry, so it is the
-            # fallback only for a claim whose structured projection has already failed twice (the first failure ends the
-            # cycle cheaply and the compiler diagnostics steer the next proposal).
-            key = proposal.candidate_component_id
+            # fallback only for a claim whose structured projection has already failed MODE_A_FALLBACK_AFTER times (the
+            # first failure ends the cycle cheaply and the compiler diagnostics steer the next proposal). The failure
+            # count is keyed by (target, subsystem) because every cycle proposes a fresh component id (P1-1: keying by
+            # component id made the fallback unreachable, 0 of 28 cycles).
+            key = f"{proposal.falsum_target_id}:{proposal.target_subsystem}"
             self.projection_failures[key] = self.projection_failures.get(key, 0) + 1
-            if proposal.nl_hypothesis_brief and self.projection_failures[key] >= MODE_A_FALLBACK_AFTER:
-                self._emit("MODE_B_FALLBACK_MODE_A", {"target": proposal.falsum_target_id})
-                return proposal.model_copy(update={"falsum_mode": "MODE_A_NL", "structured_target_form": None})
+            if self.projection_failures[key] >= MODE_A_FALLBACK_AFTER:
+                brief_text = proposal.nl_hypothesis_brief
+                if not brief_text:
+                    try:
+                        brief_text = self.translate("NL_HYPOTHESIS_BRIEF", art.text, NlBriefOut, inventory,
+                                                    cycle_id=cycle_id).nl_hypothesis_brief
+                    except TranslationFailed:
+                        brief_text = None
+                if brief_text:
+                    self._emit("MODE_B_FALLBACK_MODE_A", {"target": proposal.falsum_target_id, "key": key})
+                    self.projection_failures[key] = 0
+                    return proposal.model_copy(update={"falsum_mode": "MODE_A_NL", "structured_target_form": None,
+                                                       "nl_hypothesis_brief": brief_text})
             raise
+        self.projection_failures.pop(f"{proposal.falsum_target_id}:{proposal.target_subsystem}", None)
         return proposal.model_copy(update={"falsum_mode": "MODE_B_STRUCTURED", "structured_target_form": form})
+
+    def _instantiate_shbt_law(self, proposal: HypothesisProposal) -> HypothesisProposal:
+        """M4: admit a pre-verified shbt_pack.v1 law by deterministic template instantiation (0 LLM tokens)."""
+        from ..extensions.shbt.router import instantiate_mode_b_form
+
+        law = self.shbt_laws.get(str(proposal.shbt_law_id))
+        if law is None:  # also the whole STANDARD-mode case: `shbt_laws` is empty, so nothing of the pack is reachable
+            raise TranslationFailed("SHBT_LAW_INSTANTIATION", f"{proposal.shbt_law_id} is not a routed SHBT law")
+        form = instantiate_mode_b_form(law, domain_overrides=proposal.shbt_domain_box or None)
+        target = "PARAM_SWEEP_UNIVERSAL" if form.get("quantifier") == "forall_domain" else None
+        problem = "no structured target for this template" if target is None else preflight_form(
+            form, target_id=target, deep=True)
+        if problem:
+            self._emit("SHBT_LAW_PREFLIGHT_REJECTED", {"law_id": law.law_id, "error": str(problem)[:600]})
+            raise TranslationFailed("SHBT_LAW_INSTANTIATION", str(problem)[:600])
+        self._emit("SHBT_LAW_INSTANTIATED", {"law_id": law.law_id, "box": proposal.shbt_domain_box or {},
+                                             "regime_tier": str(law.regime_tier)})
+        return proposal.model_copy(update={"falsum_mode": "MODE_B_STRUCTURED", "falsum_target_id": target,
+                                           "structured_target_form": form, "nl_hypothesis_brief": None})
 
     # ------------------------------------------------------------------------- Call 2 (Mode B target-form projection)
     def project_target_form(self, reasoning_text: str, target_id: str, inventory: Mapping[str, Any], *,
@@ -293,11 +419,8 @@ class OuterLLMAgent:
                        "and restate only the numeric bound of the condition and the source_quote to a value that is true on "
                        "the whole box.)" if error else ""))
             messages = [{"role": "system", "content": TRANSLATOR_SYSTEM}, {"role": "user", "content": user}]
-            client = self._client(self.tiers.fast_model, Tier.FAST, "fast", cycle_id)
-            res = call_structured_llm(stage=PROJECTION_STAGE, messages=messages, schema=schema,
-                                      schema_name=FORM_SCHEMA_NAME, provider=self.tiers.provider,
-                                      api_key=self.tiers.api_key or "", tier_overrides={"fast": self.tiers.fast_model},
-                                      injected_client=client)
+            res = self._structured(stage=PROJECTION_STAGE, messages=messages, schema=schema,
+                                   schema_name=FORM_SCHEMA_NAME, cycle_id=cycle_id)
             self.calls.append(CallRecord("PROJECT_TARGET_FORM", "fast", self.tiers.fast_model, res.input_tokens,
                                          res.output_tokens, version))
             if not res.ok or not isinstance(res.parsed, dict):
@@ -305,6 +428,10 @@ class OuterLLMAgent:
                 continue
             form = dict(res.parsed)
             form.setdefault("schema_version", version)
+            protected = set(inventory.get("design_variables") or ()) | set(inventory.get("locked_constants") or ())
+            form, renamed = disambiguate_case_collisions(form, protected)
+            if renamed:
+                self._emit("TARGET_FORM_CASE_DISAMBIGUATED", {"renamed": renamed})
             previous = json.dumps(form, ensure_ascii=True, separators=(",", ":"))[:3000]
             problem = preflight_form(form, target_id=target_id, deep=True)
             if problem:

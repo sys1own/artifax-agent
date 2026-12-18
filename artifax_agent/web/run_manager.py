@@ -39,6 +39,17 @@ _ENV_EXACT = frozenset(
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
         "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        # network egress (P0-4): a worker behind a corporate/sandbox proxy cannot reach any provider without these.
+        # They are passed to the child process only and never logged or written to job.json.
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "all_proxy",
     }
 )
 

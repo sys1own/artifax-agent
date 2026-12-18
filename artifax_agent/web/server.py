@@ -594,6 +594,10 @@ def create_app(
                 return JSONResponse(status_code=hit[0], content=hit[1])
         ws = store.resolve_dir(pid, must_exist=True)
         status, _, _ = store.derive_status(ws, is_running=run_manager.is_running(pid))
+        if status == "RUNNING":  # P2-7: an active run is a busy project, not an intent-state problem
+            busy = ArtifaxError("PROJECT_BUSY", "a run is already active for this project")
+            busy.busy_kind = "run"  # type: ignore[attr-defined]
+            raise busy
         if status not in ("DRAFT", "INIT_INTERRUPTED"):
             err = ArtifaxError("INTENT_NOT_ALLOWED", f"cannot start a run in status {status}")
             err.allowed = ALLOWED_INTENTS.get(status, [])  # type: ignore[attr-defined]
@@ -680,7 +684,11 @@ def create_app(
                 return JSONResponse(status_code=hit[0], content=hit[1])
         ws = store.resolve_dir(pid, must_exist=True)
         status, _, info = store.derive_status(ws, is_running=run_manager.is_running(pid))
-        if status not in ("PAUSED", "BUDGET_CAPPED"):
+        if status == "RUNNING":
+            busy = ArtifaxError("PROJECT_BUSY", "a run is already active for this project")
+            busy.busy_kind = "run"  # type: ignore[attr-defined]
+            raise busy
+        if status not in ("PAUSED", "BUDGET_CAPPED", "FAILED"):
             err = ArtifaxError("INTENT_NOT_ALLOWED", f"cannot resume project in status {status}")
             err.allowed = ALLOWED_INTENTS.get(status, [])  # type: ignore[attr-defined]
             raise err
@@ -949,6 +957,8 @@ def create_app(
         return SimulateOut(
             ok=res["ok"],
             eval_status=res["eval_status"],
+            incomplete_model=bool(res.get("incomplete_model", False)),
+            incomplete_reason=str(res.get("incomplete_reason", "")),
             objectives=res["objectives"],
             constraints=res["constraints"],
             fidelity=res["fidelity"],

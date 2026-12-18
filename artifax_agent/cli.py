@@ -318,7 +318,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
         import webbrowser
 
         threading.Timer(0.6, webbrowser.open, args=(url,)).start()
-    uvicorn.run(app, host=args.host, port=args.port, access_log=False, log_level="warning")
+    uvicorn.run(app, host=args.host, port=args.port, access_log=False, log_level="warning",
+                timeout_graceful_shutdown=int(args.graceful_shutdown_s))  # SSE streams must not block SIGTERM
     return 0
 
 
@@ -426,9 +427,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="daily UTC planner budget cap in USD (default: 0.50)",
     )
     sv.add_argument("--allow-host", action="append", default=[], help="additional allowed Host header value")
+    sv.add_argument("--graceful-shutdown-s", type=float, default=5.0,
+                    help="seconds uvicorn waits for open SSE streams before closing them on SIGTERM (default: 5)")
     sv.add_argument("--stop-workers-on-exit", action="store_true", help="terminate worker processes on server shutdown")
     sv.set_defaults(func=cmd_serve)
     return ap
+
+
+def _emit_error(code: str, message: str, exit_code: int) -> None:
+    """The single machine-readable stdout document of a failed command (README: stdout is always one JSON document)."""
+    print(json.dumps({"ok": False, "error_code": code, "message": message, "exit_code": exit_code}, sort_keys=True))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -439,15 +447,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(args.func(args))
     except ArtifaxError as exc:
         _err(f"{type(exc).__name__} {exc.code}: {exc.message}")
+        _emit_error(exc.code, exc.message, int(exc.exit_code))
         return int(exc.exit_code)
     except BudgetExceededAbort as exc:  # only reachable before the FSM exists (INIT_LOCK); the FSM checkpoints itself
         _err(f"budget cap reached on axis {exc.axis} before the TaskSpec was locked")
+        _emit_error("BUDGET_EXHAUSTED_BEFORE_LOCK", f"budget cap reached on axis {exc.axis} before the TaskSpec was "
+                    "locked", int(ExitCode.EXIT_BUDGET_EXHAUSTED))
         return int(ExitCode.EXIT_BUDGET_EXHAUSTED)
     except TranslationFailed as exc:
+        # P2-10: a failed INIT_LOCK is a configuration/goal problem, not a stalled design loop; never exit silently
         _err(f"translation failed at {exc.step}: {exc.error[:300]}")
-        return int(ExitCode.EXIT_STALLED_CIRCUIT_BREAKER)
+        _emit_error(f"{exc.step}_TRANSLATION_FAILED", exc.error[:600], int(ExitCode.EXIT_CLI_OR_CONFIG_ERROR))
+        return int(ExitCode.EXIT_CLI_OR_CONFIG_ERROR)
     except (OSError, ValueError) as exc:
         _err(f"configuration error: {type(exc).__name__}: {str(exc)[:300]}")
+        _emit_error("CONFIG_ERROR", f"{type(exc).__name__}: {str(exc)[:300]}", int(ExitCode.EXIT_CLI_OR_CONFIG_ERROR))
         return int(ExitCode.EXIT_CLI_OR_CONFIG_ERROR)
 
 

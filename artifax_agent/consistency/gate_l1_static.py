@@ -7,6 +7,8 @@
 * L1_CONSTANT_DRIFT_CONFLICT a component constant sharing a locked global constant's name and dimension drifts > 1e-9
                              relative (superseding components included: the TaskSpec lock is global);
 * L1_DUPLICATE_PORT_DRIVER   no input port has two active drivers;
+* L1_UNBOUND_PINNED_PARAMETER a dimensional read-only parameter pinned inside the candidate must be a locked constant, a
+                             universal physical constant or a design variable (never an invented free quantity);
 * L1_UNIT_DIMENSION_MISMATCH / L1_UNIT_SCALE_MISMATCH  (symbolic constraints) the exact Q^7 dimension and unit scale of an
                              `rhs_expr` equal the constraint's own unit once every symbol it names is resolvable.
 """
@@ -122,6 +124,12 @@ def check_l1(ir: SystemModelIR, candidate_id: str, *, supersedes: str | None = N
             return LevelResult(False, "L1_CONSTANT_DRIFT_CONFLICT",
                                f"{candidate_id}.{p.name} = {mine} {p.unit_expr} drifts {drift:.3e} from locked "
                                f"{locked[0]} {locked[1]}", {"constant": p.name, "relative_drift": drift})
+    from .pinned_params import unlicensed_pinned_parameters
+    pinned = unlicensed_pinned_parameters(comp, ir.global_constants, frozenset(d.name for d in ir.design_variables),
+                                         ir.epistemic_scope)
+    if pinned:
+        return LevelResult(False, "L1_UNBOUND_PINNED_PARAMETER", pinned[0].message(),
+                           {"parameters": [f"{i.component_id}.{i.name}" for i in pinned]})
     symbolic = [k for k in ir.constraints if k.rhs_expr is not None]
     if symbolic:
         units = symbol_units_from_task(ir, ir.components)

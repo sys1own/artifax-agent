@@ -12,7 +12,7 @@ from artifax_agent.governance.budget_governor import ledger_spend
 from tests.artifax.campaign import setup_campaign
 from tests.artifax.test_e2e_ramjet import DRAFT
 
-CAP = 0.03
+CAP = 0.05  # v1.2: Call 1 reserves 4096 output tokens, so the cap must cover one reservation
 
 
 class Runaway:
@@ -54,4 +54,5 @@ def test_budget_abort_during_init_lock_exits_3(tmp_path, monkeypatch, capsys):
     code = cli.main(["run", "-w", str(ws), "--goal", "design a ramjet", "--max-cost-usd", "0.001"])
     assert code == 3
     assert mock.requests == []  # refused before any socket opened
-    assert capsys.readouterr().out == ""
+    err = json.loads(capsys.readouterr().out)  # v1.2 CLI contract: a structured JSON error on stdout, never silence
+    assert err["ok"] is False and err["exit_code"] == 3 and err["error_code"] == "BUDGET_EXHAUSTED_BEFORE_LOCK"

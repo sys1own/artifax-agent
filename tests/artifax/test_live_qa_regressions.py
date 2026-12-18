@@ -91,7 +91,7 @@ def test_outer_agent_routes_live_deepseek_to_deepseek_client_with_thinking_disab
     art = agent.reason("INIT_LOCK", "Test brief.", cycle_id=0)
     assert art.text == "Prose conclusion."
     assert seen["thinking"] is False
-    assert seen["max_tokens"] == 1600
+    assert seen["max_tokens"] == 4096
 
 
 def test_call_structured_llm_deepseek_with_chat_client_does_not_raise_typeerror() -> None:

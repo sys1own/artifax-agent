@@ -50,6 +50,7 @@ GOAL = ("Design a Mach 2.5 to 4.0 JP-7 ramjet cruising at 20 km (T0 = 216.65 K).
 
 DRAFT = {"task_id": "ramjet_jp7", "physical_regime": "0D steady Brayton ramjet, JP-7, Mach 2.5-4.0 at 20 km",
          "required_subsystems": ["inlet", "combustor", "performance"],
+         "global_constants": [{"name": "T0", "value": 216.65, "unit_expr": "K"}, {"name": "dT", "value": 2776.0, "unit_expr": "K"}],
          "design_variables": [{"name": "M0", "unit_expr": "1", "lo": 2.5, "hi": 4.0},
                               {"name": "phi", "unit_expr": "1", "lo": 0.35, "hi": 0.8}],
          "objectives": [{"objective_id": "eta_o", "metric_port": "eta_o", "direction": "MAXIMIZE", "unit_expr": "1",

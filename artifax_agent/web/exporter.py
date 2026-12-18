@@ -174,7 +174,10 @@ def build_bundle(
             for p in sorted(seam_dir.rglob("*")):
                 if p.is_file() and not p.is_symlink():
                     rel = p.relative_to(ws).as_posix()
-                    members[rel] = p
+                    # the trust-boundary zip writer drops every `.hypo` path segment (host-state dir), which silently
+                    # removed the whole vault and broke the round-trip audit: archive it under the portable layout
+                    # `.artifax/falsum/research_vault/<run>/...` (`artifax audit` reads both layouts)
+                    members[rel.replace("/.hypo/", "/")] = p
 
         # Unsealed web metadata (allow-listed)
         for name in ("project_meta.json", "parent_link.json", "inherited_context.json"):
@@ -244,6 +247,48 @@ def build_bundle(
         snap_path.unlink(missing_ok=True)
 
 
+def _sim_usage_lines(ir: Any, lang: str, ws: Path) -> list[str]:
+    """README usage block of an exported simulator: the stdin JSON protocol and an `incomplete_model` notice (P2-9)."""
+    names = [d.name for d in ir.design_variables]
+    point = "{" + ", ".join(f'"{d.name}": {(float(d.lo) + float(d.hi)) / 2:.6g}' for d in ir.design_variables) + "}"
+    request = '{"cmd": "probe", "points": [' + point + "]}"
+    lines = ["", "## Usage", ""]
+    if lang == "python":
+        lines += ["Run from the unzipped directory (Python 3, standard library only):", "",
+                  "    echo '" + request + "' | python run_oracle.py", ""]
+    elif lang == "rust":
+        lines += ["Build with `cargo build --release`, then pipe one JSON request to the produced binary:", "",
+                  "    echo '" + request + "' | ./target/release/artifax_sim", ""]
+    else:
+        lines += ["Build `c++ -std=c++20 -O2 simulator.cpp -o simulator`; one point per line, design variables in order:",
+                  "", "    echo '" + " ".join(f"{(float(d.lo) + float(d.hi)) / 2:.6g}" for d in ir.design_variables)
+                  + "' | ./simulator", ""]
+    lines += ["Protocol `artifax.sim.v1`: a JSON object on stdin with `cmd` = `info` (model digest, components) or `probe`",
+              "(`points` is a list of objects keyed by design-variable name, or arrays in this order: "
+              + ", ".join(f"`{n}`" for n in names) + "). The answer is one JSON line with `results`.", ""]
+    try:
+        from ..schemas.system_ir import CONSTRAINT, OBJECTIVE
+        from ..schemas.task_spec import TaskSpec
+
+        db = open_db(ws, read_only=True)
+        try:
+            task = TaskSpec.model_validate_json(latest_run(db)["task_spec_json"])
+        finally:
+            db.close()
+        bound_o = {w.dst_port for w in ir.wires if w.dst_component == OBJECTIVE}
+        bound_k = {w.dst_port for w in ir.wires if w.dst_component == CONSTRAINT}
+        missing = [f"objective {o.objective_id}" for o in task.objectives if o.objective_id not in bound_o]
+        missing += [f"constraint {k.constraint_id}" for k in task.constraints if k.constraint_id not in bound_k]
+    except Exception:  # noqa: BLE001 - the usage block must never block an export
+        missing = []
+    if missing or not ir.components:
+        lines += ["## INCOMPLETE MODEL", "",
+                  "`incomplete_model: true` - this simulator does not yet certify an output for: "
+                  + (", ".join(missing) or "any objective") + ". Its results are partial; do not treat the design as "
+                  "satisfying the locked task.", ""]
+    return lines
+
+
 def build_sim_archive(
     ws: Path,
     project_id: str,
@@ -297,6 +342,7 @@ def build_sim_archive(
         f"- Verdict: `{verdict or 'none'}`",
         f"- Epistemic scope: `{eff_scope}`",
     ]
+    readme_lines += _sim_usage_lines(ir, lang, ws)
     members: dict[str, bytes | str | Path] = dict(files)
     members["README.md"] = "\n".join(ln for ln in readme_lines if ln is not None).lstrip("\n") + "\n"
 

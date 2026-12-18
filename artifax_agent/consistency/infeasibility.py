@@ -29,7 +29,9 @@ from ..composition.system_ir import _metric_sources, expr_of
 from ..schemas.system_ir import CONSTRAINT, DESIGN_VAR, GLOBAL_CONST, OBJECTIVE, ProgramKind, SystemModelIR
 from ..schemas.task_spec import SystemConstraintSpec, TaskSpec
 from ..storage.sealing import TAG_INFEASIBILITY_CERT, seal
+from ..sim.differential import SplitMix64
 from .gate_l2_domain import _NotBoundable, output_expression, reachable_interval
+from .pinned_params import components_with_unlicensed_pins, without_unlicensed_components
 
 __all__ = ["InfeasibilityCertificate", "prove_infeasibility", "verify_certificate", "EMPTY_MODEL_DIGEST",
            "constraint_slack_expression"]
@@ -365,11 +367,78 @@ def _bnb_proof(ir: SystemModelIR | None, task: TaskSpec, max_boxes: int) -> Infe
                                     partial_closure=not _closed(ir, task))
 
 
+WITNESS_SAMPLES = 2048
+WITNESS_SEED = 0x17F3A5B
+
+
+def find_feasibility_witness(ir: SystemModelIR | None, task: TaskSpec, constraint_ids: tuple[str, ...], *,
+                             samples: int = WITNESS_SAMPLES) -> dict[str, float] | None:
+    """Deterministic numerical feasibility witness: a stratified (Latin-hypercube plus box corners and centre) search of
+    the locked design box for a point where EVERY named constraint holds on the active model.
+
+    Returns None when no witness is found, and also when any named constraint has no algebraic closure over the design
+    variables (a point test of a subset of the minimal subset would not contradict the proof)."""
+    by_id = {k.constraint_id: k for k in task.constraints}
+    exprs: list[tuple[dict[str, Any], bool]] = []
+    for cid in constraint_ids:
+        k = by_id.get(cid)
+        got = constraint_slack_expression(ir, task, k) if k is not None else None
+        if got is None:
+            return None
+        exprs.append(got)
+    if not exprs or not task.design_variables:
+        return None
+    dvs = list(task.design_variables)
+    n = len(dvs)
+    rng = SplitMix64(WITNESS_SEED)
+    perms = []
+    for _ in range(n):  # Latin hypercube: one stratum per sample on every axis
+        idx = list(range(samples))
+        for i in range(samples - 1, 0, -1):
+            j = rng.next_u64() % (i + 1)
+            idx[i], idx[j] = idx[j], idx[i]
+        perms.append(idx)
+    points: list[list[float]] = [[0.5] * n]
+    points += [[float((m >> a) & 1) for a in range(n)] for m in range(min(1 << n, 256))]
+    points += [[(perms[a][i] + rng.next_f64()) / samples for a in range(n)] for i in range(samples)]
+    for u in points:
+        pt = {d.name: d.lo + ui * (d.hi - d.lo) for d, ui in zip(dvs, u)}
+        ok = True
+        for e, strict in exprs:
+            try:
+                lo, hi = reachable_interval(e, {k: (v, v) for k, v in pt.items()})
+            except (_NotBoundable, ValueError, KeyError):
+                return None
+            mid = 0.5 * (lo + hi)
+            if not math.isfinite(mid) or not (mid > 0.0 if strict else mid >= 0.0):
+                ok = False
+                break
+        if ok:
+            return pt
+    return None
+
+
 def prove_infeasibility(ir: SystemModelIR | None, task: TaskSpec, *, z3_timeout_ms: int = 5000,
-                        max_boxes: int = 20000) -> InfeasibilityCertificate | None:
+                        max_boxes: int = 20000, notes: list[str] | None = None) -> InfeasibilityCertificate | None:
     """Try to certify that the locked hard constraints are jointly unsatisfiable. `ir=None` proves over the TaskSpec
-    alone (Cycle 0); a partially closed `ir` uses every law admitted so far. Returns a sealed 0x17 certificate or None."""
-    cert = _z3_proof(ir, task, z3_timeout_ms) or _bnb_proof(ir, task, max_boxes)
+    alone (Cycle 0); a partially closed `ir` uses every law admitted so far. Returns a sealed 0x17 certificate or None.
+
+    Soundness guards (audit v1 P0-1): (1) a component that pins a dimensional parameter no locked constant, universal
+    constant or design variable licenses is omitted from the proof (its value is an invented assumption, not a fact);
+    (2) before sealing, a deterministic feasibility-witness search over the locked box must NOT find a point satisfying the
+    whole MUS (INFEASIBILITY_WITNESS_CONFLICT, fail closed). `notes` collects the reasons a proof was withheld."""
+    for cid, issues in (components_with_unlicensed_pins(ir).items() if ir is not None else ()):
+        if notes is not None:
+            notes.append(f"INFEASIBILITY_LAW_EXCLUDED {cid}: " + "; ".join(i.message() for i in issues)[:300])
+    proof_ir = without_unlicensed_components(ir)
+    cert = _z3_proof(proof_ir, task, z3_timeout_ms) or _bnb_proof(proof_ir, task, max_boxes)
     if cert is not None:
+        ids = tuple(lb.split(":", 1)[1] for lb in cert.mus if lb.startswith("constraint:"))
+        witness = find_feasibility_witness(proof_ir, task, ids) if ids else None
+        if witness is not None:
+            if notes is not None:
+                notes.append("INFEASIBILITY_WITNESS_CONFLICT: a feasibility witness satisfies the claimed MUS at "
+                             + ", ".join(f"{k}={v:.6g}" for k, v in sorted(witness.items())))
+            return None
         cert.certificate_blake3 = seal(TAG_INFEASIBILITY_CERT, cert.payload())
     return cert

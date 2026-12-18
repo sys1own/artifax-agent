@@ -12,6 +12,7 @@ Status = Literal[
     "RUNNING",
     "INIT_INTERRUPTED",
     "PAUSED",
+    "FAILED",
     "BUDGET_CAPPED",
     "STALLED",
     "CERTIFIED_GOAL",
@@ -192,6 +193,7 @@ class DirectiveProposal(StrictModel):
     profile_rationale: str = Field(..., max_length=300)
     assumptions: list[str] = Field(default_factory=list, max_length=8)
     warnings: list[str] = Field(default_factory=list, max_length=8)
+    draft_errors: list[str] = Field(default_factory=list, max_length=4)  # hard lock errors: no executable draft
     refines_project_id: str | None = None
     changes_vs_parent: list[str] = Field(default_factory=list, max_length=12)
     budget_fit: BudgetFit
@@ -392,6 +394,8 @@ class ConstraintMargin(StrictModel):
 class SimulateOut(StrictModel):
     ok: bool
     eval_status: str = "CertifiedInDomain"
+    incomplete_model: bool = False
+    incomplete_reason: str = ""
     objectives: dict[str, float]
     constraints: list[ConstraintMargin]
     fidelity: str

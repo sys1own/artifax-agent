@@ -72,6 +72,7 @@ STATUS_LABELS: dict[Status, str] = {
     "RUNNING": "Running",
     "INIT_INTERRUPTED": "Setup interrupted",
     "PAUSED": "Paused",
+    "FAILED": "Run failed",
     "BUDGET_CAPPED": "Budget reached",
     "STALLED": "Stalled",
     "CERTIFIED_GOAL": "Goal certified",
@@ -87,6 +88,7 @@ ALLOWED_INTENTS: dict[Status, list[Intent]] = {
     "RUNNING": ["ask"],
     "INIT_INTERRUPTED": ["start"],
     "PAUSED": ["resume", "iterate", "ask"],
+    "FAILED": ["resume", "iterate", "ask"],
     "BUDGET_CAPPED": ["resume", "iterate", "ask"],
     "STALLED": ["iterate", "ask"],
     "CERTIFIED_GOAL": ["iterate", "ask"],
@@ -377,8 +379,8 @@ class ProjectStore:
                 if row is None:
                     return ("RUNNING", "Running · starting", {}) if is_running else ("DRAFT", STATUS_LABELS["DRAFT"], {})
                 spend_row = db.query_one(
-                    "SELECT COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') THEN reserved_cost_usd "
-                    "ELSE actual_cost_usd END),0) AS usd, "
+                    "SELECT COALESCE(SUM(CASE WHEN status='CRASH_CHARGED' THEN reserved_cost_usd "
+                    "WHEN status='PENDING' THEN 0.0 ELSE actual_cost_usd END),0) AS usd, "
                     "COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') THEN reserved_in ELSE actual_in END),0) AS tin, "
                     "COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') THEN reserved_out ELSE actual_out END),0) AS tout, "
                     "COALESCE(SUM(CASE WHEN status='PENDING' THEN 1 ELSE 0 END),0) AS pend "
@@ -429,6 +431,13 @@ class ProjectStore:
         if row["task_lock_digest"] == "0" * 64 and (row["task_spec_json"] or "") == "{}":
             return "INIT_INTERRUPTED", STATUS_LABELS["INIT_INTERRUPTED"], info
         if fsm_state not in TERMINAL_STATES:
+            crash = ws / ART / "web" / "crashed.json"
+            if crash.is_file():  # P2-5: a worker that died with an error is a failure, never a calm pause
+                try:
+                    info["crash"] = json.loads(crash.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    info["crash"] = {}
+                return "FAILED", f"Run failed at cycle {cycle}", info
             return "PAUSED", f"Paused at cycle {cycle}", info
         verdict_map: dict[str, Status] = {
             "BUDGET_EXHAUSTED_CHECKPOINTED": "BUDGET_CAPPED",

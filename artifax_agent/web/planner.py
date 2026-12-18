@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from hypo_verify.config import Tier
 from hypo_verify.llm.clients import ChatLLMClient
@@ -87,7 +87,10 @@ WHAT ARTIFAX NEEDS (all of it, in SI units):
 - constraints: each names ONE metric identifier, a comparator (<=, >=, <, >), and EITHER a scalar threshold OR a symbolic
   right-hand side rhs_expr written over design-variable names, locked-constant names and component output names (it must
   have exactly the constraint's own unit). Never give both.
-- locked_constants: fixed physical or requirement values (name, value, unit).
+- locked_constants: fixed physical or requirement values (name, value, unit). Every dimensional literal used inside an
+  rhs_expr (for example the 0.005 m in 0.005 m + 0.002 m*x) must be declared here and referenced by name; bare numbers
+  are dimensionless. Copy every number of the user's text exactly. Identifiers must differ by more than letter case
+  (W and w collide; use W_base and w_ch). Unit exponents must be integers.
 - physics profile: "standard" unless the user explicitly needs an extended regime ("shbt": results would be
   labelled CONDITIONAL on an extended model) or asks for frontier exploration ("auto-frontier"). Never choose a
   non-standard profile on your own; recommend it only with a one-sentence reason.
@@ -133,9 +136,26 @@ BUDGET PRESET: {{budget_preset}} (cap ${{max_cost_usd}}, {{max_cycles}} cycles)
 """
 
 
+def normalize_task_id(v: Any) -> Any:
+    """P2-1: `cold-plate-v2` / `Cold Plate` -> `cold_plate_v2` (the lock pattern is ^[a-z][a-z0-9_]{1,47}$)."""
+    if not isinstance(v, str):
+        return v
+    t = re.sub(r"[^a-z0-9_]+", "_", v.strip().lower()).strip("_")
+    t = re.sub(r"_+", "_", t)
+    if not t or not t[0].isalpha():
+        t = "task_" + t if t else "task"
+    return t[:48].rstrip("_") if len(t) >= 2 else t + "_x"
+
+
 class PlannerDirectiveLLM(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{1,47}$")
+
+    @field_validator("task_id", mode="before")
+    @classmethod
+    def _normalize_task_id(cls, v: Any) -> Any:
+        return normalize_task_id(v)
+
     directive_text: str = Field(..., max_length=3300)
     regime: str = Field(..., max_length=400)
     subsystems: list[str] = Field(..., min_length=1, max_length=12)
@@ -155,6 +175,20 @@ class PlannerLLMOut(BaseModel):
     message_md: str = Field(..., max_length=2400)
     questions: list[ClarifyingQuestion] = Field(default_factory=list, max_length=4)
     directive: PlannerDirectiveLLM | None = None
+
+
+class _SchemaRepair(Exception):
+    def __init__(self, summary: str) -> None:
+        super().__init__(summary)
+        self.summary = summary
+
+
+def _validation_summary(exc: ValidationError) -> str:
+    rows = []
+    for e in exc.errors()[:6]:
+        loc = ".".join(str(x) for x in e.get("loc", ()))
+        rows.append(f"- {loc}: {str(e.get('msg', ''))[:120]}")
+    return redact_secrets("\n".join(rows))
 
 
 def _fill(template: str, mapping: Mapping[str, str]) -> str:
@@ -620,10 +654,24 @@ class PlannerService:
                     raise ConfigError("PLANNER_BAD_OUTPUT", redact_secrets(res.error or "invalid planner JSON")[:200])
                 try:
                     return PlannerLLMOut.model_validate(res.parsed)
+                except ValidationError as exc:
+                    raise _SchemaRepair(_validation_summary(exc)) from exc
                 except Exception as exc:
                     raise ConfigError("PLANNER_BAD_OUTPUT", redact_secrets(str(exc))[:200]) from exc
 
-            out = _call(messages)
+            def _call_repairing(msgs: list[dict[str, str]]) -> PlannerLLMOut:
+                """P2-2: one bounded schema-repair re-ask with the field errors, never raw pydantic text as a 422."""
+                try:
+                    return _call(msgs)
+                except _SchemaRepair as bad:
+                    try:
+                        return _call(msgs + [{"role": "user", "content": "Your previous JSON failed schema validation:\n"
+                                              + bad.summary + "\nReturn the corrected JSON object only."}])
+                    except _SchemaRepair as bad2:
+                        raise ConfigError("PLANNER_BAD_OUTPUT", "planner output failed schema validation: "
+                                          + bad2.summary[:160]) from bad2
+
+            out = _call_repairing(messages)
             proposal: DirectiveProposal | None = None
             if out.kind == "directive" and out.directive is not None:
                 d = out.directive
@@ -657,6 +705,7 @@ class PlannerService:
                         errs.append(redact_secrets(str(exc))[:220])
                         return None, errs
 
+                hard_errors: list[str] = []
                 if req.want_task_spec_draft:
                     draft_dict, dry_errs = _try_validate_draft(d)
                     if dry_errs:
@@ -670,7 +719,7 @@ class PlannerService:
                             }
                         ]
                         try:
-                            out2 = _call(repair_msgs)
+                            out2 = _call_repairing(repair_msgs)
                             if out2.kind == "directive" and out2.directive is not None:
                                 d = out2.directive
                                 cleaned_text = clean_prompt_text(d.directive_text)
@@ -678,6 +727,7 @@ class PlannerService:
                         except Exception:
                             pass
                         warnings.extend(dry_errs[:4])
+                        hard_errors = list(dry_errs) if draft_dict is None else []
 
                 # Deterministic consistency lint
                 declared_names = {dv.name for dv in d.design_variables} | {c.name for c in d.constants}
@@ -741,6 +791,7 @@ class PlannerService:
                     profile_rationale=d.profile_rationale[:300],
                     assumptions=list(d.assumptions)[:8],
                     warnings=warnings[:8],
+                    draft_errors=[e[:220] for e in hard_errors[:4]],
                     refines_project_id=req.tagged_project_id,
                     changes_vs_parent=list(d.changes_vs_parent)[:12],
                     budget_fit=bfit,

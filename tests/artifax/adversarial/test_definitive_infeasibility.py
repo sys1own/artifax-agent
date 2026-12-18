@@ -27,6 +27,8 @@ LINER = sweep("film-cooled liner wall temperature", [("kw", "1", "0.55"), ("dTc"
 
 DRAFT = {"task_id": "hot_liner", "physical_regime": "0D high-Mach ramjet liner thermal balance",
          "required_subsystems": ["combustor", "liner"],
+         "global_constants": [{"name": "T0", "value": 216.65, "unit_expr": "K"}, {"name": "dT", "value": 2776.0, "unit_expr": "K"},
+                              {"name": "dTc", "value": 250.0, "unit_expr": "K"}],
          "design_variables": [{"name": "M0", "unit_expr": "1", "lo": 3.4, "hi": 3.6},
                               {"name": "phi", "unit_expr": "1", "lo": 0.6, "hi": 0.8},
                               {"name": "eps", "unit_expr": "1", "lo": 0.7, "hi": 0.85}],

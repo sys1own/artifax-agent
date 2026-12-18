@@ -74,7 +74,7 @@ def test_reasoning_is_raw_nl_and_translation_is_strict_json(env, monkeypatch):
     pro_text = " ".join(m["content"] for m in pro["messages"])
     assert '"properties"' not in pro_text and '"$defs"' not in pro_text and "HypothesisProposal" not in pro_text
     assert "do not write json" in pro_text.lower()  # the reasoning tier is explicitly told to stay in prose
-    assert pro["max_tokens"] <= 1600
+    assert pro["max_tokens"] <= 4096
     # Call 2: the fast tier receives only the reasoning artifact + inventory + the single target schema
     assert flash["response_format"]["type"] == "json_schema"
     assert flash["response_format"]["json_schema"]["name"] == "HypothesisProposal"

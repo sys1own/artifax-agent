@@ -23,7 +23,7 @@
     return String(text || '').replace(/@project:[a-z0-9][a-z0-9_-]{1,63}/gi, '').replace(/\s{2,}/g, ' ').trim();
   }
 
-  var RESUMABLE_STATUSES = { PAUSED: true, BUDGET_CAPPED: true };
+  var RESUMABLE_STATUSES = { PAUSED: true, BUDGET_CAPPED: true, FAILED: true };
   var INTERROGATIVE_RE = /^(what|why|how|when|where|which|who|is|are|was|were|did|does|do|can|could|show|explain|list)\b/i;
 
   function resolveAutoIntent(text, status) {
@@ -472,6 +472,10 @@
 
   function showToast(text, kind, actionLabel, actionFn) {
     var box = $('toasts');
+    var dupes = box.querySelectorAll('.toast > span');
+    for (var di = 0; di < dupes.length; di++) {
+      if (dupes[di].textContent === text) return;  // P2-12: no duplicate toast (e.g. repeated 'Pause requested')
+    }
     var t = document.createElement('div');
     t.className = 'toast';
     var sp = document.createElement('span');
@@ -584,6 +588,7 @@
     if (!st) return '';
     if (st.indexOf('CERTIFIED') === 0) return 'ok';
     if (st === 'RUNNING') return 'accent';
+    if (st === 'FAILED') return 'bad';
     if (st === 'BUDGET_CAPPED' || st === 'PAUSED' || st === 'STALLED' || st === 'INIT_INTERRUPTED') return 'warn';
     if (st.indexOf('HALTED') === 0 || st === 'UNREADABLE') return 'bad';
     return '';
@@ -727,6 +732,7 @@
     state.skipped = data.skipped || [];
     renderProjectList();
     updateTagBar();
+    updateComposerState();  // P2-9: the send-button label follows the refreshed status (Auto -> Resume)
   }
 
   function findProject(pid) {
@@ -806,7 +812,7 @@
         b.textContent = 'Auto → ' + eff.charAt(0).toUpperCase() + eff.slice(1);
       }
       if (val === 'resume') {
-        b.disabled = !(st === 'PAUSED' || st === 'BUDGET_CAPPED');
+        b.disabled = !(st === 'PAUSED' || st === 'BUDGET_CAPPED' || st === 'FAILED');
       } else if (val === 'iterate') {
         b.disabled = (st === 'RUNNING' || st === 'DRAFT' || st === 'HALTED_INTEGRITY' || st === 'UNREADABLE');
       } else if (val === 'ask') {
@@ -1013,7 +1019,9 @@
       rec.cycSpan.textContent = 'Cycle ' + (d.cycle || 0);
     } else if (t === 'budget_update') {
       var pct = Math.min(100, Math.max(0, Number(d.pct || 0)));
-      rec.meterTxt.textContent = '$' + Number(d.spent_usd || 0).toFixed(3) + ' / $' + Number(d.cap_usd || 0).toFixed(2) + ' (' + pct.toFixed(0) + '%)';
+      rec.maxSpent = Math.max(rec.maxSpent || 0, Number(d.spent_usd || 0));  // committed spend never decreases
+      var pend = Number(d.pending_reserved_usd || 0);
+      rec.meterTxt.textContent = '$' + rec.maxSpent.toFixed(3) + ' / $' + Number(d.cap_usd || 0).toFixed(2) + ' (' + pct.toFixed(0) + '%)' + (pend > 0 ? ' · $' + pend.toFixed(3) + ' reserved' : '');
       rec.meterFill.style.width = pct + '%';
       if (d.cycles_cap) {
         rec.cycSpan.textContent = 'Cycle ' + (d.cycles_used || 0) + ' / ' + d.cycles_cap;
@@ -1200,6 +1208,16 @@
       runBtn.type = 'button';
       runBtn.className = 'primary';
       runBtn.textContent = 'Run Directive';
+      var hardErrs = (prop.draft_errors || []);
+      if (!prop.task_spec_draft && hardErrs.length) {
+        // P2-2: no valid executable draft and hard lint errors: refuse a blind prose run until repaired or confirmed
+        runBtn.disabled = true;
+        runBtn.title = 'The proposed TaskSpecDraft failed validation: ' + hardErrs.join(' | ');
+        var he = document.createElement('div');
+        he.className = 'muted-note';
+        he.textContent = 'Run disabled, draft invalid: ' + hardErrs.join(' | ') + ' (edit the directive and ask again, or apply it to the input to run as prose)';
+        card.appendChild(he);
+      }
       runBtn.addEventListener('click', function () {
         runFromProposal(prop);
       });
@@ -1574,6 +1592,7 @@
           return '| ' + c.id + ' | ' + c.value.toPrecision(5) + ' | ' + c.comparator + ' ' + c.rhs.toPrecision(5) + ' | ' + c.margin.toPrecision(4) + ' | ' + (c.passed ? 'PASS' : 'FAIL') + ' |';
         }).join('\n');
         var md = '**Status:** `' + sim.fidelity + '` · **Badge:** `' + sim.badge + '` · **0 tokens**\n\n' +
+          (sim.incomplete_model ? '**Warning: INCOMPLETE MODEL.** ' + (sim.incomplete_reason || 'Not every locked objective and constraint is bound to a certified output.') + ' A `CertifiedInDomain` status here does not mean the design goal is certified.\n\n' : '') +
           '**Objectives:** `' + JSON.stringify(sim.objectives) + '`\n\n' +
           (rows ? '| Constraint | Value | Limit | Margin | Result |\n|---|---|---|---|---|\n' + rows : '');
         renderMarkdownInto(outBox, md);

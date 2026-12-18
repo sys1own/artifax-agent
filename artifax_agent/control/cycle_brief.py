@@ -5,10 +5,16 @@ context on cycle 80 matches cycle 5. Block A (the locked TaskSpec spine) is pinn
 summarized; Blocks B-E are rebuilt from state and truncated line-wise to their caps:
 
   A  Immutable pinned spine         1,200   objectives, hard constraints, regime, constants, design box, vocabulary
-  B  Active SystemModelIR state      1,600   components (tier, ports, units, certified boxes), SCC summary, top-5 Pareto
-  C  Quantitative bottleneck card    1,200   ranked bottlenecks, extrapolation alerts, sensitivities, L3 diagnostics
-  D  Relevant refutation ledger      1,200   top-8 entries: refuted claims, counterexample coordinates, MUS predicates
-  E  Cycle directive                   400   phase cue and what to decide (prose only; no JSON schema is shown here)
+  B  Active SystemModelIR state      1,400   components (tier, ports, units, certified boxes), SCC summary, top-5 Pareto
+  C  Quantitative bottleneck card    1,300   ranked bottlenecks, sensitivities, L3 diagnostics, recent rejections (<=400)
+  D  Relevant refutation ledger      1,000   top-8 entries: refuted claims, counterexample coordinates, MUS predicates
+  E  Cycle directive                 1,000   phase cue and what to decide (prose only; no JSON schema is shown here)
+
+v1.2 (audit v1 P1-1): the v1 directive (~770 tokens) exceeded its 400-token block cap and the line-wise truncation dropped
+it ENTIRELY, so the reasoning tier never saw the directive, the exclusion cards or the prior-failure notes. Block E now has a
+cap that fits the directive, an over-long single line is cut at a character boundary instead of dropped, and Block C
+carries a bounded structured memory of the last rejections (error code + offending symbol) so a proposal that was refused
+for a deterministic reason is not repeated.
 """
 from __future__ import annotations
 
@@ -24,7 +30,8 @@ from .bottleneck import Bottleneck
 
 __all__ = ["CycleBrief", "build_brief", "estimate_tokens", "BLOCK_CAPS", "MAX_BRIEF_TOKENS"]
 
-BLOCK_CAPS = {"A": 1200, "B": 1600, "C": 1200, "D": 1200, "E": 400}
+BLOCK_CAPS = {"A": 1200, "B": 1400, "C": 1300, "D": 1000, "E": 1000}
+REJECTION_CAP = 400
 MAX_BRIEF_TOKENS = 6000
 
 
@@ -36,12 +43,16 @@ def estimate_tokens(text: str) -> int:
 def _fit(text: str, cap: int) -> str:
     if estimate_tokens(text) <= cap:
         return text
+    marker = "[... truncated to the block cap]"
     lines, out = text.splitlines(), []
     for line in lines:
-        if estimate_tokens("\n".join(out + [line, "[... truncated to the block cap]"])) > cap:
+        if estimate_tokens("\n".join(out + [line, marker])) > cap:
+            room = (cap - 2) * 3 - len("\n".join(out + [marker])) - 2  # chars still free for a partial line
+            if room > 60 and not out[1:]:  # never drop a whole over-long line (the directive): cut it instead
+                out.append(line[:room].rstrip())
             break
         out.append(line)
-    return "\n".join(out + ["[... truncated to the block cap]"])
+    return "\n".join(out + [marker])
 
 
 @dataclass(frozen=True)
@@ -100,7 +111,14 @@ def block_b(ir: SystemModelIR | None, front: Sequence[Mapping[str, Any]]) -> str
     return "\n".join(lines)
 
 
-def block_c(bottlenecks: Sequence[Bottleneck], l3_notes: Iterable[str] = ()) -> str:
+def block_rejections(rejections: Sequence[str]) -> str:
+    if not rejections:
+        return ""
+    return _fit("\n".join(["Recent deterministic rejections (do NOT repeat these; change the formulation):"]
+                          + [f"- {r}" for r in rejections[-8:]]), REJECTION_CAP)
+
+
+def block_c(bottlenecks: Sequence[Bottleneck], l3_notes: Iterable[str] = (), rejections: Sequence[str] = ()) -> str:
     lines = ["# C. Ranked bottlenecks (deterministic)"]
     for b in bottlenecks:
         lines.append(f"- {b.bottleneck_id} tier {b.tier} score {b.score:.1f} -> {b.intent}: {b.summary}")
@@ -127,7 +145,7 @@ def block_e(phase: str, directive: str) -> str:
 def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Mapping[str, Any]],
                 bottlenecks: Sequence[Bottleneck], refutations: Sequence[RefutationEntry], phase: str, directive: str,
                 l3_notes: Iterable[str] = (), shbt_context: str | None = None,
-                inherited: Any = None) -> CycleBrief:
+                inherited: Any = None, rejections: Sequence[str] = ()) -> CycleBrief:
     a = block_a(task)
     if estimate_tokens(a) > BLOCK_CAPS["A"]:
         raise ConfigError("PINNED_SPINE_OVER_CAP", "the locked TaskSpec spine exceeds its 1,200-token pinned block")
@@ -152,6 +170,9 @@ def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Map
             hint_str = ", ".join(f"{k}={v:.6g}" for k, v in sorted(hints.items()))
             d_text = d_text + f"\nParent starting-point hints (advisory only): {hint_str}"
     c_text = block_c(bottlenecks, l3_notes)
+    rej = block_rejections(rejections)
+    if rej:
+        c_text = _fit(c_text, BLOCK_CAPS["C"] - REJECTION_CAP) + "\n" + rej
     if shbt_context and task.physics_profile != "STANDARD":
         shbt_slice = _fit(shbt_context, 900)
         # Keep Block C (including the <=900-token SHBT slice) within its cap so total brief stays <= 6,000 tokens

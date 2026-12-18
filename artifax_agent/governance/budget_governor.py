@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Iterator, Literal, Mapping
+from typing import Iterable, Iterator, Literal, Mapping
 
 from ..schemas.budget import BudgetLimits, BudgetRemaining, BudgetUsage, ModelPricingRate
 from ..schemas.errors import UnknownModelPricingError
@@ -101,8 +101,12 @@ class BudgetGovernor:
             raise BudgetExceededAbort(axis, requested, cap, f"budget cap reached on axis {axis}: {requested:.6g} > {cap:.6g}")
 
     # ----------------------------------------------------------------------------------------------- public API
-    def check_cycle_cap(self, next_cycle_id: int) -> None:
-        if next_cycle_id > self.limits.max_cycles:
+    def check_cycle_cap(self, next_cycle_id: int, *, free_cycles: int = 0) -> None:
+        """Cycle cap on *substantive* cycles. `free_cycles` untranslatable cycles (no verifier work reached) are not
+        counted against `max_cycles`, but the total can never exceed twice the cap and every dollar/token/wall-clock axis
+        stays fail-closed."""
+        substantive = next_cycle_id - min(max(0, int(free_cycles)), self.limits.max_cycles)
+        if substantive > self.limits.max_cycles or next_cycle_id > 2 * self.limits.max_cycles:
             self.denied_axis = "cycles"
             raise BudgetExceededAbort("cycles", float(next_cycle_id), float(self.limits.max_cycles), "Cycle cap reached")
         if self.wall_clock_elapsed_s() >= self.limits.max_wall_clock_s:
@@ -169,6 +173,25 @@ class BudgetGovernor:
                                           "in": ain, "out": aout, "usd": round(cost, 12)})
             self._consecutive_errors = self._consecutive_errors + 1 if status == "PROVIDER_ERROR" else 0
 
+    def refund_unsent(self, reservation_ids: Iterable[str]) -> int:
+        """Zero the charge of PROVIDER_ERROR reservations whose request provably never left the host (connection refused,
+        proxy failure, DNS error): no byte reached a provider, so nothing was consumed. The consecutive-error counter that
+        drives the circuit breaker is left untouched. Returns the number of rows refunded."""
+        n = 0
+        with self._lock:
+            with self.db.begin_immediate() as cur:
+                for rid in reservation_ids:
+                    row = cur.execute("SELECT status, actual_in FROM budget_reservations WHERE reservation_id = ?",
+                                      (rid,)).fetchone()
+                    if row is None or row["status"] != "PROVIDER_ERROR" or not (row["actual_in"] or 0):
+                        continue
+                    cur.execute("UPDATE budget_reservations SET actual_in = 0, actual_out = 0, actual_cost_usd = 0.0, "
+                                "reconciled_at_utc = ? WHERE reservation_id = ?", (utc_now(), rid))
+                    self.ledger.append_fsync({"op": "REFUND", "id": rid, "run": self.run_id, "status": "PROVIDER_ERROR",
+                                              "in": 0, "out": 0, "usd": 0.0})
+                    n += 1
+        return n
+
     def recover_orphaned_reservations(self) -> int:
         """Promote every PENDING row (a crash between reserve and reconcile) to CRASH_CHARGED at 100 % worst case."""
         with self._lock:
@@ -216,7 +239,7 @@ def ledger_spend(path: Path) -> dict[str, float]:
     for rec in ledger.records():
         if rec.get("op") == "RESERVE":
             reserved[rec["id"]] = rec
-        elif rec.get("op") in ("COMMIT", "CRASH_CHARGE"):
+        elif rec.get("op") in ("COMMIT", "CRASH_CHARGE", "REFUND"):
             final[rec["id"]] = rec
     total_usd = total_in = total_out = 0.0
     for rid, rec in reserved.items():

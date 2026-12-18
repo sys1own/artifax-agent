@@ -9,7 +9,8 @@ itself the moment any pre-flight reservation or cycle/wall-clock check is denied
   PARETO_CONVERGED_CERTIFIED          full closure, non-empty certified front, no dominating extrapolation alert, and
                                       (a) a Falsum-certified bound closes the relative optimality gap <= tol, or
                                       (b) over W complete-closure cycles the relative hypervolume gain stays below eps
-                                      with no unexamined Tier-4 upgrade left
+                                      with no unexamined Tier-4 upgrade left; both require every locked objective to
+                                      carry a value on the certified front (full objective coverage)
   STALLED_CIRCUIT_BREAKER             5 consecutive zero-progress cycles, or 3 duplicate fingerprints in 6 cycles
 """
 from __future__ import annotations
@@ -81,7 +82,10 @@ def evaluate_termination(s: TerminationState) -> tuple[str | None, str]:
                 met.append(b is not None and (b >= o.target_value if o.direction == "MAXIMIZE" else b <= o.target_value))
             if all(met):
                 return "GOAL_ACHIEVED_CERTIFIED", "every locked objective target met by a certified feasible design"
-        if s.dominating_alerts == 0:
+        # P1-5: convergence needs every locked objective bound to a certified output with a value on the front; a model
+        # whose front carries `Objectives: {}` (or a subset) is incomplete, never "converged"
+        covered = all(_best(s.front, o.objective_id, o.direction) is not None for o in objs)
+        if s.dominating_alerts == 0 and covered:
             gaps = []
             for o in objs:
                 b, u = _best(s.front, o.objective_id, o.direction), s.certified_bounds.get(o.objective_id)

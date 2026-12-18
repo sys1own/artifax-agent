@@ -45,6 +45,12 @@ class HypothesisProposal(BaseModel):
         default=None, description=("Leave null. For MODE_B_STRUCTURED a dedicated projection step encodes the engineer's "
                                    "derivation into the verifier's invar.form.*.v1 schema for falsum_target_id."))
     supersedes_component_id: str | None = None
+    shbt_law_id: str | None = Field(
+        default=None, pattern=r"^[a-z][a-z0-9_]{1,80}$",
+        description=("Always null unless the brief lists pre-verified extension laws by id: then the id of one of them. "
+                     "The application instantiates its sealed form itself, so no derivation is needed."))
+    shbt_domain_box: dict[str, tuple[float, float]] | None = Field(
+        default=None, description=("Only with shbt_law_id: optional narrowing {name: [lo, hi]} of the law's own searched box"))
     addresses_bottleneck_id: str
     engineering_rationale: str = Field(..., max_length=1200)
 
@@ -91,6 +97,17 @@ class ReasoningArtifact(BaseModel):
     input_tokens: int
     output_tokens: int
     reservation_id: str
+    truncated: bool = False  # True when the reply still hit the output cap after the bounded continuation
+
+
+class NlBriefOut(BaseModel):
+    """Mode A fallback: the engineer's derivation restated as one self-contained, verifier-ready prose claim."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    nl_hypothesis_brief: str = Field(
+        ..., min_length=40, max_length=1500,
+        description=("ONE self-contained claim: the explicit formulas with every parameter value and SI unit, the input "
+                     "box for every swept quantity, and a single inequality against a plain numeric bound that is true on "
+                     "the whole box. No references to the conversation."))
 
 
 class DesignVariableDraft(BaseModel):
@@ -157,3 +174,23 @@ class TaskSpecDraft(BaseModel):
     objectives: tuple[ObjectiveDraft, ...] = Field(..., min_length=1)
     constraints: tuple[ConstraintDraft, ...] = ()
     global_constants: tuple[ConstantDraft, ...] = ()
+
+
+class TaskSpecDelta(BaseModel):
+    """Linked-Revision lock target (P0-3): ONLY the changes a refinement directive asks for, never a restated spec.
+
+    Everything the delta does not name is carried over from the parent's sealed TaskSpec byte for byte by
+    `service.revision.apply_delta`, so a revision cannot silently drift to a different engineering problem. An entry in a
+    `set_*` list replaces the parent's entry with the same name / id, or adds it when the parent has none."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    physical_regime: str | None = Field(default=None, max_length=1200)
+    add_required_subsystems: tuple[str, ...] = ()
+    set_constants: tuple[ConstantDraft, ...] = ()
+    remove_constants: tuple[str, ...] = ()
+    set_design_variables: tuple[DesignVariableDraft, ...] = ()
+    remove_design_variables: tuple[str, ...] = ()
+    set_objectives: tuple[ObjectiveDraft, ...] = ()
+    remove_objectives: tuple[str, ...] = ()
+    set_constraints: tuple[ConstraintDraft, ...] = ()
+    remove_constraints: tuple[str, ...] = ()
+    rationale: str = Field(default="", max_length=600)

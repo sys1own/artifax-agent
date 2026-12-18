@@ -79,6 +79,9 @@ DTOT = sweep("total wall thickness", [], [("d1", "m", "0.005", "0.06"), ("d2", "
 
 DRAFT = {"task_id": "cryo_wall", "physical_regime": "1D steady conduction through a two-layer wall, 300 K to 77 K",
          "required_subsystems": ["heat_leak", "thickness"],
+         "global_constants": [{"name": "A", "value": 0.5, "unit_expr": "m^2"}, {"name": "dT", "value": 223.0, "unit_expr": "K"},
+                              {"name": "k1", "value": 0.04, "unit_expr": "W/(m*K)"},
+                              {"name": "k2", "value": 0.005, "unit_expr": "W/(m*K)"}],
          "design_variables": [{"name": "d1", "unit_expr": "m", "lo": 0.005, "hi": 0.06},
                               {"name": "d2", "unit_expr": "m", "lo": 0.005, "hi": 0.06}],
          "objectives": [{"objective_id": "p_tot", "metric_port": "P_tot", "direction": "MINIMIZE", "unit_expr": "W",

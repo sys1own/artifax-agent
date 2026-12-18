@@ -11,6 +11,14 @@ import pytest
 playwright_sync = pytest.importorskip("playwright.sync_api")
 uvicorn = pytest.importorskip("uvicorn")
 
+
+def _launch_kwargs() -> dict:
+    """Optional pre-installed Chromium (ARTIFAX_CHROMIUM) for hosts whose Playwright revision has no downloaded browser."""
+    import os
+
+    exe = os.environ.get("ARTIFAX_CHROMIUM")
+    return {"headless": True, **({"executable_path": exe, "args": ["--no-sandbox"]} if exe else {})}
+
 from artifax_agent.web.config import WebConfig
 from artifax_agent.web.server import create_app
 
@@ -63,7 +71,7 @@ def test_offline_browser_smoke_all_features(tmp_path: Path) -> None:
 
     try:
         with playwright_sync.sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = p.chromium.launch(**_launch_kwargs())
             context = browser.new_context(viewport={"width": 1280, "height": 800})
             page = context.new_page()
 
@@ -166,7 +174,7 @@ def test_offline_browser_missing_key_banner_disables_send(tmp_path: Path) -> Non
     server, thread = _start_server(app, port)
     try:
         with playwright_sync.sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = p.chromium.launch(**_launch_kwargs())
             page = browser.new_page()
             page.goto(f"http://127.0.0.1:{port}", wait_until="networkidle")
             assert page.locator("#banners .banner").count() >= 1

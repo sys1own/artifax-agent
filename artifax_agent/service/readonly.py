@@ -1,10 +1,12 @@
 """Read-only workspace queries, zero-LLM audit, simulator probe and source emission (Layer 5, headless)."""
 from __future__ import annotations
 
+import contextlib
 import json
+import tempfile
 import time
 from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any, Iterator, Literal, Mapping
 
 from ..schemas.errors import ArtifaxError, ConfigError
 from . import ART, DB_NAME, LEDGER_NAME
@@ -89,6 +91,23 @@ def status_doc(ws: Path) -> dict[str, Any]:
         db.close()
 
 
+@contextlib.contextmanager
+def _vault_view(seam_root: Path, run_ids: list[str]) -> Iterator[Path]:
+    """Root under which the vault is laid out as the verifier expects (`<root>/.hypo/research_vault/<run>`).
+
+    A workspace restored from a bundle carries the portable layout `<root>/research_vault/<run>` (the archive writer drops
+    `.hypo` segments); expose it through a temporary symlink view so the audit verifies the very same bytes."""
+    native = seam_root / ".hypo" / "research_vault"
+    portable = seam_root / "research_vault"
+    if run_ids and not all((native / r).is_dir() for r in run_ids) and all((portable / r).is_dir() for r in run_ids):
+        with tempfile.TemporaryDirectory(prefix="artifax-vault-view-") as tmp:
+            (Path(tmp) / ".hypo").mkdir()
+            (Path(tmp) / ".hypo" / "research_vault").symlink_to(portable.resolve(), target_is_directory=True)
+            yield Path(tmp)
+        return
+    yield seam_root
+
+
 def audit_workspace(ws: Path) -> dict[str, Any]:
     """Recompute every seal and hash chain in the workspace; zero network, zero LLM."""
     from ..composition.system_ir import verify_system_ir_seal, verify_task_lock
@@ -163,12 +182,13 @@ def audit_workspace(ws: Path) -> dict[str, Any]:
             | set(json.loads(row["fsm_context_json"] or "{}").get("vault_runs") or ())
         )
         vault_ok, vault_err = True, ""
-        for vr in vault_runs:
-            try:
-                verify_bundle_integrity(ws / ART / _SEAM_DIR_NAME, vr)
-            except ArtifaxError as exc:
-                vault_ok, vault_err = False, f"{vr}: {exc.code}"
-                break
+        with _vault_view(ws / ART / _SEAM_DIR_NAME, vault_runs) as vault_root:
+            for vr in vault_runs:
+                try:
+                    verify_bundle_integrity(vault_root, vr)
+                except ArtifaxError as exc:
+                    vault_ok, vault_err = False, f"{vr}: {exc.code}"
+                    break
         checks["vault_bundles_blake3"] = vault_ok
         used_shbt_digest = (man or {}).get("shbt_pack_blake3") or (
             task.shbt_pack_blake3 if (checks["task_lock_0x10"] and task is not None) else None
@@ -362,9 +382,15 @@ def probe_point(
     profile = task.physics_profile
     badge = "SHBT" if profile == "SHBT_EXTENDED" else ("AUTO" if profile == "AUTO_FRONTIER" else "STD")
     eff_scope = ir.epistemic_scope or task.epistemic_scope
+    missing = sorted(o.objective_id for o in task.objectives if o.objective_id not in objectives)
+    missing_k = sorted(k.constraint_id for k in task.constraints if k.constraint_id not in constraints_out_ids(constraints_out))
+    incomplete = bool(missing or missing_k)
     return {
         "ok": status_str == "CertifiedInDomain",
         "eval_status": status_str,
+        "incomplete_model": incomplete,
+        "incomplete_reason": ("model is incomplete: no certified output for " + ", ".join(
+            [f"objective {m}" for m in missing] + [f"constraint {m}" for m in missing_k])) if incomplete else "",
         "objectives": objectives,
         "constraints": constraints_out,
         "fidelity": status_str,
@@ -376,6 +402,10 @@ def probe_point(
         "model_blake3": ir.model_blake3,
         "raw": raw,
     }
+
+
+def constraints_out_ids(rows: Any) -> set[str]:
+    return {str(r.get("id")) for r in rows}
 
 
 def emit_sim_files(ir: Any, lang: Literal["rust", "python", "cpp20"]) -> dict[str, str]:

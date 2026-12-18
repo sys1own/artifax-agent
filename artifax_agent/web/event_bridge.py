@@ -94,8 +94,9 @@ def _read_budget_and_cycles(ws: Path) -> tuple[dict[str, Any] | None, list[dict[
             ts = json.loads(row["task_spec_json"] or "{}")
             obj_units = {o["objective_id"]: o.get("unit_expr", "1") for o in (ts.get("objectives") or [])}
             sp = db.query_one(
-                "SELECT COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') THEN reserved_cost_usd "
-                "ELSE actual_cost_usd END),0) AS usd, "
+                "SELECT COALESCE(SUM(CASE WHEN status='CRASH_CHARGED' THEN reserved_cost_usd "
+                "WHEN status='PENDING' THEN 0.0 ELSE actual_cost_usd END),0) AS usd, "
+                "COALESCE(SUM(CASE WHEN status='PENDING' THEN reserved_cost_usd ELSE 0.0 END),0) AS pusd, "
                 "COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') THEN reserved_in ELSE actual_in END),0) AS tin, "
                 "COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') THEN reserved_out ELSE actual_out END),0) AS tout, "
                 "COALESCE(SUM(CASE WHEN status='PENDING' THEN 1 ELSE 0 END),0) AS pend "
@@ -115,6 +116,8 @@ def _read_budget_and_cycles(ws: Path) -> tuple[dict[str, Any] | None, list[dict[
                 "wall_clock_cap_s": float(limits.get("max_wall_clock_s") or 0.0),
                 "pct": round(min(100.0, (spent / cap_usd) * 100.0), 1) if cap_usd > 0 else 0.0,
                 "pending_reservations": int(sp["pend"]) if sp else 0,
+                # P2-4: `spent_usd` is committed spend only (monotonic); the in-flight worst-case hold is shown apart
+                "pending_reserved_usd": round(float(sp["pusd"]), 6) if sp else 0.0,
             }
             cycles = []
             for cr in db.query(
@@ -179,8 +182,36 @@ async def stream_project_events(
     last_poll_1s = 0.0
     terminal_sent = False
 
+    def _closed_before(cycle: int) -> list[str]:
+        """P2-6: `Cycle N done` is emitted the moment cycle N+1 starts producing events, never after them."""
+        if cycle <= ctx.flushed_through + 1 or cycle <= 1:
+            return []
+        ctx.flushed_through = cycle - 1
+        _b, rows, units = _read_budget_and_cycles(ws)
+        ctx.objective_units.update(units)
+        out: list[str] = []
+        for crow in rows:
+            if int(crow.get("cycle_id") or 0) < cycle:
+                for fr in _dedupe(project_closed_cycle(utc_now(), crow, ctx)):
+                    out.append(format_sse(event_type=fr.event_type, project_id=project_id, run_id=ctx.run_id, eid=None,
+                                          ts=fr.ts, data=fr.data))
+        return out
+
+    def _dedupe(frames: list[ProjectedFrame]) -> list[ProjectedFrame]:
+        """P2-8: drop a log line identical to the one just before it (repeated 'checking stopping conditions')."""
+        kept: list[ProjectedFrame] = []
+        for fr in frames:
+            if fr.event_type == "log":
+                key = (fr.data.get("cycle"), fr.data.get("text"))
+                if key == ctx.last_log_key:
+                    continue
+                ctx.last_log_key = key
+            kept.append(fr)
+        return kept
+
     def _emit_group(frames: list[ProjectedFrame], cur_line: int) -> list[str]:
         out: list[str] = []
+        frames = _dedupe(frames)
         for idx, fr in enumerate(frames):
             is_last = idx == len(frames) - 1
             out.append(
@@ -250,6 +281,10 @@ async def stream_project_events(
                     obj = json.loads(raw_line)
                 except ValueError:
                     continue
+                ev_cycle = obj.get("cycle")
+                if isinstance(ev_cycle, int):
+                    for extra in _closed_before(ev_cycle):
+                        yield extra
                 frames = project_event(obj, ctx)
                 for chunk in _emit_group(frames, line_no):
                     if "event: run_terminal\n" in chunk:
@@ -319,6 +354,10 @@ async def stream_project_events(
                                     obj = json.loads(raw_line)
                                 except ValueError:
                                     continue
+                                ev_cycle = obj.get("cycle")
+                                if isinstance(ev_cycle, int):
+                                    for extra in _closed_before(ev_cycle):
+                                        yield extra
                                 frames = project_event(obj, ctx)
                                 for out_chunk in _emit_group(frames, line_no):
                                     if "event: run_terminal\n" in out_chunk:
@@ -335,7 +374,7 @@ async def stream_project_events(
                 budget, cycles, obj_units = _read_budget_and_cycles(ws)
                 ctx.objective_units.update(obj_units)
                 for crow in cycles:
-                    cframes = project_closed_cycle(utc_now(), crow, ctx)
+                    cframes = _dedupe(project_closed_cycle(utc_now(), crow, ctx))
                     for fr in cframes:
                         yield format_sse(
                             event_type=fr.event_type,

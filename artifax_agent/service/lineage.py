@@ -49,6 +49,7 @@ class InheritedContext(BaseModel):
     refutations: list[dict[str, Any]] = Field(default_factory=list)
     vault_receipts: list[dict[str, Any]] = Field(default_factory=list)
     design_hints: dict[str, float] = Field(default_factory=dict)
+    parent_task_spec: dict[str, Any] | None = None  # the parent's sealed TaskSpec: the base of a structured revision delta
 
 
 class LineageVerification(BaseModel):
@@ -237,6 +238,7 @@ def build_inherited_context(
             refutations=refutations,
             vault_receipts=vault_receipts,
             design_hints=design_hints,
+            parent_task_spec=task.model_dump(mode="json"),
         )
         return ctx, inherited_context_digest(ctx)
     finally:

@@ -168,7 +168,11 @@ def test_auto_frontier_escalates_only_after_standard_infeasibility_0x17(tmp_path
         "task_id": "auto_frontier_hover",
         "physical_regime": "propellantless_reactionless_hover",
         "required_subsystems": ["propulsion"],
-        "global_constants": [],
+        "global_constants": [
+            {"name": "k_photon", "value": 1e-6, "unit_expr": "N/W"},
+            {"name": "alpha_shbt", "value": 0.05, "unit_expr": "N/W"},
+            {"name": "P_ref", "value": 100000.0, "unit_expr": "W"},
+        ],
         "design_variables": [
             {"name": "P_drive", "unit_expr": "W", "lo": 1000.0, "hi": 100000.0},
         ],

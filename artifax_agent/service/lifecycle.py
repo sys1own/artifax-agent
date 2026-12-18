@@ -12,7 +12,7 @@ from ..schemas.budget import BudgetLimits, ModelPricingRate
 from ..schemas.errors import TERMINAL_VERDICT_EXIT, ConfigError, ExitCode, IntegrityError
 from . import ART, DB_NAME, LEDGER_NAME
 from .assemble import assemble_fsm
-from .lock import draft_to_task_spec
+from .lock import check_numeric_fidelity, draft_to_task_spec
 from .locking import RunLock
 from .readonly import latest_run, open_db
 
@@ -144,6 +144,49 @@ def _build_outcome(fsm: Any, verdict: str) -> RunOutcome:
     )
 
 
+def _revise_lock(ws: Path, db: Any, run_id: str, agent: Any, goal: str, parent_spec: Mapping[str, Any],
+                 profile: str, epistemic_scope: str, shbt_pack_digest: Any) -> Any:
+    """P0-3: Linked Revision lock = parent's sealed TaskSpec + a structured delta (never a re-translation)."""
+    from ..schemas.llm_io import TaskSpecDelta
+    from ..schemas.task_spec import TaskSpec
+    from .lineage import _HEADER_RE
+    from .revision import apply_delta, changes_vs_parent, task_to_draft
+
+    parent = task_to_draft(TaskSpec.model_validate(dict(parent_spec)))
+    directive = _HEADER_RE.sub("", goal).strip() or goal
+
+    def _check(delta: TaskSpecDelta) -> str | None:
+        try:
+            child = apply_delta(parent, delta)
+            draft_to_task_spec(child, directive, physics_profile=profile, epistemic_scope=epistemic_scope,
+                               shbt_pack_blake3=shbt_pack_digest)
+        except ConfigError as exc:
+            return f"{exc.code}: {exc.message}"
+        except ValueError as exc:
+            return str(exc)[:300]
+        lost = check_numeric_fidelity(child, directive)
+        if lost:
+            return ("LOCK_NUMERIC_FIDELITY: these numbers from the directive are missing or changed: "
+                    + "; ".join(lost) + ". Copy every number of the directive exactly.")
+        return None
+
+    delta = agent.revise_lock(parent.model_dump_json(), directive,
+                              {"instructions": "ids as in the parent; SI unit labels like 'm', 'K', 'W', 'Pa', '1'",
+                               "parent_ids": {"constants": [c.name for c in parent.global_constants],
+                                              "design_variables": [d.name for d in parent.design_variables],
+                                              "objectives": [o.objective_id for o in parent.objectives],
+                                              "constraints": [c.constraint_id for c in parent.constraints]}},
+                              validate=_check)
+    child = apply_delta(parent, delta)
+    changes = changes_vs_parent(parent, child)
+    web = ws / ART / "web"
+    web.mkdir(parents=True, exist_ok=True)
+    (web / "changes_vs_parent.json").write_text(json.dumps({"changes": changes}, indent=1, sort_keys=True),
+                                                encoding="utf-8")
+    init_diag(ws, db, run_id, "REVISION_DELTA", {"n_changes": len(changes), "changes": changes[:20]})
+    return child
+
+
 def start_run(
     ws: Path,
     *,
@@ -248,18 +291,28 @@ def start_run(
                         return f"{exc.code}: {exc.message}"
                     except ValueError as exc:
                         return str(exc)[:300]
+                    lost = check_numeric_fidelity(d, goal)
+                    if lost:
+                        return ("LOCK_NUMERIC_FIDELITY: these numbers from the goal are missing or changed in the lock: "
+                                + "; ".join(lost) + ". Copy every number of the goal exactly (convert only by the unit's "
+                                "scale); do not round, rewrite fractions or invent values.")
                     return None
 
-                draft = init_agent.init_lock(
-                    goal,
-                    {
-                        "instructions": (
-                            "ids lowercase snake_case; SI or derived unit labels like 'm', 'm^2', 'K', 'W', "
-                            "'W/(m^2*K)', '1'"
-                        )
-                    },
-                    validate=_validate_draft,
-                )
+                parent_spec = getattr(inherited, "parent_task_spec", None)
+                if parent_spec:
+                    draft = _revise_lock(ws, db, run_id, init_agent, goal, parent_spec, profile, epistemic_scope,
+                                         shbt_pack_digest)
+                else:
+                    draft = init_agent.init_lock(
+                        goal,
+                        {
+                            "instructions": (
+                                "ids lowercase snake_case; SI or derived unit labels like 'm', 'm^2', 'K', 'W', "
+                                "'W/(m^2*K)', '1'"
+                            )
+                        },
+                        validate=_validate_draft,
+                    )
                 task = draft_to_task_spec(
                     draft,
                     goal,
