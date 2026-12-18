@@ -1,0 +1,365 @@
+[
+  {
+    "assumptions": [
+      "Thin-lens Einstein deflection r_0^2 / (2 * r_s) with Schwarzschild radius r_s = 2*G*M/c^2"
+    ],
+    "description": "Synthetic gravitational lens focal baseline f_lens = r_impact^2 * c^2 / (4 * G_N * M_seed).",
+    "domain": "optics_metrology_transducers",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "binary",
+            "lhs": {
+              "kind": "sym",
+              "name": "c2_over_4G"
+            },
+            "op": "mul",
+            "rhs": {
+              "kind": "binary",
+              "lhs": {
+                "kind": "sym",
+                "name": "r_impact"
+              },
+              "op": "pow",
+              "rhs": {
+                "den": "1",
+                "kind": "const",
+                "num": "2"
+              }
+            }
+          },
+          "op": "div",
+          "rhs": {
+            "kind": "sym",
+            "name": "M_seed"
+          }
+        },
+        "kind": "assign",
+        "target": "f_lens"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_sglt_focal_baseline",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "m",
+      "conditions": [
+        {
+          "lhs": "f_lens",
+          "op": ">=",
+          "rhs": "100"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "c2_over_4G * r_impact^2 / M_seed",
+          "name": "f_lens",
+          "unit": "m"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "c2_over_4G",
+          "unit": "kg/m",
+          "value": "3.3664773037502725e+26"
+        }
+      ],
+      "problem_summary": "SGLT synthetic gravitational lens focal length stays positive and above 100 m over operating envelope",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "3.0",
+          "low": "1.0",
+          "name": "r_impact",
+          "unit": "m"
+        },
+        {
+          "high": "3.0e24",
+          "low": "1.0e24",
+          "name": "M_seed",
+          "unit": "kg"
+        }
+      ],
+      "source_quote": "For every r_impact in [1.0, 3.0], M_seed in [1.0e24, 3.0e24], f_lens >= 100"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 3.0,
+        "domain_lo": 1.0,
+        "name": "r_impact",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "m"
+      },
+      {
+        "default_value": null,
+        "domain_hi": 3e+24,
+        "domain_lo": 1e+24,
+        "name": "M_seed",
+        "role": "input_port",
+        "si_dim_q7": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "kg"
+      },
+      {
+        "default_value": 3.3664773037502725e+26,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "c2_over_4G",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          1,
+          -1,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "kg/m"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "f_lens",
+        "role": "output_port",
+        "si_dim_q7": [
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "m"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "2b85a478fd68250f4cda43473c2792e868a36db0",
+      "file_path": "README.md",
+      "repo": "shbt-sglt",
+      "symbol_or_thm": "SGLT:FOCAL_BASELINE"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "f_lens": 169.29987898989035
+        },
+        "inputs": {
+          "M_seed": 1.98847e+24,
+          "r_impact": 1.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "f_lens": 677.1995159595614
+        },
+        "inputs": {
+          "M_seed": 1.98847e+24,
+          "r_impact": 2.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "f_lens": 1009.9431911250817
+        },
+        "inputs": {
+          "M_seed": 3e+24,
+          "r_impact": 3.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_B_MOBILE"
+  },
+  {
+    "assumptions": [
+      "72 GHz TMSV pump at nominal r = 2.50 (21.715 dB squeezing)"
+    ],
+    "description": "Two-mode squeezed vacuum (TMSV) interferometric displacement noise floor sigma_x = sigma_sql * exp(-r_sq).",
+    "domain": "optics_metrology_transducers",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "sym",
+            "name": "sigma_sql"
+          },
+          "op": "mul",
+          "rhs": {
+            "args": [
+              {
+                "arg": {
+                  "kind": "sym",
+                  "name": "r_sq"
+                },
+                "kind": "unary",
+                "op": "neg"
+              }
+            ],
+            "fn": "exp",
+            "kind": "call"
+          }
+        },
+        "kind": "assign",
+        "target": "sigma_x"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_tmsv_sub_sql_sensitivity",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "m",
+      "conditions": [
+        {
+          "lhs": "sigma_x",
+          "op": "<=",
+          "rhs": "4.0e-13"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "sigma_sql * exp(-r_sq)",
+          "name": "sigma_x",
+          "unit": "m"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "sigma_sql",
+          "unit": "m",
+          "value": "1.75e-12"
+        }
+      ],
+      "problem_summary": "TMSV squeezing r in [1.5, 3.0] suppresses displacement noise below 0.4 pm",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "3.0",
+          "low": "1.5",
+          "name": "r_sq",
+          "unit": "1"
+        }
+      ],
+      "source_quote": "For every r_sq in [1.5, 3.0], sigma_x <= 4.0e-13"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 3.0,
+        "domain_lo": 1.5,
+        "name": "r_sq",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": 1.75e-12,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "sigma_sql",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "m"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "sigma_x",
+        "role": "output_port",
+        "si_dim_q7": [
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "m"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "2b85a478fd68250f4cda43473c2792e868a36db0",
+      "file_path": "README.md",
+      "repo": "shbt-sglt",
+      "symbol_or_thm": "SGLT:TMSV_METROLOGY"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "sigma_x": 3.9047778025975217e-13
+        },
+        "inputs": {
+          "r_sq": 1.5
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "sigma_x": 1.436487475918229e-13
+        },
+        "inputs": {
+          "r_sq": 2.5
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "sigma_x": 8.71273696437619e-14
+        },
+        "inputs": {
+          "r_sq": 3.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_B_MOBILE"
+  }
+]

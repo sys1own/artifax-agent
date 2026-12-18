@@ -83,6 +83,9 @@ class CertifiedComponent(BaseModel):
     observables: tuple[dict[str, Any], ...] = ()
     constants: dict[str, tuple[float, str]] = Field(default_factory=dict)
     provenance: ComponentProvenance
+    epistemic_scope: Literal["STANDARD_PHYSICS", "CONDITIONAL_SHBT_MODEL"] = "STANDARD_PHYSICS"
+    shbt_pack_blake3: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    regime_tier: str | None = None
     iface_blake3: str = Field(..., pattern=r"^[0-9a-f]{64}$")  # Tag 0x12
     body_blake3: str = Field(..., pattern=r"^[0-9a-f]{64}$")   # Tag 0x13
 
@@ -122,6 +125,9 @@ class SystemModelIR(BaseModel):
     snapshot_seq: int
     parent_digest: str | None = None
     task_lock_digest: str = Field(..., pattern=r"^[0-9a-f]{64}$")
+    physics_profile: Literal["STANDARD", "SHBT_EXTENDED", "AUTO_FRONTIER"] = "STANDARD"
+    epistemic_scope: Literal["STANDARD_PHYSICS", "CONDITIONAL_SHBT_MODEL"] = "STANDARD_PHYSICS"
+    shbt_pack_blake3: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     global_constants: dict[str, tuple[float, str, Q7]]
     design_variables: tuple[DesignVariableSpec, ...]
     components: tuple[CertifiedComponent, ...]

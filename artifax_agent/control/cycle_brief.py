@@ -126,12 +126,18 @@ def block_e(phase: str, directive: str) -> str:
 
 def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Mapping[str, Any]],
                 bottlenecks: Sequence[Bottleneck], refutations: Sequence[RefutationEntry], phase: str, directive: str,
-                l3_notes: Iterable[str] = ()) -> CycleBrief:
+                l3_notes: Iterable[str] = (), shbt_context: str | None = None) -> CycleBrief:
     a = block_a(task)
     if estimate_tokens(a) > BLOCK_CAPS["A"]:
         raise ConfigError("PINNED_SPINE_OVER_CAP", "the locked TaskSpec spine exceeds its 1,200-token pinned block")
+    c_text = block_c(bottlenecks, l3_notes)
+    if shbt_context and task.physics_profile != "STANDARD":
+        shbt_slice = _fit(shbt_context, 900)
+        # Keep Block C (including the <=900-token SHBT slice) within its cap so total brief stays <= 6,000 tokens
+        c_cap = max(300, BLOCK_CAPS["C"] - estimate_tokens(shbt_slice))
+        c_text = _fit(c_text, c_cap) + "\n" + shbt_slice
     blocks = {"A": a, "B": _fit(block_b(ir, front), BLOCK_CAPS["B"]),
-              "C": _fit(block_c(bottlenecks, l3_notes), BLOCK_CAPS["C"]), "D": _fit(block_d(refutations), BLOCK_CAPS["D"]),
+              "C": _fit(c_text, BLOCK_CAPS["C"]), "D": _fit(block_d(refutations), BLOCK_CAPS["D"]),
               "E": _fit(block_e(phase, directive), BLOCK_CAPS["E"])}
     brief = CycleBrief(blocks)
     if brief.tokens > MAX_BRIEF_TOKENS:  # unreachable with the caps above; kept as a fail-closed guard

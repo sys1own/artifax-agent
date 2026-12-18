@@ -58,6 +58,13 @@ class VaultAdmissionError(IntegrityError):
     """Raised by composition.vault_admission; `code` is one of the VAULT_* codes."""
 
 
+class ShbtPackTamperError(IntegrityError):
+    """Raised fail-closed when shbt_pack_manifest.json (0x18) or any pack shard fails BLAKE3 verification."""
+
+    def __init__(self, message: str = "SHBT pack BLAKE3 seal verification failed") -> None:
+        super().__init__("SHBT_PACK_TAMPER_ERROR", message)
+
+
 class ToolchainError(ArtifaxError):
     exit_code = ExitCode.EXIT_SANDBOX_OR_TOOLCHAIN_ERROR
 

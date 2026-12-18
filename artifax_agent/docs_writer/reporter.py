@@ -77,18 +77,25 @@ def refresh_documents(workspace: Path, db: StateDB, run_id: str, *, verdict: str
         if c is not None:
             inf = {"digest": ctx["infeasibility_cert"], **json.loads(c["payload_json"])}
     certified = bool(verdict and verdict.endswith("_CERTIFIED"))
+    eff_scope = ctx.get("epistemic_scope") or task.epistemic_scope
+    if ir is not None and ir.epistemic_scope == "CONDITIONAL_SHBT_MODEL":
+        eff_scope = "CONDITIONAL_SHBT_MODEL"
+    eff_pack = ctx.get("shbt_pack_blake3") or task.shbt_pack_blake3 or (ir.shbt_pack_blake3 if ir else None)
     data = DossierData(task=task, ir=ir, verdict=verdict, verdict_reason=reason, cycle_id=int(run["current_cycle"]),
                        front=front, supersessions=supersessions, refutations=RefutationLedger(db, run_id).entries(),
                        bottlenecks=[] if certified else (ctx.get("bottlenecks") or []),
                        certified_bounds=ctx.get("certified_bounds") or {}, infeasibility=inf,
-                       spend_usd=_total_spend(db, run_id))
+                       spend_usd=_total_spend(db, run_id), epistemic_scope=eff_scope, shbt_pack_blake3=eff_pack,
+                       standard_infeasibility_cert=ctx.get("standard_infeasibility_cert"))
     write_dossier(ws / DOSSIER, render_dossier(data))
     manifest = build_manifest(run_id=run_id, task_lock_digest=run["task_lock_digest"],
                               active_model_digest=ir.model_blake3 if ir else None,
                               vault_run_ids=ctx.get("vault_runs") or [],
                               billing_tail_hash=BillingLedger(art / "billing_ledger.jsonl").tail_hash(),
                               dossier_digest=file_digest(ws / DOSSIER), fsm_state=run["fsm_state"],
-                              cycle_id=int(run["current_cycle"]), terminal_verdict=verdict)
+                              cycle_id=int(run["current_cycle"]), terminal_verdict=verdict,
+                              physics_profile=task.physics_profile, epistemic_scope=eff_scope,
+                              shbt_pack_blake3=eff_pack)
     write_manifest(art / MANIFEST, manifest)
     return manifest
 

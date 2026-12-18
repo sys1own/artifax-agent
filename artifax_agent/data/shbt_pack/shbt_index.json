@@ -1,0 +1,251 @@
+[
+  {
+    "constant_symbols": [
+      "k_su2_level",
+      "k_su3_level",
+      "K_so10_level",
+      "c_vis",
+      "c_parent",
+      "c_coset",
+      "c_tot",
+      "eta_A",
+      "eta_D",
+      "S_shunt",
+      "theta_0_rad",
+      "h_max_tot",
+      "tau_KZ_s",
+      "kappa_1_crit",
+      "C_braid_nats",
+      "D_cond_crt",
+      "N_prim_dark_crt",
+      "c_dark_comp",
+      "bare_dark_ratio",
+      "Omega_DM_0",
+      "N_sat_bits",
+      "lambda_H_ewsb",
+      "E_ML_tick_J",
+      "E_nuc_single_handle_J",
+      "E_nuc_g6_J",
+      "E_nuc_g6_100x_J"
+    ],
+    "domain": "foundations_uiipm",
+    "infeasibility_signatures": [
+      "sub_landauer",
+      "classical_infeasibility"
+    ],
+    "keywords": [
+      "shbt",
+      "uiipm",
+      "wzw",
+      "stinespring",
+      "shunt",
+      "nucleation",
+      "stage-0",
+      "crt",
+      "central_charge"
+    ],
+    "law_ids": [
+      "shbt_stinespring_dark_shunt_heat",
+      "shbt_stage0_nucleation_floor",
+      "shbt_wzw_central_charge_closure"
+    ],
+    "no_go_ids": [
+      "NG_KMS_PASSIVITY",
+      "NG_VISIBLE_LANDAUER_FLOOR",
+      "NG_SUGAWARA_FRAMING_LOCK"
+    ]
+  },
+  {
+    "constant_symbols": [
+      "Z_sapphire",
+      "Z_aerogel",
+      "Z_he4_bath",
+      "alpha_kapitza",
+      "iso_defect_bound",
+      "t_recovery_max_s"
+    ],
+    "domain": "quantum_photonic_cryo",
+    "infeasibility_signatures": [
+      "thermal_quench",
+      "impedance_mismatch"
+    ],
+    "keywords": [
+      "cryo",
+      "kapitza",
+      "sapphire",
+      "aerogel",
+      "acoustic",
+      "quench",
+      "pll",
+      "isometry",
+      "photonic",
+      "quantum"
+    ],
+    "law_ids": [
+      "shbt_quarter_wave_acoustic_reflectance",
+      "shbt_kapitza_interfacial_drop",
+      "shbt_post_quench_recovery_time"
+    ],
+    "no_go_ids": [
+      "NG_ACOUSTIC_REFLECTANCE_BOUND",
+      "NG_ISOMETRY_DEFECT_CEILING"
+    ]
+  },
+  {
+    "constant_symbols": [
+      "P_lanr_baseline_W",
+      "P_landauer_debt_W",
+      "rho_E_isomer_J_kg",
+      "eta_dec_mar312"
+    ],
+    "domain": "energy_fusion_thermal",
+    "infeasibility_signatures": [
+      "landauer_deficit",
+      "energy_density_exceeded",
+      "carnot_ceiling"
+    ],
+    "keywords": [
+      "lanr",
+      "isomer",
+      "graser",
+      "mar-312",
+      "mar312",
+      "dec",
+      "annihilation",
+      "fusion",
+      "battery",
+      "power",
+      "landauer"
+    ],
+    "law_ids": [
+      "shbt_lanr_net_solvency",
+      "shbt_isomer_battery_energy",
+      "shbt_mar312_dec_power"
+    ],
+    "no_go_ids": []
+  },
+  {
+    "constant_symbols": [
+      "I_kdv_0",
+      "S_kdv_0",
+      "kappa_GHY_B2",
+      "A_stab_kdv_W",
+      "ford_roman_qi_ratio_max",
+      "buchdahl_compactness_max"
+    ],
+    "domain": "propulsion_metric_warp",
+    "infeasibility_signatures": [
+      "propellantless",
+      "reactionless",
+      "hover",
+      "superluminal",
+      "thrust_without_reaction_mass"
+    ],
+    "keywords": [
+      "warp",
+      "propulsion",
+      "reactionless",
+      "propellantless",
+      "hover",
+      "kdv",
+      "adm",
+      "metric",
+      "ford-roman",
+      "lightcone",
+      "thrust"
+    ],
+    "law_ids": [
+      "shbt_kdv_warp_stability_power",
+      "shbt_adm_bulk_energy_scaling",
+      "shbt_causal_lightcone_interval"
+    ],
+    "no_go_ids": [
+      "NG_FORD_ROMAN_QI_CEILING",
+      "NG_BUCHDAHL_COMPACTNESS",
+      "NG_ADM_DETERMINANT_HYPERBOLICITY"
+    ]
+  },
+  {
+    "constant_symbols": [
+      "alpha_seed_kg_per_bit",
+      "f_sglt_baseline_m"
+    ],
+    "domain": "optics_metrology_transducers",
+    "infeasibility_signatures": [
+      "diffraction_limit",
+      "sql_floor"
+    ],
+    "keywords": [
+      "sglt",
+      "lens",
+      "lensing",
+      "telescope",
+      "tmsv",
+      "squeezed",
+      "metrology",
+      "transducer",
+      "optics"
+    ],
+    "law_ids": [
+      "shbt_sglt_focal_baseline",
+      "shbt_tmsv_sub_sql_sensitivity"
+    ],
+    "no_go_ids": []
+  },
+  {
+    "constant_symbols": [
+      "rho_DM_0",
+      "rho_DM_halo"
+    ],
+    "domain": "matter_folding_translocation",
+    "infeasibility_signatures": [
+      "steric_volume_conflict"
+    ],
+    "keywords": [
+      "folding",
+      "translocation",
+      "void",
+      "percolation",
+      "dark_matter",
+      "recon",
+      "baryon"
+    ],
+    "law_ids": [
+      "shbt_void_percolation_dm_lift",
+      "shbt_folding_cryo_heat_load"
+    ],
+    "no_go_ids": []
+  },
+  {
+    "constant_symbols": [
+      "P_regime_III_max_W",
+      "kappa_1_ccz4",
+      "t_pcss_crowbar_max_s"
+    ],
+    "domain": "control_barriers_multiregime",
+    "infeasibility_signatures": [
+      "constraint_violation"
+    ],
+    "keywords": [
+      "ccz4",
+      "gundlach",
+      "crowbar",
+      "pcss",
+      "bousso",
+      "adiabatic",
+      "landau-zener",
+      "barrier",
+      "damping"
+    ],
+    "law_ids": [
+      "shbt_ccz4_damping_horizon_rate",
+      "shbt_lz_adiabatic_exponent"
+    ],
+    "no_go_ids": [
+      "NG_BOUSSO_CONGESTION_CEILING",
+      "NG_CCZ4_CONSTRAINT_BOUND",
+      "NG_PCSS_CROWBAR_LATENCY",
+      "NG_TWO_REGIME_COMPUTE_CONSERVATION"
+    ]
+  }
+]

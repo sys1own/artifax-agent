@@ -1,0 +1,1235 @@
+[
+  {
+    "description": "Canonical affine WZW SU(2) lepton level k_l = 26.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      26,
+      1
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/boundary.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "LEPTON_LEVEL"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "k_su2_level",
+    "unit_expr": "1",
+    "value_f64": 26.0
+  },
+  {
+    "description": "Canonical affine WZW SU(3) quark level k_q = 8.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      8,
+      1
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/boundary.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "QUARK_LEVEL"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "k_su3_level",
+    "unit_expr": "1",
+    "value_f64": 8.0
+  },
+  {
+    "description": "Canonical parent SO(10) WZW level K = lcm(52, 24) = 312.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      312,
+      1
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/boundary.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "PARENT_LEVEL"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "K_so10_level",
+    "unit_expr": "1",
+    "value_f64": 312.0
+  },
+  {
+    "description": "Visible WZW central charge c(SU(2)_26) + c(SU(3)_8) = 39/14 + 64/11 = 1325/154.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      1325,
+      154
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "formal/verify_uiipm_warp_bridge.py",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "THM-UIIPM-WARP-01:c_vis"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "c_vis",
+    "unit_expr": "1",
+    "value_f64": 8.603896103896103
+  },
+  {
+    "description": "Parent SO(10)_312 WZW central charge 45*312/(312+8) = 351/8.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      351,
+      8
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "formal/verify_uiipm_warp_bridge.py",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "THM-UIIPM-WARP-01:c_par"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "c_parent",
+    "unit_expr": "1",
+    "value_f64": 43.875
+  },
+  {
+    "description": "GKO coset central charge c_parent - c_vis = 351/8 - 1325/154 = 21727/616.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      21727,
+      616
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "formal/verify_uiipm_warp_bridge.py",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "THM-UIIPM-WARP-01:c_coset"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "c_coset",
+    "unit_expr": "1",
+    "value_f64": 35.271103896103895
+  },
+  {
+    "description": "Total WZW central charge sum c_vis + c_parent = 32327/616 (supersedes legacy 16186/308).",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      32327,
+      616
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "formal/verify_uiipm_warp_bridge.py",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "THM-UIIPM-WARP-01:c_sum"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "c_tot",
+    "unit_expr": "1",
+    "value_f64": 52.478896103896105
+  },
+  {
+    "description": "Stinespring visible-sector carrying fraction eta_A = 10/33.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      10,
+      33
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "GATE-UIIPM-01:eta_A"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "eta_A",
+    "unit_expr": "1",
+    "value_f64": 0.30303030303030304
+  },
+  {
+    "description": "Stinespring dark-ledger carrying fraction eta_D = 23/33.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      23,
+      33
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "GATE-UIIPM-01:eta_D"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "eta_D",
+    "unit_expr": "1",
+    "value_f64": 0.696969696969697
+  },
+  {
+    "description": "Heegaard-Floer symplectic scatter/shunt transmission ratio S = (10/33)^2 = 100/1089.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      100,
+      1089
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "GATE-UIIPM-02:S_shunt"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "S_shunt",
+    "unit_expr": "1",
+    "value_f64": 0.09182736455463728
+  },
+  {
+    "description": "Canonical Stinespring folding angle arcsin(sqrt(23/33)) in radians.",
+    "domain": "foundations_uiipm",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-bcr/src/cold_boot.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "THETA_0_RAD"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "theta_0_rad",
+    "unit_expr": "1",
+    "value_f64": 0.9878549881414883
+  },
+  {
+    "description": "Total conformal weight polytope ceiling h_max_tot = 1225/6.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      1225,
+      6
+    ],
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "formal/verify_dark_bcr.py",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "THM-DARK-BCR:h_max_tot"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "h_max_tot",
+    "unit_expr": "1",
+    "value_f64": 204.16666666666666
+  },
+  {
+    "description": "Canonical Kibble-Zurek boundary tick duration tau_KZ = 17.01 as = 17.01e-18 s.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      1701,
+      100000000000000000000
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "TAU_KZ_ATTOSECONDS"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "tau_KZ_s",
+    "unit_expr": "s",
+    "value_f64": 1.701e-17
+  },
+  {
+    "description": "Scale-free Landau-Zener critical damping kappa_1_crit = pi^2 / (15 ln 10).",
+    "domain": "foundations_uiipm",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "formal/verify_uiipm_warp_bridge.py",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "THM-UIIPM-WARP-02:kappa_1_crit"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "kappa_1_crit",
+    "unit_expr": "1",
+    "value_f64": 0.2857543153307438
+  },
+  {
+    "description": "Exact KdV soliton variational integral I(0) = 2*pi^2/45.",
+    "domain": "propulsion_metric_warp",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "formal/verify_uiipm_warp_bridge.py",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "THM-UIIPM-WARP-01:I0"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "I_kdv_0",
+    "unit_expr": "1",
+    "value_f64": 0.4386490844928604
+  },
+  {
+    "description": "Exact KdV soliton slope factor s(0) = 4 / (3*sqrt(3)).",
+    "domain": "propulsion_metric_warp",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "formal/verify_uiipm_warp_bridge.py",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "THM-UIIPM-WARP-01:s0"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "S_kdv_0",
+    "unit_expr": "1",
+    "value_f64": 0.769800358919501
+  },
+  {
+    "description": "Fibonacci anyon 124-braid dark capacity in nats: 100 / phi^2 = 38.196601125.",
+    "domain": "foundations_uiipm",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-courier/src/governor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "C_BRAID_NATS"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "C_braid_nats",
+    "unit_expr": "1",
+    "value_f64": 38.19660112501052
+  },
+  {
+    "description": "Squarefree conductor CRT ring modulus D_cond = 2*3*5*7*11*157 = 362,670.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      362670,
+      1
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "D_COND"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "D_cond_crt",
+    "unit_expr": "1",
+    "value_f64": 362670.0
+  },
+  {
+    "description": "Primary dark VOA CRT ring modulus N_prim = 16*3*5*7*11*157 = 2,901,360 (distinct from D_cond).",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      2901360,
+      1
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "N_PRIM_DARK"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "N_prim_dark_crt",
+    "unit_expr": "1",
+    "value_f64": 2901360.0
+  },
+  {
+    "description": "Completed dark central charge c_dark^comp = 1197103/362670.",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      1197103,
+      362670
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/boundary.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "C_DARK_COMP_NUM/C_DARK_COMP_DEN"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "c_dark_comp",
+    "unit_expr": "1",
+    "value_f64": 3.300805139658643
+  },
+  {
+    "description": "Exact bare dark ratio c_dark^comp / 12 = 1197103/4352040 (~0.275067, distinct from Omega_DM,0 = 0.26).",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      1197103,
+      4352040
+    ],
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-omega/src/dark_zpe_extractor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "BARE_DARK_RATIO_NUM/DEN"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "bare_dark_ratio",
+    "unit_expr": "1",
+    "value_f64": 0.27506709497155357
+  },
+  {
+    "description": "Observed cosmological dark-matter density parameter Omega_DM,0 = 0.26 (reconciled vs bare 1197103/4352040).",
+    "domain": "foundations_uiipm",
+    "exact_rational": [
+      13,
+      50
+    ],
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-omega/src/dark_zpe_extractor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "OMEGA_DM_0"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "Omega_DM_0",
+    "unit_expr": "1",
+    "value_f64": 0.26
+  },
+  {
+    "description": "Saturated de Sitter holographic horizon bit budget N_sat.",
+    "domain": "foundations_uiipm",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "N_SAT_BITS_STR"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "N_sat_bits",
+    "unit_expr": "1",
+    "value_f64": 3.311997720142366e+122
+  },
+  {
+    "description": "Boundary EWSB Higgs quartic coupling lambda_H = 59/456.",
+    "domain": "foundations_uiipm",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/higgs.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "EWSB:lambda_H"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "lambda_H_ewsb",
+    "unit_expr": "1",
+    "value_f64": 0.12938596491228072
+  },
+  {
+    "description": "First-principles holographic GHY Branch B2 coupling (c^4/(8*pi*G))*H_dS*(100/1089)^13 in W/m.",
+    "domain": "propulsion_metric_warp",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-courier/src/governor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "kappa_ghy_first_principles(B2)"
+    },
+    "regime_tier": "TIER_A_PURE_DARK",
+    "si_dim_q7": [
+      1,
+      1,
+      -3,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "kappa_GHY_B2",
+    "unit_expr": "W/m",
+    "value_f64": 287154435132.71265
+  },
+  {
+    "description": "CCZ4-locked KdV quadratic stability coefficient A_stab in W per (v_s/c)^2.",
+    "domain": "propulsion_metric_warp",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-courier/src/governor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "A_STAB_KDV_W_PER_C2"
+    },
+    "regime_tier": "TIER_A_PURE_DARK",
+    "si_dim_q7": [
+      1,
+      2,
+      -3,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "A_stab_kdv_W",
+    "unit_expr": "W",
+    "value_f64": 6857.5004
+  },
+  {
+    "description": "Canonical cosmic mean dark-matter density rho_DM,0 = 2.2185423426e-27 kg/m^3.",
+    "domain": "matter_folding_translocation",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-cloner/src/void_baryon_unfolder.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "RHO_DM_CANONICAL_KG_M3"
+    },
+    "regime_tier": "TIER_A_PURE_DARK",
+    "si_dim_q7": [
+      1,
+      -3,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "rho_DM_0",
+    "unit_expr": "kg/m^3",
+    "value_f64": 2.2185423426e-27
+  },
+  {
+    "description": "Nominal galactic halo dark-matter density (0.40 GeV/cm^3).",
+    "domain": "matter_folding_translocation",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-bcr/src/cold_boot.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "RHO_DM_HALO_NOMINAL_KG_M3"
+    },
+    "regime_tier": "TIER_A_PURE_DARK",
+    "si_dim_q7": [
+      1,
+      -3,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "rho_DM_halo",
+    "unit_expr": "kg/m^3",
+    "value_f64": 7.1306481e-22
+  },
+  {
+    "description": "Margolus-Levitin single KZ-tick energy quantum pi*hbar/(2*tau_KZ).",
+    "domain": "foundations_uiipm",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-bcr/src/cold_boot.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "E_ML_SINGLE_TICK_J"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "si_dim_q7": [
+      1,
+      2,
+      -2,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "E_ML_tick_J",
+    "unit_expr": "J",
+    "value_f64": 9.738492277983656e-18
+  },
+  {
+    "description": "Stage-0 single-handle 346-slot Morse nucleation floor 3.369518e-15 J.",
+    "domain": "foundations_uiipm",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-bcr/src/cold_boot.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "E_NUC_SLOT_SINGLE_HANDLE_J"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "si_dim_q7": [
+      1,
+      2,
+      -2,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "E_nuc_single_handle_J",
+    "unit_expr": "J",
+    "value_f64": 3.369518328182345e-15
+  },
+  {
+    "description": "Stage-0 genus-6 polytope nucleation floor 6 * 346 * E_ML = 2.021711e-14 J (20.22 fJ).",
+    "domain": "foundations_uiipm",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-bcr/src/cold_boot.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "E_NUC_SLOT_G6_J"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "si_dim_q7": [
+      1,
+      2,
+      -2,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "E_nuc_g6_J",
+    "unit_expr": "J",
+    "value_f64": 2.021710996909407e-14
+  },
+  {
+    "description": "Stage-0 genus-6 nucleation pulse with 100x operational margin = 2.021711e-12 J (2.022 pJ).",
+    "domain": "foundations_uiipm",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-bcr/src/cold_boot.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "THM-DARK-BOOT-01:100x_g6"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "si_dim_q7": [
+      1,
+      2,
+      -2,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "E_nuc_g6_100x_J",
+    "unit_expr": "J",
+    "value_f64": 2.0217109969094073e-12
+  },
+  {
+    "description": "Maximum Regime-III pure-dark ancilla fiber power ceiling (34.726 YW).",
+    "domain": "control_barriers_multiregime",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-omega/src/dark_zpe_extractor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "TOTAL_REGIME_III_YW"
+    },
+    "regime_tier": "TIER_A_PURE_DARK",
+    "si_dim_q7": [
+      1,
+      2,
+      -3,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "P_regime_III_max_W",
+    "unit_expr": "W",
+    "value_f64": 3.4726e+25
+  },
+  {
+    "description": "Canonical CCZ4 Gundlach constraint damping coefficient kappa_1 = 0.15.",
+    "domain": "control_barriers_multiregime",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-courier/src/governor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "KAPPA_1_CCZ4"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "kappa_1_ccz4",
+    "unit_expr": "1",
+    "value_f64": 0.15
+  },
+  {
+    "description": "Single-crystal sapphire (Al2O3) acoustic impedance 44.178 MRayl = 4.4178e7 kg/(m^2*s).",
+    "domain": "quantum_photonic_cryo",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "2b85a478fd68250f4cda43473c2792e868a36db0",
+      "file_path": "crates/sglt-transducer-fea/src/acoustic_waveguide_fea.rs",
+      "repo": "shbt-sglt",
+      "symbol_or_thm": "SAPPHIRE_IMPEDANCE_MRAYL"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "si_dim_q7": [
+      1,
+      -2,
+      -1,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "Z_sapphire",
+    "unit_expr": "kg/(m^2*s)",
+    "value_f64": 44178000.0
+  },
+  {
+    "description": "Quarter-wave nanoporous silica aerogel matching-layer impedance 1.1512 MRayl.",
+    "domain": "quantum_photonic_cryo",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "2b85a478fd68250f4cda43473c2792e868a36db0",
+      "file_path": "crates/sglt-transducer-fea/src/acoustic_waveguide_fea.rs",
+      "repo": "shbt-sglt",
+      "symbol_or_thm": "AEROGEL_IMPEDANCE_MRAYL"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "si_dim_q7": [
+      1,
+      -2,
+      -1,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "Z_aerogel",
+    "unit_expr": "kg/(m^2*s)",
+    "value_f64": 1151200.0
+  },
+  {
+    "description": "Liquid He-4 cryogenic bath acoustic impedance implied by quarter-wave match Z_aerogel^2 / Z_sapphire.",
+    "domain": "quantum_photonic_cryo",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "2b85a478fd68250f4cda43473c2792e868a36db0",
+      "file_path": "crates/sglt-transducer-fea/src/acoustic_waveguide_fea.rs",
+      "repo": "shbt-sglt",
+      "symbol_or_thm": "HELIUM4_IMPEDANCE_MRAYL"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "si_dim_q7": [
+      1,
+      -2,
+      -1,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "Z_he4_bath",
+    "unit_expr": "kg/(m^2*s)",
+    "value_f64": 29998.221739327266
+  },
+  {
+    "description": "Interfacial Kapitza thermal conductance prefactor alpha_K in R_K = 1 / (alpha_K * T^3).",
+    "domain": "quantum_photonic_cryo",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "eaa642e4f9a55b5809874baaabd96882a4070f33",
+      "file_path": "simulator/multi_physics/thermal_fea_sp_sim.py",
+      "repo": "shbt-qc",
+      "symbol_or_thm": "_kapitza_resistance"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "si_dim_q7": [
+      1,
+      0,
+      -3,
+      0,
+      -4,
+      0,
+      0
+    ],
+    "symbol": "alpha_kapitza",
+    "unit_expr": "W/(m^2*K^4)",
+    "value_f64": 10000.0
+  },
+  {
+    "description": "312-channel boundary isometry operator-norm defect ceiling 3.430e-3 (V-05).",
+    "domain": "quantum_photonic_cryo",
+    "exact_rational": [
+      343,
+      100000
+    ],
+    "provenance": {
+      "commit_sha": "eaa642e4f9a55b5809874baaabd96882a4070f33",
+      "file_path": "formal/formal_verification.py",
+      "repo": "shbt-qc",
+      "symbol_or_thm": "ISO_BOUND"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "iso_defect_bound",
+    "unit_expr": "1",
+    "value_f64": 0.00343
+  },
+  {
+    "description": "Post-quench PLL recovery ceiling 120.00 ns (V-27).",
+    "domain": "quantum_photonic_cryo",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "eaa642e4f9a55b5809874baaabd96882a4070f33",
+      "file_path": "formal/formal_verification.py",
+      "repo": "shbt-qc",
+      "symbol_or_thm": "RECOVERY_BOUND_NS_X100"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "si_dim_q7": [
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "t_recovery_max_s",
+    "unit_expr": "s",
+    "value_f64": 1.2e-07
+  },
+  {
+    "description": "1800-module LANR auxiliary starter grid net electrical output 999.054 kW (555.03 W/module).",
+    "domain": "energy_fusion_thermal",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a441cdad628750659c9e9b14efbd27954c7c2dc9",
+      "file_path": "crates/shbt-power-core/src/constants.rs",
+      "repo": "shbt-power",
+      "symbol_or_thm": "LANR_MODULE_COUNT*LANR_MODULE_NET_W"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "si_dim_q7": [
+      1,
+      2,
+      -3,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "P_lanr_baseline_W",
+    "unit_expr": "W",
+    "value_f64": 999054.0
+  },
+  {
+    "description": "Baseline Landauer-debt power ledger 906.000 kW.",
+    "domain": "energy_fusion_thermal",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "eb1710886d5b2311038389a0b66c798d061c4202",
+      "file_path": "formal/verify_ghost_battery.py",
+      "repo": "shbt-ghost",
+      "symbol_or_thm": "P_debt"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "si_dim_q7": [
+      1,
+      2,
+      -3,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "P_landauer_debt_W",
+    "unit_expr": "W",
+    "value_f64": 906000.0
+  },
+  {
+    "description": "Enriched 178m2Hf nuclear isomer battery specific energy 1.326295 TJ/kg.",
+    "domain": "energy_fusion_thermal",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a441cdad628750659c9e9b14efbd27954c7c2dc9",
+      "file_path": "crates/shbt-power-core/src/constants.rs",
+      "repo": "shbt-power",
+      "symbol_or_thm": "ISOMER_ENERGY_DENSITY_TJ_KG"
+    },
+    "regime_tier": "TIER_B_MOBILE",
+    "si_dim_q7": [
+      0,
+      2,
+      -2,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "rho_E_isomer_J_kg",
+    "unit_expr": "J/kg",
+    "value_f64": 1326295000000.0
+  },
+  {
+    "description": "5-stage hybrid relativistic DEC efficiency 89.519% onto HVDC bus.",
+    "domain": "energy_fusion_thermal",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "81182665db52030605f84d1329f29104618078bd",
+      "file_path": "README.md",
+      "repo": "shbt-warp",
+      "symbol_or_thm": "SHBT-MAR-312:eta_conv"
+    },
+    "regime_tier": "TIER_B_MOBILE",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "eta_dec_mar312",
+    "unit_expr": "1",
+    "value_f64": 0.89519
+  },
+  {
+    "description": "Maximum PCSS crowbar trip latency ceiling 2.50 ns (nominal 2.10 ns).",
+    "domain": "control_barriers_multiregime",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "81182665db52030605f84d1329f29104618078bd",
+      "file_path": "README.md",
+      "repo": "shbt-warp",
+      "symbol_or_thm": "PCSS_CROWBAR_MAX"
+    },
+    "regime_tier": "TIER_B_MOBILE",
+    "si_dim_q7": [
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "t_pcss_crowbar_max_s",
+    "unit_expr": "s",
+    "value_f64": 2.5e-09
+  },
+  {
+    "description": "Topological ghost-seed mass residue per holographic bit (alpha_seed * M_sun).",
+    "domain": "optics_metrology_transducers",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "56bc7321eedd46053a949cc1e6902d19f89e058a",
+      "file_path": "src/constants.rs",
+      "repo": "shbt-exotic",
+      "symbol_or_thm": "PLANCK_MASS_KG:alpha_seed"
+    },
+    "regime_tier": "TIER_B_MOBILE",
+    "si_dim_q7": [
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "alpha_seed_kg_per_bit",
+    "unit_expr": "kg",
+    "value_f64": 2.636337548496398e-21
+  },
+  {
+    "description": "Synthetic gravitational lens baseline focal length f_0 = 169.30 m at M_seed = 1e-6 M_sun, r_0 = 1 m.",
+    "domain": "optics_metrology_transducers",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "2b85a478fd68250f4cda43473c2792e868a36db0",
+      "file_path": "README.md",
+      "repo": "shbt-sglt",
+      "symbol_or_thm": "SGLT:f_0"
+    },
+    "regime_tier": "TIER_B_MOBILE",
+    "si_dim_q7": [
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "f_sglt_baseline_m",
+    "unit_expr": "m",
+    "value_f64": 169.3
+  },
+  {
+    "description": "Normalized Ford-Roman quantum inequality ceiling (nominal wall ratio 0.616 <= 1.0).",
+    "domain": "propulsion_metric_warp",
+    "exact_rational": null,
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-courier/src/governor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "FORD_ROMAN_WALL_QI_RATIO"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "ford_roman_qi_ratio_max",
+    "unit_expr": "1",
+    "value_f64": 1.0
+  },
+  {
+    "description": "Buchdahl relativistic compactness ceiling 2*G*M/(R*c^2) < 8/9.",
+    "domain": "propulsion_metric_warp",
+    "exact_rational": [
+      8,
+      9
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "BUCHDAHL_LIMIT"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "si_dim_q7": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "symbol": "buchdahl_compactness_max",
+    "unit_expr": "1",
+    "value_f64": 0.8888888888888888
+  }
+]

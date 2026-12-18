@@ -1,0 +1,355 @@
+[
+  {
+    "assumptions": [
+      "Canonical Gundlach damping kappa_1 = 0.15 gives 4.409e15 s^-1"
+    ],
+    "description": "CCZ4 Gundlach constraint damping horizon rate ceiling kappa_H_max = kappa_1 / (2 * tau_KZ).",
+    "domain": "control_barriers_multiregime",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "sym",
+            "name": "kappa_1"
+          },
+          "op": "div",
+          "rhs": {
+            "kind": "binary",
+            "lhs": {
+              "den": "1",
+              "kind": "const",
+              "num": "2"
+            },
+            "op": "mul",
+            "rhs": {
+              "kind": "sym",
+              "name": "tau_kz"
+            }
+          }
+        },
+        "kind": "assign",
+        "target": "kappa_H_max"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_ccz4_damping_horizon_rate",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "1/s",
+      "conditions": [
+        {
+          "lhs": "kappa_H_max",
+          "op": ">=",
+          "rhs": "2.9e15"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "kappa_1 / (2 * tau_kz)",
+          "name": "kappa_H_max",
+          "unit": "1/s"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "tau_kz",
+          "unit": "s",
+          "value": "17.01e-18"
+        }
+      ],
+      "problem_summary": "CCZ4 damping horizon rate exceeds 2.9e15 s^-1 for kappa_1 in [0.10, 0.25]",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "0.25",
+          "low": "0.10",
+          "name": "kappa_1",
+          "unit": "1"
+        }
+      ],
+      "source_quote": "For every kappa_1 in [0.10, 0.25], kappa_H_max >= 2.9e15"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 0.25,
+        "domain_lo": 0.1,
+        "name": "kappa_1",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": 1.701e-17,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "tau_kz",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "s"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "kappa_H_max",
+        "role": "output_port",
+        "si_dim_q7": [
+          0,
+          0,
+          -1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1/s"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-courier/src/governor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "KAPPA_H_MAX_INV_S"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "kappa_H_max": 2939447383891828.5
+        },
+        "inputs": {
+          "kappa_1": 0.1
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "kappa_H_max": 4409171075837742.0
+        },
+        "inputs": {
+          "kappa_1": 0.15
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "kappa_H_max": 7348618459729570.0
+        },
+        "inputs": {
+          "kappa_1": 0.25
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "UNIVERSAL_FOUNDATION"
+  },
+  {
+    "assumptions": [
+      "THM-DARK-BOOT-02 adiabatic gap sweep guarantees diabatic error < 1e-120 (Gamma_LZ > 276.31)"
+    ],
+    "description": "Single-handle surgery Landau-Zener adiabatic exponent Gamma_LZ = (pi * 2*pi * f_gap * T_step) / 3.75.",
+    "domain": "control_barriers_multiregime",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "binary",
+            "lhs": {
+              "kind": "sym",
+              "name": "coeff_lz"
+            },
+            "op": "mul",
+            "rhs": {
+              "kind": "sym",
+              "name": "f_gap"
+            }
+          },
+          "op": "mul",
+          "rhs": {
+            "kind": "sym",
+            "name": "T_step"
+          }
+        },
+        "kind": "assign",
+        "target": "gamma_lz"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_lz_adiabatic_exponent",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "1",
+      "conditions": [
+        {
+          "lhs": "gamma_lz",
+          "op": ">=",
+          "rhs": "500"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "coeff_lz * f_gap * T_step",
+          "name": "gamma_lz",
+          "unit": "1"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "coeff_lz",
+          "unit": "1",
+          "value": "5.263789013914324"
+        }
+      ],
+      "problem_summary": "Landau-Zener adiabatic exponent exceeds 500 across transmon gap and step duration box",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "5e8",
+          "low": "2e8",
+          "name": "f_gap",
+          "unit": "Hz"
+        },
+        {
+          "high": "2e-6",
+          "low": "5e-7",
+          "name": "T_step",
+          "unit": "s"
+        }
+      ],
+      "source_quote": "For every f_gap in [2e8, 5e8], T_step in [5e-7, 2e-6], gamma_lz >= 500"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 500000000.0,
+        "domain_lo": 200000000.0,
+        "name": "f_gap",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          -1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "Hz"
+      },
+      {
+        "default_value": null,
+        "domain_hi": 2e-06,
+        "domain_lo": 5e-07,
+        "name": "T_step",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "s"
+      },
+      {
+        "default_value": 5.263789013914324,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "coeff_lz",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "gamma_lz",
+        "role": "output_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "formal/verify_dark_nucleation.py",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "THM-DARK-BOOT-02"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "gamma_lz": 1579.1367041742972
+        },
+        "inputs": {
+          "T_step": 1e-06,
+          "f_gap": 300000000.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "gamma_lz": 526.3789013914324
+        },
+        "inputs": {
+          "T_step": 5e-07,
+          "f_gap": 200000000.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "gamma_lz": 5263.789013914324
+        },
+        "inputs": {
+          "T_step": 2e-06,
+          "f_gap": 500000000.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_B_LAB"
+  }
+]

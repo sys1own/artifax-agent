@@ -1,0 +1,30 @@
+{
+  "constants_count": 49,
+  "file_digests": {
+    "constants.json": "01eef81d24c528749c0be967fc6a7d8d5a2d236f1764c10ac46c68c5434e065a",
+    "laws/control_barriers_multiregime.json": "c43d246b205ab1d79e5c3f9fa0204e69e4a00da8b2dc4db0c078efdea5b6689e",
+    "laws/energy_fusion_thermal.json": "89b443fad9c4b9c331f40163a3a67a808374e411bbfb7373cfcc7d4680ed18fd",
+    "laws/foundations_uiipm.json": "b266faac782d2364454b43b9b12da783fbdfd6fe8b473537e2e0b8ed078b7c85",
+    "laws/matter_folding_translocation.json": "b2daec4fcad831b6b531306dac0cc61bde8e12d25eb19ae0b324b5c5b3331442",
+    "laws/optics_metrology_transducers.json": "a32217ad9d5f5a7746f7ce39fc47c09a6567dffff62e5ca0e6c642f7a19a13f7",
+    "laws/propulsion_metric_warp.json": "06aa8e0a2c10f76a4bdae0176a98f037652bc0df9f59d6ba8b1ce59b1cd84249",
+    "laws/quantum_photonic_cryo.json": "ebd66de654a63a3b17a57c6427ca23d90d6eebda72ef68404b3a5daba07b036f",
+    "no_go_invariants.json": "ed7796f8f3578b13a0d7114a9a0a8ec9ceaa7bd9d1ed78f334ab5b5f8494cc39",
+    "regime_compatibility.json": "1f1901ce8e457dd2d5fbb8a3f47ff62aab6fc2c99fcd8c54a43718dd82025b87",
+    "shbt_index.json": "fe090e91e8f7ada6fc526be4531545e66f6cf1995354280a6c534f5f99650add"
+  },
+  "laws_count": 18,
+  "no_go_count": 12,
+  "pack_blake3": "ffd5b415c25184ca118befc5e01a2d139e2c9506404f8906c78b0ab786baef27",
+  "repo_commits": {
+    "shbt-exotic": "56bc7321eedd46053a949cc1e6902d19f89e058a",
+    "shbt-ghost": "eb1710886d5b2311038389a0b66c798d061c4202",
+    "shbt-power": "a441cdad628750659c9e9b14efbd27954c7c2dc9",
+    "shbt-precision": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+    "shbt-qc": "eaa642e4f9a55b5809874baaabd96882a4070f33",
+    "shbt-sglt": "2b85a478fd68250f4cda43473c2792e868a36db0",
+    "shbt-swarm": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+    "shbt-warp": "81182665db52030605f84d1329f29104618078bd"
+  },
+  "schema_version": "shbt_pack.v1"
+}

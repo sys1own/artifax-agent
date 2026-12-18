@@ -1,0 +1,579 @@
+[
+  {
+    "assumptions": [
+      "Pure-dark KdV soliton global minimum A_stab = 6857.5004 W/c^2"
+    ],
+    "description": "CCZ4-locked KdV Branch B2 warp soliton stability power P_stab = A_stab * beta_s^2 (THM-ZPE-WARP-13).",
+    "domain": "propulsion_metric_warp",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "sym",
+            "name": "A_stab"
+          },
+          "op": "mul",
+          "rhs": {
+            "kind": "binary",
+            "lhs": {
+              "kind": "sym",
+              "name": "beta_s"
+            },
+            "op": "pow",
+            "rhs": {
+              "den": "1",
+              "kind": "const",
+              "num": "2"
+            }
+          }
+        },
+        "kind": "assign",
+        "target": "P_stab"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_kdv_warp_stability_power",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "W",
+      "conditions": [
+        {
+          "lhs": "P_stab",
+          "op": "<=",
+          "rhs": "7.0e7"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "A_stab * beta_s^2",
+          "name": "P_stab",
+          "unit": "W"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "A_stab",
+          "unit": "W",
+          "value": "6857.5004"
+        }
+      ],
+      "problem_summary": "KdV Branch B2 warp stability power stays below 70 MW for beta_s = v_s/c in [1, 100]",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "100",
+          "low": "1",
+          "name": "beta_s",
+          "unit": "1"
+        }
+      ],
+      "source_quote": "For every beta_s in [1, 100], P_stab <= 7.0e7"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 100.0,
+        "domain_lo": 1.0,
+        "name": "beta_s",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": 6857.5004,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "A_stab",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          1,
+          2,
+          -3,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "W"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "P_stab",
+        "role": "output_port",
+        "si_dim_q7": [
+          1,
+          2,
+          -3,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "W"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-courier/src/governor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "A_STAB_KDV_W_PER_C2"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "P_stab": 6857.5004
+        },
+        "inputs": {
+          "beta_s": 1.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "P_stab": 685750.04
+        },
+        "inputs": {
+          "beta_s": 10.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "P_stab": 68575004.0
+        },
+        "inputs": {
+          "beta_s": 100.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_A_PURE_DARK"
+  },
+  {
+    "assumptions": [
+      "Exact KdV soliton integral I(0) = 2*pi^2/45 in 3+1D ADM foliation"
+    ],
+    "description": "Analytic bulk ADM negative energy magnitude |E_ADM| = (c^4/(8*G_N)) * I(0) * beta_s^2 * delta_wall.",
+    "domain": "propulsion_metric_warp",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "binary",
+            "lhs": {
+              "kind": "sym",
+              "name": "K_adm"
+            },
+            "op": "mul",
+            "rhs": {
+              "kind": "binary",
+              "lhs": {
+                "kind": "sym",
+                "name": "beta_s"
+              },
+              "op": "pow",
+              "rhs": {
+                "den": "1",
+                "kind": "const",
+                "num": "2"
+              }
+            }
+          },
+          "op": "mul",
+          "rhs": {
+            "kind": "sym",
+            "name": "delta_wall"
+          }
+        },
+        "kind": "assign",
+        "target": "E_adm_mag"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_adm_bulk_energy_scaling",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "J",
+      "conditions": [
+        {
+          "lhs": "E_adm_mag",
+          "op": ">=",
+          "rhs": "1.0e40"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "K_adm * beta_s^2 * delta_wall",
+          "name": "E_adm_mag",
+          "unit": "J"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "K_adm",
+          "unit": "J/m",
+          "value": "6.635968691241803e+42"
+        }
+      ],
+      "problem_summary": "Analytic ADM bulk energy magnitude stays strictly positive and bounded over beta_s in [0.1, 10], wall [0.5, 5] m",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "10",
+          "low": "0.1",
+          "name": "beta_s",
+          "unit": "1"
+        },
+        {
+          "high": "5.0",
+          "low": "0.5",
+          "name": "delta_wall",
+          "unit": "m"
+        }
+      ],
+      "source_quote": "For every beta_s in [0.1, 10], delta_wall in [0.5, 5.0], E_adm_mag >= 1.0e40"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 10.0,
+        "domain_lo": 0.1,
+        "name": "beta_s",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": null,
+        "domain_hi": 5.0,
+        "domain_lo": 0.5,
+        "name": "delta_wall",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "m"
+      },
+      {
+        "default_value": 6.635968691241803e+42,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "K_adm",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          1,
+          1,
+          -2,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "J/m"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "E_adm_mag",
+        "role": "output_port",
+        "si_dim_q7": [
+          1,
+          2,
+          -2,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "J"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-courier/src/governor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "adm_bulk_energy_j"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "E_adm_mag": 3.3179843456209015e+40
+        },
+        "inputs": {
+          "beta_s": 0.1,
+          "delta_wall": 0.5
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "E_adm_mag": 1.3271937382483606e+43
+        },
+        "inputs": {
+          "beta_s": 1.0,
+          "delta_wall": 2.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "E_adm_mag": 3.317984345620902e+45
+        },
+        "inputs": {
+          "beta_s": 10.0,
+          "delta_wall": 5.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_A_PURE_DARK"
+  },
+  {
+    "assumptions": [
+      "Zero CTC chronology protection (shbt-ghost Theorem 3)"
+    ],
+    "description": "2PN causal lightcone interval ds^2 = -(c*dt)^2 + (v_eff*dt)^2 <= 0 for subluminal local v_eff.",
+    "domain": "propulsion_metric_warp",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "arg": {
+              "kind": "binary",
+              "lhs": {
+                "kind": "binary",
+                "lhs": {
+                  "kind": "sym",
+                  "name": "c_light"
+                },
+                "op": "mul",
+                "rhs": {
+                  "kind": "sym",
+                  "name": "dt_step"
+                }
+              },
+              "op": "pow",
+              "rhs": {
+                "den": "1",
+                "kind": "const",
+                "num": "2"
+              }
+            },
+            "kind": "unary",
+            "op": "neg"
+          },
+          "op": "add",
+          "rhs": {
+            "kind": "binary",
+            "lhs": {
+              "kind": "binary",
+              "lhs": {
+                "kind": "sym",
+                "name": "v_eff"
+              },
+              "op": "mul",
+              "rhs": {
+                "kind": "sym",
+                "name": "dt_step"
+              }
+            },
+            "op": "pow",
+            "rhs": {
+              "den": "1",
+              "kind": "const",
+              "num": "2"
+            }
+          }
+        },
+        "kind": "assign",
+        "target": "ds2_interval"
+      }
+    ],
+    "fidelity_tier": 1,
+    "law_id": "shbt_causal_lightcone_interval",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "m^2",
+      "conditions": [
+        {
+          "lhs": "ds2_interval",
+          "op": "<=",
+          "rhs": "0"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "-(c_light * dt_step)^2 + (v_eff * dt_step)^2",
+          "name": "ds2_interval",
+          "unit": "m^2"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "c_light",
+          "unit": "m/s",
+          "value": "299792458"
+        },
+        {
+          "name": "dt_step",
+          "unit": "s",
+          "value": "19.7949e-6"
+        }
+      ],
+      "problem_summary": "Local 2PN spacetime interval remains non-positive (causal) for v_eff <= 0.999*c",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "299492665.542",
+          "low": "0",
+          "name": "v_eff",
+          "unit": "m/s"
+        }
+      ],
+      "source_quote": "For every v_eff in [0, 299492665.542], ds2_interval <= 0"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 299492665.542,
+        "domain_lo": 0.0,
+        "name": "v_eff",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          1,
+          -1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "m/s"
+      },
+      {
+        "default_value": 299792458.0,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "c_light",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          1,
+          -1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "m/s"
+      },
+      {
+        "default_value": 1.97949e-05,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "dt_step",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "s"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "ds2_interval",
+        "role": "output_port",
+        "si_dim_q7": [
+          0,
+          2,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "m^2"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "eb1710886d5b2311038389a0b66c798d061c4202",
+      "file_path": "formal/verify_ghost_battery.py",
+      "repo": "shbt-ghost",
+      "symbol_or_thm": "THEOREM_3:CAUSAL_LIGHTCONE"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "ds2_interval": -35216649.105270654
+        },
+        "inputs": {
+          "v_eff": 0.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "ds2_interval": -26412486.82895299
+        },
+        "inputs": {
+          "v_eff": 149896229.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "ds2_interval": -70398.08156143509
+        },
+        "inputs": {
+          "v_eff": 299492665.542
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "UNIVERSAL_FOUNDATION"
+  }
+]

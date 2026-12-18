@@ -1,0 +1,457 @@
+[
+  {
+    "applies_to_ports": [
+      "W_cyclic_kms"
+    ],
+    "bound_symbol": "W_cyclic_kms",
+    "comparator": "<=",
+    "description": "KMS passivity: cyclic work extracted from a passive KMS state cannot exceed zero without an external free-energy bath.",
+    "domain": "foundations_uiipm",
+    "invariant_id": "NG_KMS_PASSIVITY",
+    "predicate_expr": "W_cyclic_kms",
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "NG-UIIPM-01:KMS_PASSIVITY"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "threshold": 0.0,
+    "variable_si_q7": {
+      "W_cyclic_kms": [
+        1,
+        2,
+        -2,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "variable_units": {
+      "W_cyclic_kms": "J"
+    },
+    "variables": [
+      "W_cyclic_kms"
+    ]
+  },
+  {
+    "applies_to_ports": [
+      "Q_vis_per_bit",
+      "T_vis"
+    ],
+    "bound_symbol": "Q_vis_margin",
+    "comparator": ">=",
+    "description": "Visible Reeb-Wolf / Landauer erasure floor: unshunted visible heat per bit must satisfy Q_vis_per_bit >= k_B * T * ln(2).",
+    "domain": "foundations_uiipm",
+    "invariant_id": "NG_VISIBLE_LANDAUER_FLOOR",
+    "predicate_expr": "Q_vis_per_bit - kB_ln2 * T_vis",
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "NG-UIIPM-02:LANDAUER_FLOOR"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "threshold": 0.0,
+    "variable_si_q7": {
+      "Q_vis_per_bit": [
+        1,
+        2,
+        -2,
+        0,
+        0,
+        0,
+        0
+      ],
+      "T_vis": [
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0
+      ],
+      "kB_ln2": [
+        1,
+        2,
+        -2,
+        0,
+        -1,
+        0,
+        0
+      ]
+    },
+    "variable_units": {
+      "Q_vis_per_bit": "J",
+      "T_vis": "K",
+      "kB_ln2": "J/K"
+    },
+    "variables": [
+      "Q_vis_per_bit",
+      "T_vis",
+      "kB_ln2"
+    ]
+  },
+  {
+    "applies_to_ports": [
+      "qi_wall_ratio"
+    ],
+    "bound_symbol": "qi_wall_ratio",
+    "comparator": "<=",
+    "description": "Ford-Roman quantum inequality ceiling: normalized negative-energy wall ratio must stay <= 1.0.",
+    "domain": "propulsion_metric_warp",
+    "invariant_id": "NG_FORD_ROMAN_QI_CEILING",
+    "predicate_expr": "qi_wall_ratio",
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-courier/src/governor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "FORD_ROMAN_WALL_QI_RATIO"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "threshold": 1.0,
+    "variable_si_q7": {
+      "qi_wall_ratio": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "variable_units": {
+      "qi_wall_ratio": "1"
+    },
+    "variables": [
+      "qi_wall_ratio"
+    ]
+  },
+  {
+    "applies_to_ports": [
+      "compactness_ratio"
+    ],
+    "bound_symbol": "compactness_ratio",
+    "comparator": "<",
+    "description": "Buchdahl relativistic compactness ceiling: 2*G*M/(R*c^2) < 8/9.",
+    "domain": "propulsion_metric_warp",
+    "invariant_id": "NG_BUCHDAHL_COMPACTNESS",
+    "predicate_expr": "compactness_ratio",
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "BUCHDAHL_LIMIT"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "threshold": 0.8888888888888888,
+    "variable_si_q7": {
+      "compactness_ratio": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "variable_units": {
+      "compactness_ratio": "1"
+    },
+    "variables": [
+      "compactness_ratio"
+    ]
+  },
+  {
+    "applies_to_ports": [
+      "bousso_congestion"
+    ],
+    "bound_symbol": "bousso_congestion",
+    "comparator": "<",
+    "description": "Bousso holographic congestion fraction must remain strictly below 1e-6.",
+    "domain": "control_barriers_multiregime",
+    "invariant_id": "NG_BOUSSO_CONGESTION_CEILING",
+    "predicate_expr": "bousso_congestion",
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "BOUSSO_CONGESTION"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "threshold": 1e-06,
+    "variable_si_q7": {
+      "bousso_congestion": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "variable_units": {
+      "bousso_congestion": "1"
+    },
+    "variables": [
+      "bousso_congestion"
+    ]
+  },
+  {
+    "applies_to_ports": [
+      "delta_fr"
+    ],
+    "bound_symbol": "abs_delta_fr",
+    "comparator": "<=",
+    "description": "Exact Sugawara ghost-sector framing cancellation requires |Delta_fr| <= 1e-12.",
+    "domain": "foundations_uiipm",
+    "invariant_id": "NG_SUGAWARA_FRAMING_LOCK",
+    "predicate_expr": "abs(delta_fr)",
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/boundary.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "DELTA_FR_ZERO"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "threshold": 1e-12,
+    "variable_si_q7": {
+      "delta_fr": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "variable_units": {
+      "delta_fr": "1"
+    },
+    "variables": [
+      "delta_fr"
+    ]
+  },
+  {
+    "applies_to_ports": [
+      "ccz4_residual"
+    ],
+    "bound_symbol": "ccz4_residual",
+    "comparator": "<=",
+    "description": "CCZ4 Hamiltonian/momentum constraint residual norm must stay <= 1e-12.",
+    "domain": "control_barriers_multiregime",
+    "invariant_id": "NG_CCZ4_CONSTRAINT_BOUND",
+    "predicate_expr": "ccz4_residual",
+    "provenance": {
+      "commit_sha": "81182665db52030605f84d1329f29104618078bd",
+      "file_path": "src/constants.rs",
+      "repo": "shbt-warp",
+      "symbol_or_thm": "NUMERICAL_TOLERANCE"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "threshold": 1e-12,
+    "variable_si_q7": {
+      "ccz4_residual": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "variable_units": {
+      "ccz4_residual": "1"
+    },
+    "variables": [
+      "ccz4_residual"
+    ]
+  },
+  {
+    "applies_to_ports": [
+      "R_acoustic"
+    ],
+    "bound_symbol": "R_acoustic",
+    "comparator": "<=",
+    "description": "Acoustic impedance matching reflectance R_acoustic must stay <= 1e-6.",
+    "domain": "quantum_photonic_cryo",
+    "invariant_id": "NG_ACOUSTIC_REFLECTANCE_BOUND",
+    "predicate_expr": "R_acoustic",
+    "provenance": {
+      "commit_sha": "81182665db52030605f84d1329f29104618078bd",
+      "file_path": "README.md",
+      "repo": "shbt-warp",
+      "symbol_or_thm": "GST225_ACOUSTIC_R_MAX"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "threshold": 1e-06,
+    "variable_si_q7": {
+      "R_acoustic": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "variable_units": {
+      "R_acoustic": "1"
+    },
+    "variables": [
+      "R_acoustic"
+    ]
+  },
+  {
+    "applies_to_ports": [
+      "t_crowbar"
+    ],
+    "bound_symbol": "t_crowbar",
+    "comparator": "<=",
+    "description": "PCSS solid-state crowbar trip latency must stay <= 2.50 ns.",
+    "domain": "control_barriers_multiregime",
+    "invariant_id": "NG_PCSS_CROWBAR_LATENCY",
+    "predicate_expr": "t_crowbar",
+    "provenance": {
+      "commit_sha": "81182665db52030605f84d1329f29104618078bd",
+      "file_path": "README.md",
+      "repo": "shbt-warp",
+      "symbol_or_thm": "PCSS_CROWBAR_MAX"
+    },
+    "regime_tier": "TIER_B_MOBILE",
+    "threshold": 2.5e-09,
+    "variable_si_q7": {
+      "t_crowbar": [
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "variable_units": {
+      "t_crowbar": "s"
+    },
+    "variables": [
+      "t_crowbar"
+    ]
+  },
+  {
+    "applies_to_ports": [
+      "compute_fraction"
+    ],
+    "bound_symbol": "compute_fraction",
+    "comparator": "<=",
+    "description": "Two-regime compute conservation: active_bits / N_sat_bits <= 1.0.",
+    "domain": "control_barriers_multiregime",
+    "invariant_id": "NG_TWO_REGIME_COMPUTE_CONSERVATION",
+    "predicate_expr": "compute_fraction",
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "GATE-UIIPM-16:TWO_REGIME"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "threshold": 1.0,
+    "variable_si_q7": {
+      "compute_fraction": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "variable_units": {
+      "compute_fraction": "1"
+    },
+    "variables": [
+      "compute_fraction"
+    ]
+  },
+  {
+    "applies_to_ports": [
+      "iso_defect"
+    ],
+    "bound_symbol": "iso_defect",
+    "comparator": "<=",
+    "description": "312-channel boundary isometry operator-norm defect ||W^dag W - P_code||_op <= 3.430e-3 (V-05).",
+    "domain": "quantum_photonic_cryo",
+    "invariant_id": "NG_ISOMETRY_DEFECT_CEILING",
+    "predicate_expr": "iso_defect",
+    "provenance": {
+      "commit_sha": "eaa642e4f9a55b5809874baaabd96882a4070f33",
+      "file_path": "formal/formal_verification.py",
+      "repo": "shbt-qc",
+      "symbol_or_thm": "ISO_BOUND"
+    },
+    "regime_tier": "TIER_B_LAB",
+    "threshold": 0.00343,
+    "variable_si_q7": {
+      "iso_defect": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "variable_units": {
+      "iso_defect": "1"
+    },
+    "variables": [
+      "iso_defect"
+    ]
+  },
+  {
+    "applies_to_ports": [
+      "det_g"
+    ],
+    "bound_symbol": "det_g_err",
+    "comparator": "<=",
+    "description": "ADM metric determinant hyperbolicity lock: |det(g) + 1| <= 1e-12.",
+    "domain": "propulsion_metric_warp",
+    "invariant_id": "NG_ADM_DETERMINANT_HYPERBOLICITY",
+    "predicate_expr": "abs(det_g + 1)",
+    "provenance": {
+      "commit_sha": "eb1710886d5b2311038389a0b66c798d061c4202",
+      "file_path": "formal/verify_ghost_battery.py",
+      "repo": "shbt-ghost",
+      "symbol_or_thm": "THEOREM_2:ADM_HYPERBOLICITY"
+    },
+    "regime_tier": "UNIVERSAL_FOUNDATION",
+    "threshold": 1e-12,
+    "variable_si_q7": {
+      "det_g": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "variable_units": {
+      "det_g": "1"
+    },
+    "variables": [
+      "det_g"
+    ]
+  }
+]

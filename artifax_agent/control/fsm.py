@@ -75,6 +75,8 @@ class CycleRecord:
     hv_delta: float | None = None
     best_objectives: dict[str, float] | None = None
     notes: list[str] = field(default_factory=list)
+    epistemic_scope: str = "STANDARD_PHYSICS"
+    shbt_pack_blake3: str | None = None
 
 
 class ArtifaxFSM:
@@ -98,13 +100,44 @@ class ArtifaxFSM:
         for k, v in (("hv_history", []), ("fingerprints", []), ("duplicate_cycles", []), ("certified_bounds", {}),
                      ("examined_upgrades", []), ("empty_streak", 0), ("no_progress", 0), ("contradictions", 0),
                      ("last_opt", None), ("last_sens", []), ("vault_runs", []), ("l3_notes", []),
-                     ("terminal_reason", "")):
+                     ("terminal_reason", ""), ("shbt_frontier_active", False),
+                     ("epistemic_scope", task.epistemic_scope), ("shbt_pack_blake3", task.shbt_pack_blake3),
+                     ("standard_infeasibility_cert", None)):
             self.ctx.setdefault(k, v)
         self.record: CycleRecord | None = None
         if self.ctx.get("record"):
             self.record = CycleRecord(**self.ctx["record"])
         self._outcome: GateOutcome | None = None
         self._candidate_ir: SystemModelIR | None = None
+        self._shbt_pack: Any = None
+
+    def _shbt_active(self) -> bool:
+        return self.task.physics_profile == "SHBT_EXTENDED" or (
+            self.task.physics_profile == "AUTO_FRONTIER" and bool(self.ctx.get("shbt_frontier_active"))
+        )
+
+    def _get_shbt_pack(self) -> Any:
+        if self._shbt_pack is None:
+            from ..extensions.shbt.loader import load_shbt_pack
+            self._shbt_pack = load_shbt_pack()
+            self.ctx["epistemic_scope"] = "CONDITIONAL_SHBT_MODEL"
+            self.ctx["shbt_pack_blake3"] = self._shbt_pack.pack_blake3
+        return self._shbt_pack
+
+    def _shbt_slice(self, bns: list[Bottleneck]) -> Any:
+        if not self._shbt_active():
+            return None
+        from ..extensions.shbt.router import route_shbt_context
+        pack = self._get_shbt_pack()
+        bn_text = " ".join(b.summary for b in bns[:3])
+        return route_shbt_context(
+            pack,
+            goal_text=self.task.raw_goal_text,
+            physical_regime=self.task.physical_regime,
+            subsystems=self.task.required_subsystems,
+            bottleneck_text=bn_text,
+            infeasibility_reason=str(self.ctx.get("standard_infeasibility_reason") or ""),
+        )
 
     # -------------------------------------------------------------------------------------------- persistence
     @property
@@ -232,8 +265,10 @@ class ArtifaxFSM:
         symbols = {d.name for d in self.task.design_variables}
         if ir is not None:
             symbols |= {p.name for c in ir.components for p in c.ports}
+        sl = self._shbt_slice(bns)
         return build_brief(self.task, ir, front=front, bottlenecks=bns, refutations=self.ledger.relevant(symbols),
-                           phase=phase, directive=directive, l3_notes=self.ctx["l3_notes"])
+                           phase=phase, directive=directive, l3_notes=self.ctx["l3_notes"],
+                           shbt_context=sl.summary_text if sl is not None else None)
 
     def _inventory(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> dict[str, Any]:
         return {"bottleneck_ids": [b.bottleneck_id for b in bns],
@@ -350,8 +385,11 @@ class ArtifaxFSM:
     # ----------------------------------------------------------------------------------------------- FALSUM
     def _run_falsum(self) -> str:
         p = HypothesisProposal.model_validate(self.ctx["proposal"])
+        bns = [Bottleneck(**b) for b in self.ctx.get("bottlenecks") or ()]
+        sl = self._shbt_slice(bns)
         env = self.falsum.invoke(mode=p.falsum_mode, target_form=p.structured_target_form, nl_brief=p.nl_hypothesis_brief,
-                                 target_id=p.falsum_target_id, grounding=build_grounding(self.task, self.active_ir()),
+                                 target_id=p.falsum_target_id,
+                                 grounding=build_grounding(self.task, self.active_ir(), shbt_slice=sl),
                                  cycle_id=self.cycle_id)
         self.ctx["envelope"] = env.model_dump(mode="json")
         self.record.falsum_verdict = env.verdict.value
@@ -435,6 +473,12 @@ class ArtifaxFSM:
         if not isinstance(adm, AdmittedComponent):
             raise IntegrityError("ADMISSION_ROUTE_MISMATCH", "a positive receipt admitted as negative evidence")
         cand = adm.component
+        if self._shbt_active():
+            pack = self._get_shbt_pack()
+            cand = cand.model_copy(update={
+                "epistemic_scope": "CONDITIONAL_SHBT_MODEL",
+                "shbt_pack_blake3": pack.pack_blake3,
+            })
         ir = self.active_ir()
         workdir = self.sim_dir() / "gate"
         parent_complete = ir is not None and not open_metrics(ir, self.task)
@@ -466,12 +510,15 @@ class ArtifaxFSM:
                 return "EVALUATE_TERMINATION"
             wires = tuple(wires) + tuple(self._wires_from_intent(intent, ir, cand))
         comps = list(ir.components if ir else ()) + [cand]
+        shbt_kw: dict[str, Any] = {}
+        if self._shbt_active():
+            shbt_kw = {"epistemic_scope": "CONDITIONAL_SHBT_MODEL", "shbt_pack_blake3": self.ctx.get("shbt_pack_blake3")}
         provisional = build_system_ir(self.task, comps, wires, snapshot_seq=(ir.snapshot_seq + 1) if ir else 0,
                                       parent_digest=ir.model_blake3 if ir else None,
-                                      superseded_lineage=ir.superseded_lineage if ir else ())
+                                      superseded_lineage=ir.superseded_lineage if ir else (), **shbt_kw)
         candidate = build_system_ir(self.task, comps, normalize_wire_units(provisional, provisional.wires),
                                     snapshot_seq=provisional.snapshot_seq, parent_digest=provisional.parent_digest,
-                                    superseded_lineage=provisional.superseded_lineage)
+                                    superseded_lineage=provisional.superseded_lineage, **shbt_kw)
         out = integrate(candidate, self.task, cand.component_id, workdir=workdir, target_dir=self.target_dir,
                         parent_ir=ir if parent_complete and not open_metrics(candidate, self.task) else None,
                         parent_binary=self._active_binary(ir) if parent_complete else None)
@@ -620,7 +667,36 @@ class ArtifaxFSM:
                               infeasibility_certificate=self.ctx.get("infeasibility_cert"),
                               no_progress_streak=self.ctx["no_progress"], duplicate_cycles=self.ctx["duplicate_cycles"],
                               current_cycle=self.cycle_id)
+        if self._shbt_active():
+            self.record.epistemic_scope = "CONDITIONAL_SHBT_MODEL"
+            self.record.shbt_pack_blake3 = self.ctx.get("shbt_pack_blake3")
         verdict, reason = evaluate_termination(st)
+        if (
+            verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED"
+            and self.task.physics_profile == "AUTO_FRONTIER"
+            and not self.ctx.get("shbt_frontier_active")
+        ):
+            std_cert = self.ctx.get("infeasibility_cert")
+            self.ctx["standard_infeasibility_cert"] = std_cert
+            self.ctx["standard_infeasibility_reason"] = reason
+            self.ctx["infeasibility_cert"] = None
+            self.ctx["shbt_frontier_active"] = True
+            self.ctx["empty_streak"] = 0
+            self.ctx["no_progress"] = 0
+            pack = self._get_shbt_pack()
+            self.diagnostic("AUTO_FRONTIER_ESCALATION", {
+                "standard_infeasibility_cert": std_cert,
+                "standard_reason": reason,
+                "epistemic_scope": "CONDITIONAL_SHBT_MODEL",
+                "shbt_pack_blake3": pack.pack_blake3,
+            })
+            self.record.epistemic_scope = "CONDITIONAL_SHBT_MODEL"
+            self.record.shbt_pack_blake3 = pack.pack_blake3
+            self.record.notes.append(
+                f"AUTO_FRONTIER: archived STANDARD infeasibility 0x17 ({str(std_cert or '')[:16]}); "
+                f"opening CONDITIONAL_SHBT_MODEL branch (0x18 {pack.pack_blake3[:16]})"
+            )
+            verdict = None
         with self.db.begin_immediate() as cur:
             rows = cur.execute("SELECT COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') THEN reserved_in "
                                "ELSE actual_in END),0), COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') "

@@ -31,6 +31,9 @@ class DossierData:
     certified_bounds: Mapping[str, float] = field(default_factory=dict)
     infeasibility: Mapping[str, Any] | None = None
     spend_usd: float = 0.0
+    epistemic_scope: str = "STANDARD_PHYSICS"
+    shbt_pack_blake3: str | None = None
+    standard_infeasibility_cert: str | None = None
 
 
 def _f(v: Any) -> str:
@@ -44,15 +47,31 @@ def render_dossier(d: DossierData) -> str:
     t = d.task
     certified = bool(d.verdict and d.verdict.endswith("_CERTIFIED"))
     banner = (f"CERTIFIED: {d.verdict}" if certified else f"NOT CERTIFIED: {d.verdict or 'IN_PROGRESS'}")
+    scope = d.epistemic_scope or t.epistemic_scope
+    pack_digest = d.shbt_pack_blake3 or t.shbt_pack_blake3 or (d.ir.shbt_pack_blake3 if d.ir else None)
     out = [f"# DESIGN_DOSSIER: {t.task_id}", "",
            "Machine-written by deterministic templates from sealed run state; no language model edits this file.", "",
            "## 1. Verdict", "", f"**{banner}**", "",
            f"- Cycle: {d.cycle_id}", f"- Reason: {d.verdict_reason or 'n/a'}",
+           f"- Physics profile: `{t.physics_profile}`",
+           f"- Epistemic scope: `{scope}`",
            f"- TaskSpec lock (0x10): `{t.task_lock_blake3}`",
            f"- Active SystemModelIR (0x11): `{d.ir.model_blake3 if d.ir else 'none'}`",
-           f"- Total charged spend: ${d.spend_usd:.6f}", "",
-           "## 2. Locked TaskSpec", "", f"Regime: {t.physical_regime}", "",
-           "| Kind | Id | Definition |", "| --- | --- | --- |"]
+           f"- Total charged spend: ${d.spend_usd:.6f}"]
+    if scope == "CONDITIONAL_SHBT_MODEL":
+        out += [
+            f"- SHBT Knowledge Pack (0x18): `{pack_digest or 'none'}`",
+            *(
+                [f"- Archived STANDARD infeasibility certificate (0x17): `{d.standard_infeasibility_cert}`"]
+                if d.standard_infeasibility_cert else []
+            ),
+            "",
+            "> **CONDITIONAL_SHBT_MODEL EPISTEMIC NOTICE:** Certification proves formal, mathematical, and "
+            f"dimensional consistency conditional on the declared sealed SHBT pack (`0x18` `{pack_digest or 'none'}`) "
+            "and does not constitute experimental validation of Static Holographic Boundary Theory (SHBT).",
+        ]
+    out += ["", "## 2. Locked TaskSpec", "", f"Regime: {t.physical_regime}", "",
+            "| Kind | Id | Definition |", "| --- | --- | --- |"]
     for dv in t.design_variables:
         out.append(f"| design variable | {dv.name} | [{_f(dv.lo)}, {_f(dv.hi)}] {dv.unit_expr} |")
     for o in t.objectives:

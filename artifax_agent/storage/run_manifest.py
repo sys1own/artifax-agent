@@ -22,11 +22,14 @@ def file_digest(path: Path) -> str | None:
 
 def build_manifest(*, run_id: str, task_lock_digest: str, active_model_digest: str | None, vault_run_ids: Iterable[str],
                    billing_tail_hash: str, dossier_digest: str | None, fsm_state: str, cycle_id: int,
-                   terminal_verdict: str | None) -> dict[str, Any]:
+                   terminal_verdict: str | None, physics_profile: str = "STANDARD",
+                   epistemic_scope: str = "STANDARD_PHYSICS", shbt_pack_blake3: str | None = None) -> dict[str, Any]:
     body = {"schema_version": "artifax.run_manifest.v1", "run_id": run_id, "task_lock_digest": task_lock_digest,
             "active_model_digest": active_model_digest, "vault_run_ids": sorted(set(vault_run_ids)),
             "billing_tail_hash": billing_tail_hash, "dossier_digest": dossier_digest, "fsm_state": fsm_state,
-            "cycle_id": cycle_id, "terminal_verdict": terminal_verdict}
+            "cycle_id": cycle_id, "terminal_verdict": terminal_verdict,
+            "physics_profile": physics_profile, "epistemic_scope": epistemic_scope,
+            "shbt_pack_blake3": shbt_pack_blake3}
     return {**body, "manifest_blake3": seal(TAG_RUN_CHECKPOINT, body)}
 
 

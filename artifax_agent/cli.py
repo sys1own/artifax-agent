@@ -56,7 +56,8 @@ def _q7(unit: str) -> tuple[int, int, int, int, int, int, int]:
     return tuple(int(d) for d in dim)  # type: ignore[return-value]
 
 
-def draft_to_task_spec(draft: Any, goal_text: str) -> Any:
+def draft_to_task_spec(draft: Any, goal_text: str, *, physics_profile: str = "STANDARD",
+                       epistemic_scope: str = "STANDARD_PHYSICS", shbt_pack_blake3: str | None = None) -> Any:
     """Deterministically lock a TaskSpecDraft: exact SI signatures via Falsum unit algebra, sealed under 0x10."""
     from .composition.system_ir import lock_task_spec
     from .schemas.task_spec import DesignVariableSpec, ObjectiveSpec, SystemConstraintSpec
@@ -76,7 +77,8 @@ def draft_to_task_spec(draft: Any, goal_text: str) -> Any:
         constraints=tuple(SystemConstraintSpec(constraint_id=k.constraint_id, description=k.description,
                                                metric_port=k.metric_port, comparator=k.comparator, threshold=k.threshold,
                                                unit_expr=k.unit_expr, si_dim_q7=_q7(k.unit_expr))
-                          for k in draft.constraints))
+                          for k in draft.constraints),
+        physics_profile=physics_profile, epistemic_scope=epistemic_scope, shbt_pack_blake3=shbt_pack_blake3)
 
 
 def _load_pricing(path: str | None) -> dict[str, ModelPricingRate]:
@@ -207,6 +209,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         raise ConfigError("GOAL_REQUIRED", "give exactly one of --goal, --goal-file or --task-spec")
     pricing = _load_pricing(args.pricing)
     limits = _limits(args)
+    profile_map = {"standard": "STANDARD", "shbt": "SHBT_EXTENDED", "auto-frontier": "AUTO_FRONTIER"}
+    profile = profile_map[getattr(args, "physics_profile", "standard")]
+    epistemic_scope = "STANDARD_PHYSICS"
+    shbt_pack_digest: str | None = None
+    if profile == "SHBT_EXTENDED":
+        from .extensions.shbt.loader import verify_shbt_pack_seal
+        epistemic_scope = "CONDITIONAL_SHBT_MODEL"
+        shbt_pack_digest = verify_shbt_pack_seal().pack_blake3
     art.mkdir(parents=True, exist_ok=True)
     with _RunLock(art):
         db = _open_db(ws, read_only=False)
@@ -220,7 +230,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                     raise IntegrityError("TASK_LOCK_SEAL_MISMATCH", "the supplied TaskSpec seal does not verify")
             else:
                 task = draft_to_task_spec(TaskSpecDraft.model_validate(raw), raw.get("raw_goal_text", "") or
-                                          json.dumps(raw, sort_keys=True))
+                                          json.dumps(raw, sort_keys=True), physics_profile=profile,
+                                          epistemic_scope=epistemic_scope, shbt_pack_blake3=shbt_pack_digest)
         else:
             goal = args.goal if args.goal is not None else Path(args.goal_file).read_text(encoding="utf-8")
             tiers = resolve_tier_config(provider=args.provider, reasoning_model=args.reasoning_model,
@@ -233,7 +244,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                             " started_at_utc, updated_at_utc) VALUES (?,?,?,?,?,?,?)",
                             (run_id, "0" * 64, "{}", limits.model_dump_json(), "INIT_LOCK", utc_now(), utc_now()))
             draft = init_agent.init_lock(goal, {"instructions": "ids lowercase snake_case; SI or derived unit labels"})
-            task = draft_to_task_spec(draft, goal)
+            task = draft_to_task_spec(draft, goal, physics_profile=profile, epistemic_scope=epistemic_scope,
+                                      shbt_pack_blake3=shbt_pack_digest)
         with db.begin_immediate() as cur:
             cur.execute("INSERT INTO runs (run_id, task_lock_digest, task_spec_json, budget_limits_json, fsm_state, "
                         "started_at_utc, updated_at_utc) VALUES (?,?,?,?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET "
@@ -446,6 +458,16 @@ def audit_workspace(ws: Path) -> dict[str, Any]:
             vault_ok, vault_err = False, f"{vr}: {exc.code}"
             break
     checks["vault_bundles_blake3"] = vault_ok
+    used_shbt_digest = (man or {}).get("shbt_pack_blake3") or (
+        task.shbt_pack_blake3 if checks["task_lock_0x10"] else None
+    )
+    if used_shbt_digest or (man or {}).get("epistemic_scope") == "CONDITIONAL_SHBT_MODEL":
+        from .extensions.shbt.loader import verify_shbt_pack_seal
+        try:
+            shbt_man = verify_shbt_pack_seal()
+            checks["shbt_pack_0x18"] = bool(used_shbt_digest) and shbt_man.pack_blake3 == used_shbt_digest
+        except ArtifaxError:
+            checks["shbt_pack_0x18"] = False
     db.close()
     return {"run_id": rid, "verdict": row["terminal_verdict"], "passed": all(bool(v) for v in checks.values()),
             "checks": checks, "vault_runs": len(vault_runs), "snapshots": len(snaps), "consistency_audits": len(audits),
@@ -490,6 +512,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--goal-file", help="file holding the design goal prose")
     g.add_argument("--task-spec", help="TaskSpecDraft or sealed TaskSpec JSON (skips the INIT_LOCK LLM step)")
     _llm_flags(r)
+    r.add_argument("--physics-profile", choices=("standard", "shbt", "auto-frontier"), default="standard",
+                   help="physics profile: standard (default, zero SHBT), shbt (opt-in sealed shbt_pack.v1), "
+                        "or auto-frontier (standard first, escalates to SHBT only on certified 0x17 infeasibility)")
     r.add_argument("--max-cost-usd", type=float)
     r.add_argument("--max-cycles", type=int)
     r.add_argument("--max-wall-clock-s", type=float)

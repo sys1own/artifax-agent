@@ -1,0 +1,146 @@
+{
+  "schema_version": "shbt_pack.verification_report.v1",
+  "v1_upstream": {
+    "results": [
+      {
+        "passed": true,
+        "repo": "shbt-precision",
+        "returncode": 0,
+        "script": "formal/verify_uiipm_warp_bridge.py"
+      },
+      {
+        "passed": true,
+        "repo": "shbt-swarm",
+        "returncode": 0,
+        "script": "formal/verify_uiipm_bridge.py"
+      },
+      {
+        "passed": true,
+        "repo": "shbt-swarm",
+        "returncode": 0,
+        "script": "formal/verify_dark_nucleation.py"
+      },
+      {
+        "passed": true,
+        "repo": "shbt-swarm",
+        "returncode": 0,
+        "script": "formal/verify_dark_bcr.py"
+      },
+      {
+        "passed": true,
+        "repo": "shbt-swarm",
+        "returncode": 0,
+        "script": "formal/verify_dark_zpe_warp_courier.py"
+      },
+      {
+        "passed": true,
+        "repo": "shbt-qc",
+        "returncode": 0,
+        "script": "formal/formal_verification.py"
+      },
+      {
+        "passed": true,
+        "repo": "shbt-ghost",
+        "returncode": 0,
+        "script": "formal/verify_ghost_battery.py"
+      },
+      {
+        "passed": true,
+        "repo": "shbt-exotic",
+        "returncode": 0,
+        "script": "formal/formal_verification.py"
+      },
+      {
+        "passed": true,
+        "repo": "shbt-recon",
+        "returncode": 0,
+        "script": "formal/verify_recon_first_principles.py"
+      },
+      {
+        "passed": true,
+        "repo": "shbt-warp",
+        "returncode": 0,
+        "script": "formal/verify_warp_first_principles.py"
+      }
+    ],
+    "scripts_passed": 10,
+    "scripts_total": 10,
+    "skipped": false
+  },
+  "v2_constants": {
+    "constants_total": 49,
+    "max_transcendental_rel_err": 1.3832522468316e-16,
+    "rational_checked": 19,
+    "transcendental_checked": 10
+  },
+  "v3_ast_si": {
+    "equations_checked": 18,
+    "no_gos_checked": 12,
+    "si_errors": 0
+  },
+  "v4_z3_mode_b": {
+    "laws_total": 18,
+    "max_probe_rel_err": 1.5771894734879146e-13,
+    "mode_b_certified": [
+      {
+        "domain": "control_barriers_multiregime",
+        "law_id": "shbt_ccz4_damping_horizon_rate",
+        "vault_manifest_blake3": "cea9492594e45aae1a18d5a0e589d8f91e6276427f330314fb279576e9633da8",
+        "vault_run_id": "nl_075dab0c8f7409e7",
+        "verdict": "VERIFIED_DISCOVERY"
+      },
+      {
+        "domain": "energy_fusion_thermal",
+        "law_id": "shbt_lanr_net_solvency",
+        "vault_manifest_blake3": "f27c21cc232f9b4a705556dc9cca8f6d44b762fb5cbdc65a07c0cdde9c41f6b6",
+        "vault_run_id": "nl_8c6c66fba0ccab30",
+        "verdict": "VERIFIED_DISCOVERY"
+      },
+      {
+        "domain": "foundations_uiipm",
+        "law_id": "shbt_stinespring_dark_shunt_heat",
+        "vault_manifest_blake3": "e8b6e74580d65b078a99fde595ec42a432ab98179c51309dc2f61f7b132090e4",
+        "vault_run_id": "nl_b6323139832b7dfb",
+        "verdict": "VERIFIED_DISCOVERY"
+      },
+      {
+        "domain": "matter_folding_translocation",
+        "law_id": "shbt_void_percolation_dm_lift",
+        "vault_manifest_blake3": "0afd5cac58f3d0d777be01bae47858596caff0fddc2a7f7e4832881828e25b87",
+        "vault_run_id": "nl_3291d243a28b2ea7",
+        "verdict": "VERIFIED_DISCOVERY"
+      },
+      {
+        "domain": "optics_metrology_transducers",
+        "law_id": "shbt_sglt_focal_baseline",
+        "vault_manifest_blake3": "54193d5a69dfc1a472195249bff12a76e1c82a390d5fce9e8e1f43f081a813f5",
+        "vault_run_id": "nl_fc3345d7c294b4e1",
+        "verdict": "VERIFIED_DISCOVERY"
+      },
+      {
+        "domain": "propulsion_metric_warp",
+        "law_id": "shbt_kdv_warp_stability_power",
+        "vault_manifest_blake3": "20c53b90437b91b8538fe87fdded897e2b070bc36f22fae9591a09a5082233f9",
+        "vault_run_id": "nl_059d06678653fa08",
+        "verdict": "VERIFIED_DISCOVERY"
+      },
+      {
+        "domain": "quantum_photonic_cryo",
+        "law_id": "shbt_quarter_wave_acoustic_reflectance",
+        "vault_manifest_blake3": "700a7d2ad9c2bf9b361d59e252589a9fbacb2f9bb4d9a4630e2cfaceec28fd14",
+        "vault_run_id": "nl_d0c285d54fbd156b",
+        "verdict": "VERIFIED_DISCOVERY"
+      }
+    ],
+    "mode_b_certified_count": 7,
+    "probes_checked": 54,
+    "z3_non_vacuous": 18
+  },
+  "v5_rust_seal": {
+    "pack_blake3": "ffd5b415c25184ca118befc5e01a2d139e2c9506404f8906c78b0ab786baef27",
+    "rust_diff_max_rel_err": 0.0,
+    "rust_diff_points": 32,
+    "rust_diff_status_parity": 32,
+    "sealed_files": 11
+  }
+}

@@ -1,0 +1,332 @@
+[
+  {
+    "assumptions": [
+      "Void percolation genus g_perc lifts underdense voids toward canonical rho_DM_0 = 2.2185423426e-27 kg/m^3"
+    ],
+    "description": "Supervoid dark-matter normalized density lift ratio rho_eff / rho_DM_0 = (1 + delta_dm) - delta_dm * s_perc.",
+    "domain": "matter_folding_translocation",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "binary",
+            "lhs": {
+              "den": "1",
+              "kind": "const",
+              "num": "1"
+            },
+            "op": "add",
+            "rhs": {
+              "kind": "sym",
+              "name": "delta_dm"
+            }
+          },
+          "op": "sub",
+          "rhs": {
+            "kind": "binary",
+            "lhs": {
+              "kind": "sym",
+              "name": "delta_dm"
+            },
+            "op": "mul",
+            "rhs": {
+              "kind": "sym",
+              "name": "s_perc"
+            }
+          }
+        },
+        "kind": "assign",
+        "target": "rho_eff_ratio"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_void_percolation_dm_lift",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "1",
+      "conditions": [
+        {
+          "lhs": "rho_eff_ratio",
+          "op": ">=",
+          "rhs": "0.50"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "(1 + delta_dm) - delta_dm * s_perc",
+          "name": "rho_eff_ratio",
+          "unit": "1"
+        }
+      ],
+      "parameters": [],
+      "problem_summary": "Percolation lift restores normalized dark-matter density ratio above 0.50 across supervoid box",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "-0.10",
+          "low": "-0.99",
+          "name": "delta_dm",
+          "unit": "1"
+        },
+        {
+          "high": "1.00",
+          "low": "0.50",
+          "name": "s_perc",
+          "unit": "1"
+        }
+      ],
+      "source_quote": "For every delta_dm in [-0.99, -0.10], s_perc in [0.50, 1.00], rho_eff_ratio >= 0.50"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": -0.1,
+        "domain_lo": -0.99,
+        "name": "delta_dm",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": null,
+        "domain_hi": 1.0,
+        "domain_lo": 0.5,
+        "name": "s_perc",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "rho_eff_ratio",
+        "role": "output_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-cloner/src/void_baryon_unfolder.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "RHO_DM_CANONICAL_KG_M3"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "rho_eff_ratio": 1.0
+        },
+        "inputs": {
+          "delta_dm": -0.99,
+          "s_perc": 1.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "rho_eff_ratio": 0.6
+        },
+        "inputs": {
+          "delta_dm": -0.8,
+          "s_perc": 0.5
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "rho_eff_ratio": 0.9
+        },
+        "inputs": {
+          "delta_dm": -0.5,
+          "s_perc": 0.8
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_A_PURE_DARK"
+  },
+  {
+    "assumptions": [
+      "Symplectic Landauer shunting f_sensible = 7.88246e-5 at T_op = 21.13 K"
+    ],
+    "description": "Macroscopic matter-folding sensible cryogenic heat load P_cryo = f_sensible * P_fold after Heegaard-Floer shunting.",
+    "domain": "matter_folding_translocation",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "sym",
+            "name": "f_sensible"
+          },
+          "op": "mul",
+          "rhs": {
+            "kind": "sym",
+            "name": "P_fold"
+          }
+        },
+        "kind": "assign",
+        "target": "P_cryo"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_folding_cryo_heat_load",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "W",
+      "conditions": [
+        {
+          "lhs": "P_cryo",
+          "op": "<=",
+          "rhs": "8.0e4"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "f_sensible * P_fold",
+          "name": "P_cryo",
+          "unit": "W"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "f_sensible",
+          "unit": "1",
+          "value": "7.88246e-5"
+        }
+      ],
+      "problem_summary": "Heegaard-Floer shunted sensible folding heat stays below 80 kW up to 1 GW folding power",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "1e9",
+          "low": "1e6",
+          "name": "P_fold",
+          "unit": "W"
+        }
+      ],
+      "source_quote": "For every P_fold in [1e6, 1e9], P_cryo <= 8.0e4"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 1000000000.0,
+        "domain_lo": 1000000.0,
+        "name": "P_fold",
+        "role": "input_port",
+        "si_dim_q7": [
+          1,
+          2,
+          -3,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "W"
+      },
+      {
+        "default_value": 7.88246e-05,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "f_sensible",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "P_cryo",
+        "role": "output_port",
+        "si_dim_q7": [
+          1,
+          2,
+          -3,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "W"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "81182665db52030605f84d1329f29104618078bd",
+      "file_path": "README.md",
+      "repo": "shbt-warp",
+      "symbol_or_thm": "SHBT-EW-312:f_sensible"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "P_cryo": 78.8246
+        },
+        "inputs": {
+          "P_fold": 1000000.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "P_cryo": 7882.46
+        },
+        "inputs": {
+          "P_fold": 100000000.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "P_cryo": 78824.6
+        },
+        "inputs": {
+          "P_fold": 1000000000.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_B_MOBILE"
+  }
+]

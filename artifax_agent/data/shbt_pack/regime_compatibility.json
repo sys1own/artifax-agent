@@ -1,0 +1,102 @@
+[
+  {
+    "conflict_constants": [
+      [
+        "D_cond_crt",
+        "N_prim_dark_crt"
+      ]
+    ],
+    "description": "Dual CRT moduli D_cond = 362,670 (squarefree conductor) and N_prim = 2,901,360 (primary dark VOA) must never be conflated.",
+    "forbidden_pairs": [],
+    "incompatible_tiers": [],
+    "kind": "CRT_RING_LOCK",
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "D_COND_VS_N_PRIM_DARK"
+    },
+    "rule_id": "RULE_DUAL_CRT_RING_SEPARATION",
+    "supersession_override_allowed": false
+  },
+  {
+    "conflict_constants": [
+      [
+        "bare_dark_ratio",
+        "Omega_DM_0"
+      ]
+    ],
+    "description": "Bare dark central-charge ratio 1197103/4352040 (~0.275067) must not be equated with observed Omega_DM,0 = 0.26.",
+    "forbidden_pairs": [],
+    "incompatible_tiers": [],
+    "kind": "CRT_RING_LOCK",
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-omega/src/dark_zpe_extractor.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "BARE_DARK_RATIO_VS_OMEGA_DM_0"
+    },
+    "rule_id": "RULE_BARE_VS_OBSERVED_DM_RATIO",
+    "supersession_override_allowed": false
+  },
+  {
+    "conflict_constants": [],
+    "description": "Tier A Pure-Dark components cannot be mixed with unshunted Tier B Lab visible-heat components without explicit supersession.",
+    "forbidden_pairs": [],
+    "incompatible_tiers": [
+      [
+        "TIER_A_PURE_DARK",
+        "TIER_B_LAB"
+      ]
+    ],
+    "kind": "TIER_COMPATIBILITY",
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "README.md",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "TIER_A_VS_TIER_B_LIFECYCLE"
+    },
+    "rule_id": "RULE_TIER_A_PURE_DARK_ISOLATION",
+    "supersession_override_allowed": false
+  },
+  {
+    "conflict_constants": [],
+    "description": "Tier A Pure-Dark steady-state models cannot coexist with Tier C Contingency abort/crowbar regimes in the same active snapshot.",
+    "forbidden_pairs": [],
+    "incompatible_tiers": [
+      [
+        "TIER_A_PURE_DARK",
+        "TIER_C_CONTINGENCY"
+      ]
+    ],
+    "kind": "TIER_COMPATIBILITY",
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "README.md",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "TIER_A_VS_TIER_C_SEPARATION"
+    },
+    "rule_id": "RULE_TIER_A_VS_CONTINGENCY_EXCLUSION",
+    "supersession_override_allowed": false
+  },
+  {
+    "conflict_constants": [],
+    "description": "Legacy LANR starter grid and 4th-gen MAR-312 annihilation core are mutually exclusive primary power plants unless explicitly superseded.",
+    "forbidden_pairs": [
+      [
+        "shbt_lanr_net_solvency",
+        "shbt_mar312_dec_power"
+      ]
+    ],
+    "incompatible_tiers": [],
+    "kind": "MUTUAL_EXCLUSION",
+    "provenance": {
+      "commit_sha": "a441cdad628750659c9e9b14efbd27954c7c2dc9",
+      "file_path": "crates/shbt-power-core/src/constants.rs",
+      "repo": "shbt-power",
+      "symbol_or_thm": "LANR_SUPERSEDED_BY_ISOMER_MAR"
+    },
+    "rule_id": "RULE_REACTOR_GEN_SUPERSESSION",
+    "supersession_override_allowed": true
+  }
+]

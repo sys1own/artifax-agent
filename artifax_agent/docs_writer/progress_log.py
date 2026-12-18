@@ -27,6 +27,9 @@ def render_cycle(rec: Mapping[str, Any], *, spend: Mapping[str, float], remainin
     c = rec.get("consistency") or {}
     lines = [f"\n## Cycle {rec['cycle_id']} ({rec['started_utc']})", "",
              f"- Top bottleneck: {rec.get('top_bottleneck') or 'none'} (phase {rec.get('phase') or 'n/a'})"]
+    if rec.get("epistemic_scope") == "CONDITIONAL_SHBT_MODEL":
+        lines.append(f"- Epistemic scope: `CONDITIONAL_SHBT_MODEL` (SHBT pack 0x18 "
+                     f"`{(rec.get('shbt_pack_blake3') or 'none')[:16]}`)")
     if p:
         lines.append(f"- Hypothesis: {p.get('mode')} {p.get('intent')} {p.get('target_id')} -> component "
                      f"`{p.get('component')}` (subsystem {p.get('subsystem')}, addresses {p.get('bottleneck')})")

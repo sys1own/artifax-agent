@@ -240,15 +240,31 @@ The embedded Falsum core certifies these claim targets (rendered from `hypo_veri
 
 Unsupported classes (refused up front, never advertised): `SPATIAL_PDE_FEM`, `DISCRETE_RECURRENCE_MAP`, `EXTERNAL_DATASET_REQUIRED`, `UNSPECIFIED_EMPIRICAL_MODEL`, `UNSUPPORTED_SPECIAL_FUNCTIONS`, `UNSUPPORTED_FUNCTIONALS`, `STATISTICAL_MONTE_CARLO_CLAIM`, `INDEXED_SUMS_OR_COMBINATORICS`, `EQUILIBRIUM_VALUE_CLAIM`, `NON_QUANTITATIVE_OR_UNFALSIFIABLE`.
 
+## Opt-in SHBT Physics Extension (`shbt_pack.v1`, tag `0x18`)
+
+`artifax-agent` includes a strictly opt-in, BLAKE3-sealed Static Holographic Boundary Theory (SHBT) extension pack (`artifax_agent/data/shbt_pack/`, manifest sealed under domain tag `0x18`).
+
+- **Physics profiles (`artifax run --physics-profile`):**
+  - `standard` (default): Zero SHBT contamination. `artifax_agent/extensions/shbt/` is never imported or loaded, no SHBT constants or text enter `StatelessCycleBrief` or `GroundingContext`, and `epistemic_scope` remains `STANDARD_PHYSICS`.
+  - `shbt`: Fail-closed verifies `shbt_pack_manifest.json` (`0x18`, exit code `6` on any 1-byte tamper), routes only the minimal domain slice (`<= 900` tokens within the `6,000`-token brief cap), enforces Level 1 regime compatibility (`L1_SHBT_REGIME_CONFLICT`) and Level 3 No-Go invariants (`L3_SHBT_NO_GO_VIOLATED`), and admits all SHBT laws through Falsum Mode B (`run_structured_fastpath`) with valid Vault Manifest v2 receipts.
+  - `auto-frontier`: Runs strictly in `STANDARD` first. If and only if `DEFINITIVE_INFEASIBILITY_CERTIFIED` (`0x17`) is proved under standard physics, the `0x17` certificate is archived and the run forks into a clearly labeled `CONDITIONAL_SHBT_MODEL` frontier continuation.
+- **Sealed pack structure (`artifax_agent/data/shbt_pack/`):**
+  - `constants.json`: Exact rational and 512-bit MPFR-verified constants with Q^7 SI dimensions and upstream commit provenance.
+  - `laws/*.json`: 7 modular domain shards (`foundations_uiipm`, `quantum_photonic_cryo`, `energy_fusion_thermal`, `propulsion_metric_warp`, `optics_metrology_transducers`, `matter_folding_translocation`, `control_barriers_multiregime`) expressed strictly in Falsum `invar.expr.v1` ASTs with Mode B templates and reference probes.
+  - `no_go_invariants.json`, `regime_compatibility.json`, `shbt_index.json`, `verification_report.json`, and `shbt_pack_manifest.json` (BLAKE3 tag `0x18`).
+- **Conditional epistemic labeling & audit:** Every `TaskSpec`, `CertifiedComponent`, `SystemModelIR`, `RunCheckpointManifest`, `PROGRESS_LOG.md`, and `DESIGN_DOSSIER.md` using SHBT logic is tagged `epistemic_scope = "CONDITIONAL_SHBT_MODEL"` with an explicit deterministic disclaimer stating that certification proves formal, mathematical, and dimensional consistency conditional on the declared sealed SHBT pack (`0x18`) and does not constitute experimental validation of SHBT. `artifax audit` verifies `shbt_pack_0x18` whenever a run used SHBT.
+
 ## Layout
 
 ```
 hypo_verify/                     embedded Falsum core (frozen epistemic core plus safe seams:
                                  api/embedded.py, llm budget_hook, research/verification_positive.py)
 artifax_agent/
-  schemas/      layer 0          Pydantic v2 contracts, error taxonomy, exit codes
-  storage/      layer 0          SQLite state, hash-chained billing ledger, BLAKE3 sealing, run manifest
+  schemas/      layer 0          Pydantic v2 contracts, error taxonomy, exit codes, shbt_pack.v1 schemas
+  storage/      layer 0          SQLite state, hash-chained billing ledger, BLAKE3 sealing (0x10-0x18), run manifest
   sandbox/      layer 1          OS sandbox (rlimits, RSS watchdog, Windows Job Objects, scrubbed env)
+  extensions/   layers 1-3       strictly opt-in SHBT loader (L1), router (L2), regime & No-Go gates (L3)
+  data/         sealed data      BLAKE3-sealed shbt_pack.v1 constants, 7 law shards, no-go & regime rules
   falsum_seam/  layer 2          typed Falsum Mode A / Mode B invocation and envelopes
   composition/  layer 2          Vault admission, SystemModelIR, Tarjan/Kahn graph solver, transactional store
   sim/          layer 2          AST lowering, Rust emitter, Cargo driver, Python oracle, C++20 exporter
@@ -258,7 +274,8 @@ artifax_agent/
   docs_writer/  layer 5          PROGRESS_LOG.md, DESIGN_DOSSIER.md, reporter
   cli.py        layer 5          artifax command line
 crates/artifax_sim_runtime/      precompiled simulator runtime (#![forbid(unsafe_code)])
-tests/                           Falsum suite, frozen-core and DAG gates, tests/artifax (M1-M5, ADV-01..08)
+scripts/                         5-stage SHBT verification harness (verify_shbt_pack.py)
+tests/                           Falsum suite, frozen-core and DAG gates, tests/artifax (M1-M5, ADV-01..08, shbt/)
 ```
 
 ## License

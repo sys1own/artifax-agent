@@ -71,7 +71,6 @@ def normalize_wire_units(ir: SystemModelIR, wires: tuple[PortWire, ...]) -> tupl
 
 
 def check_l1(ir: SystemModelIR, candidate_id: str, *, supersedes: str | None = None) -> LevelResult:
-    del supersedes  # recorded by the audit report; Level 1 rules are identical for supersession candidates
     comp = ir.get_component(candidate_id)
     if comp is None:
         return LevelResult(False, "L1_CANDIDATE_MISSING", f"{candidate_id} is not in the candidate model")
@@ -120,4 +119,13 @@ def check_l1(ir: SystemModelIR, candidate_id: str, *, supersedes: str | None = N
             return LevelResult(False, "L1_CONSTANT_DRIFT_CONFLICT",
                                f"{candidate_id}.{p.name} = {mine} {p.unit_expr} drifts {drift:.3e} from locked "
                                f"{locked[0]} {locked[1]}", {"constant": p.name, "relative_drift": drift})
+    if ir.physics_profile != "STANDARD" and (
+        ir.physics_profile == "SHBT_EXTENDED" or ir.epistemic_scope == "CONDITIONAL_SHBT_MODEL"
+    ):
+        from ..extensions.shbt.loader import load_shbt_pack
+        from ..extensions.shbt.no_go_gate import check_shbt_regime_l1
+
+        ok, code, summary, details = check_shbt_regime_l1(ir, candidate_id, load_shbt_pack(), supersedes=supersedes)
+        if not ok:
+            return LevelResult(False, code, summary, details)
     return LevelResult(True, None, "ports bound, exact SI conversions, constants locked, single drivers")

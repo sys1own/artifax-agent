@@ -244,7 +244,9 @@ def auto_wire(task: TaskSpec, components: Sequence[CertifiedComponent],
 # ------------------------------------------------------------------------------------------------- assembly
 def build_system_ir(task: TaskSpec, components: Iterable[CertifiedComponent], wires: Iterable[PortWire], *,
                     snapshot_seq: int, parent_digest: str | None,
-                    superseded_lineage: Sequence[tuple[str, str, int]] = ()) -> SystemModelIR:
+                    superseded_lineage: Sequence[tuple[str, str, int]] = (),
+                    epistemic_scope: str | None = None,
+                    shbt_pack_blake3: str | None = None) -> SystemModelIR:
     """Assemble, resolve (Tarjan/Kahn/tearing) and seal (tag 0x11) one immutable SystemModelIR snapshot."""
     comps = tuple(sorted(components, key=lambda c: c.component_id))
     ids = [c.component_id for c in comps]
@@ -253,7 +255,14 @@ def build_system_ir(task: TaskSpec, components: Iterable[CertifiedComponent], wi
     wire_t = tuple(sorted(wires, key=lambda w: w.wire_id))
     plan, torn = resolve_execution_plan(comps, wire_t)
     wire_t = tuple(w.model_copy(update={"is_feedback_tear_edge": w.wire_id in torn}) for w in wire_t)
+    eff_scope = epistemic_scope or task.epistemic_scope
+    if any(c.epistemic_scope == "CONDITIONAL_SHBT_MODEL" for c in comps):
+        eff_scope = "CONDITIONAL_SHBT_MODEL"
+    eff_pack = shbt_pack_blake3 or task.shbt_pack_blake3 or next(
+        (c.shbt_pack_blake3 for c in comps if c.shbt_pack_blake3), None
+    )
     body = dict(snapshot_seq=snapshot_seq, parent_digest=parent_digest, task_lock_digest=task.task_lock_blake3,
+                physics_profile=task.physics_profile, epistemic_scope=eff_scope, shbt_pack_blake3=eff_pack,
                 global_constants=dict(task.global_constants), design_variables=task.design_variables, components=comps,
                 superseded_lineage=tuple(tuple(x) for x in superseded_lineage), wires=wire_t, objectives=task.objectives,
                 constraints=task.constraints, execution_plan=plan)

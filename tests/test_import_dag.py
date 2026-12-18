@@ -175,11 +175,16 @@ _HV_LAYERS = {
 }
 _AX_LAYERS = {
     "": 0, "schemas": 0, "storage": 0,
-    "sandbox": 1,
+    "sandbox": 1, "extensions": 1,
     "falsum_seam": 2, "composition": 2, "sim": 2,
     "governance": 3, "consistency": 3,
     "control": 4,
     "docs_writer": 5, "cli": 5, "__main__": 5,
+}
+_AX_MODULE_LAYERS = {
+    "artifax_agent.extensions.shbt.loader": 1,
+    "artifax_agent.extensions.shbt.router": 2,
+    "artifax_agent.extensions.shbt.no_go_gate": 3,
 }
 #: Function-level (lazy) upward imports that already exist in the cloned Falsum core. Pinned exactly: a new lazy upward
 #: edge anywhere fails the gate. Top-level imports are never allowed to point upward.
@@ -196,7 +201,7 @@ PINNED_LAZY_UPWARD_EDGES = {
     ("hypo_verify.runtime.purity", "hypo_verify.research.meaningfulness"),
 }
 #: Deterministic compiler / gate packages must never reach the LLM control plane or any LLM client.
-DETERMINISTIC_PACKAGES = ("sim", "consistency", "composition")
+DETERMINISTIC_PACKAGES = ("sim", "consistency", "composition", "extensions")
 DETERMINISTIC_FORBIDDEN = (f"{ARTIFAX}.control", f"{PKG}.llm", "openai", "httpx")
 
 #: exec/eval/compile/sympify: only Falsum's two OS-isolated workers may execute code; the remaining frozen-core call
@@ -219,6 +224,8 @@ def _module_name(path: Path) -> str:
 
 
 def _layer(module: str) -> int | None:
+    if module in _AX_MODULE_LAYERS:
+        return _AX_MODULE_LAYERS[module]
     parts = module.split(".")
     table = _HV_LAYERS if parts[0] == PKG else _AX_LAYERS if parts[0] == ARTIFAX else None
     if table is None:

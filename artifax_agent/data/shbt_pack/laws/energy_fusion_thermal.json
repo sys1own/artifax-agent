@@ -1,0 +1,557 @@
+[
+  {
+    "assumptions": [
+      "1800-module LANR starter ledger (shbt-cf/shbt-power) with 1633-module floor"
+    ],
+    "description": "LANR N-module auxiliary grid net power surplus above 906 kW Landauer debt (P_net = N_mod * 555.03 - P_debt).",
+    "domain": "energy_fusion_thermal",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "binary",
+            "lhs": {
+              "kind": "sym",
+              "name": "N_mod"
+            },
+            "op": "mul",
+            "rhs": {
+              "kind": "sym",
+              "name": "P_mod"
+            }
+          },
+          "op": "sub",
+          "rhs": {
+            "kind": "sym",
+            "name": "P_debt"
+          }
+        },
+        "kind": "assign",
+        "target": "P_surplus"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_lanr_net_solvency",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "W",
+      "conditions": [
+        {
+          "lhs": "P_surplus",
+          "op": ">=",
+          "rhs": "4000"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "N_mod * P_mod - P_debt",
+          "name": "P_surplus",
+          "unit": "W"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "P_mod",
+          "unit": "W",
+          "value": "555.03"
+        },
+        {
+          "name": "P_debt",
+          "unit": "W",
+          "value": "906000"
+        }
+      ],
+      "problem_summary": "LANR auxiliary grid maintains strictly positive Landauer solvency for N_mod in [1640, 1800]",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "1800",
+          "low": "1640",
+          "name": "N_mod",
+          "unit": "1"
+        }
+      ],
+      "source_quote": "For every N_mod in [1640, 1800], P_surplus >= 4000"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 1800.0,
+        "domain_lo": 1640.0,
+        "name": "N_mod",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": 555.03,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "P_mod",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          1,
+          2,
+          -3,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "W"
+      },
+      {
+        "default_value": 906000.0,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "P_debt",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          1,
+          2,
+          -3,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "W"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "P_surplus",
+        "role": "output_port",
+        "si_dim_q7": [
+          1,
+          2,
+          -3,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "W"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "a441cdad628750659c9e9b14efbd27954c7c2dc9",
+      "file_path": "crates/shbt-power-core/src/constants.rs",
+      "repo": "shbt-power",
+      "symbol_or_thm": "LANR_MODULE_NET_W"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "P_surplus": 4249.199999999953
+        },
+        "inputs": {
+          "N_mod": 1640.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "P_surplus": 37551.0
+        },
+        "inputs": {
+          "N_mod": 1700.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "P_surplus": 93054.0
+        },
+        "inputs": {
+          "N_mod": 1800.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_B_LAB"
+  },
+  {
+    "assumptions": [
+      "40 keV X-ray trigger -> 2.446 MeV release at 45.8% net conversion efficiency"
+    ],
+    "description": "Coherent graser 178m2Hf isomer battery net electrical energy E_elec = eta_conv * rho_E * m_core.",
+    "domain": "energy_fusion_thermal",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "binary",
+            "lhs": {
+              "kind": "sym",
+              "name": "eta_conv"
+            },
+            "op": "mul",
+            "rhs": {
+              "kind": "sym",
+              "name": "rho_E"
+            }
+          },
+          "op": "mul",
+          "rhs": {
+            "kind": "sym",
+            "name": "m_core"
+          }
+        },
+        "kind": "assign",
+        "target": "E_elec"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_isomer_battery_energy",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "J",
+      "conditions": [
+        {
+          "lhs": "E_elec",
+          "op": ">=",
+          "rhs": "3.0e13"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "eta_conv * rho_E * m_core",
+          "name": "E_elec",
+          "unit": "J"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "rho_E",
+          "unit": "J/kg",
+          "value": "1.326295e12"
+        },
+        {
+          "name": "eta_conv",
+          "unit": "1",
+          "value": "0.458"
+        }
+      ],
+      "problem_summary": "Isomer battery net electrical yield exceeds 30 TJ across core mass [50, 400] kg",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "400",
+          "low": "50",
+          "name": "m_core",
+          "unit": "kg"
+        }
+      ],
+      "source_quote": "For every m_core in [50, 400], E_elec >= 3.0e13"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 400.0,
+        "domain_lo": 50.0,
+        "name": "m_core",
+        "role": "input_port",
+        "si_dim_q7": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "kg"
+      },
+      {
+        "default_value": 1326295000000.0,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "rho_E",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          2,
+          -2,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "J/kg"
+      },
+      {
+        "default_value": 0.458,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "eta_conv",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "E_elec",
+        "role": "output_port",
+        "si_dim_q7": [
+          1,
+          2,
+          -2,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "J"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "eb1710886d5b2311038389a0b66c798d061c4202",
+      "file_path": "formal/verify_ghost_battery.py",
+      "repo": "shbt-ghost",
+      "symbol_or_thm": "THEOREM_1:ISOMER_BATTERY"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "E_elec": 30372155500000.0
+        },
+        "inputs": {
+          "m_core": 50.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "E_elec": 121488622000000.0
+        },
+        "inputs": {
+          "m_core": 200.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "E_elec": 228999978038900.0
+        },
+        "inputs": {
+          "m_core": 376.99
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_B_MOBILE"
+  },
+  {
+    "assumptions": [
+      "89.519% 5-stage hybrid DEC efficiency on dual-sector MAR-312 annihilation bus"
+    ],
+    "description": "SHBT-MAR-312 mass-annihilation 5-stage relativistic DEC electrical power P_elec = eta_dec * mdot * c^2.",
+    "domain": "energy_fusion_thermal",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "binary",
+            "lhs": {
+              "kind": "sym",
+              "name": "eta_dec"
+            },
+            "op": "mul",
+            "rhs": {
+              "kind": "sym",
+              "name": "mdot"
+            }
+          },
+          "op": "mul",
+          "rhs": {
+            "kind": "sym",
+            "name": "c2"
+          }
+        },
+        "kind": "assign",
+        "target": "P_elec"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_mar312_dec_power",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "W",
+      "conditions": [
+        {
+          "lhs": "P_elec",
+          "op": ">=",
+          "rhs": "8.0e10"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "eta_dec * mdot * c2",
+          "name": "P_elec",
+          "unit": "W"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "c2",
+          "unit": "J/kg",
+          "value": "8.987551787368176e+16"
+        },
+        {
+          "name": "eta_dec",
+          "unit": "1",
+          "value": "0.89519"
+        }
+      ],
+      "problem_summary": "MAR-312 5-stage relativistic DEC delivers >= 80 GW across mass flow [1e-6, 1e-2] kg/s",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "1e-2",
+          "low": "1e-6",
+          "name": "mdot",
+          "unit": "kg/s"
+        }
+      ],
+      "source_quote": "For every mdot in [1e-6, 1e-2], P_elec >= 8.0e10"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 0.01,
+        "domain_lo": 1e-06,
+        "name": "mdot",
+        "role": "input_port",
+        "si_dim_q7": [
+          1,
+          0,
+          -1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "kg/s"
+      },
+      {
+        "default_value": 8.987551787368176e+16,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "c2",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          2,
+          -2,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "J/kg"
+      },
+      {
+        "default_value": 0.89519,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "eta_dec",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "P_elec",
+        "role": "output_port",
+        "si_dim_q7": [
+          1,
+          2,
+          -3,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "W"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "81182665db52030605f84d1329f29104618078bd",
+      "file_path": "README.md",
+      "repo": "shbt-warp",
+      "symbol_or_thm": "SHBT-MAR-312:DEC"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "P_elec": 80455664845.34117
+        },
+        "inputs": {
+          "mdot": 1e-06
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "P_elec": 8045566484534.118
+        },
+        "inputs": {
+          "mdot": 0.0001
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "P_elec": 804556648453411.8
+        },
+        "inputs": {
+          "mdot": 0.01
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_B_MOBILE"
+  }
+]

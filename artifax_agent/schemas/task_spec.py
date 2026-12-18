@@ -90,6 +90,9 @@ class TaskSpec(BaseModel):
     monotonicity_invariants: tuple[MonotonicityInvariant, ...] = ()
     conservation_laws: tuple[ConservationLawCheck, ...] = ()
     stopping_policy: StoppingPolicy = Field(default_factory=StoppingPolicy)
+    physics_profile: Literal["STANDARD", "SHBT_EXTENDED", "AUTO_FRONTIER"] = "STANDARD"
+    epistemic_scope: Literal["STANDARD_PHYSICS", "CONDITIONAL_SHBT_MODEL"] = "STANDARD_PHYSICS"
+    shbt_pack_blake3: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     task_lock_blake3: str = Field(..., pattern=r"^[0-9a-f]{64}$")
 
     @model_validator(mode="after")

@@ -1,0 +1,467 @@
+[
+  {
+    "assumptions": [
+      "S_shunt = (10/33)^2 = 100/1089 exact rational Stinespring factor"
+    ],
+    "description": "Stinespring visible-sector residual power after Heegaard-Floer symplectic shunting S_shunt = 100/1089.",
+    "domain": "foundations_uiipm",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "sym",
+            "name": "S_shunt"
+          },
+          "op": "mul",
+          "rhs": {
+            "kind": "sym",
+            "name": "P_total"
+          }
+        },
+        "kind": "assign",
+        "target": "P_vis_shunted"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_stinespring_dark_shunt_heat",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "W",
+      "conditions": [
+        {
+          "lhs": "P_vis_shunted",
+          "op": "<=",
+          "rhs": "0.1 * P_total"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "S_shunt * P_total",
+          "name": "P_vis_shunted",
+          "unit": "W"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "S_shunt",
+          "unit": "1",
+          "value": "100/1089"
+        }
+      ],
+      "problem_summary": "SHBT Stinespring symplectic shunted visible heat stays below 10% of total power",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "1000000000",
+          "low": "1000",
+          "name": "P_total",
+          "unit": "W"
+        }
+      ],
+      "source_quote": "For every P_total in [1000, 1000000000], P_vis_shunted <= 0.1 * P_total"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 1000000000.0,
+        "domain_lo": 1000.0,
+        "name": "P_total",
+        "role": "input_port",
+        "si_dim_q7": [
+          1,
+          2,
+          -3,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "W"
+      },
+      {
+        "default_value": 0.09182736455463728,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "S_shunt",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "P_vis_shunted",
+        "role": "output_port",
+        "si_dim_q7": [
+          1,
+          2,
+          -3,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "W"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "src/shbt/projection_invariants.rs",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "GATE-UIIPM-02"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "P_vis_shunted": 91.82736455463728
+        },
+        "inputs": {
+          "P_total": 1000.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "P_vis_shunted": 91827.36455463729
+        },
+        "inputs": {
+          "P_total": 1000000.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "P_vis_shunted": 91827364.55463728
+        },
+        "inputs": {
+          "P_total": 1000000000.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "UNIVERSAL_FOUNDATION"
+  },
+  {
+    "assumptions": [
+      "346 Dynkin slots per handle at tau_KZ = 17.01 as"
+    ],
+    "description": "Stage-0 genus-g handle nucleation energy floor E_nuc(g) = g * E_nuc_single_handle (THM-DARK-BOOT-01).",
+    "domain": "foundations_uiipm",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "sym",
+            "name": "n_handles"
+          },
+          "op": "mul",
+          "rhs": {
+            "kind": "sym",
+            "name": "E_handle"
+          }
+        },
+        "kind": "assign",
+        "target": "E_nuc"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_stage0_nucleation_floor",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "J",
+      "conditions": [
+        {
+          "lhs": "E_nuc",
+          "op": "<=",
+          "rhs": "1e-9"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "n_handles * E_handle",
+          "name": "E_nuc",
+          "unit": "J"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "E_handle",
+          "unit": "J",
+          "value": "3.369518229743008e-15"
+        }
+      ],
+      "problem_summary": "Stage-0 nucleation energy scales linearly with handle count and stays below 1 nJ for g <= 100",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "100",
+          "low": "1",
+          "name": "n_handles",
+          "unit": "1"
+        }
+      ],
+      "source_quote": "For every n_handles in [1, 100], E_nuc <= 1e-9"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 100.0,
+        "domain_lo": 1.0,
+        "name": "n_handles",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": 3.369518229743008e-15,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "E_handle",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          1,
+          2,
+          -2,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "J"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "E_nuc",
+        "role": "output_port",
+        "si_dim_q7": [
+          1,
+          2,
+          -2,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "J"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "a12b0c049bb27dabff587477bb968e0c09e977bf",
+      "file_path": "crates/shbt-swarm-bcr/src/cold_boot.rs",
+      "repo": "shbt-swarm",
+      "symbol_or_thm": "THM-DARK-BOOT-01"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "E_nuc": 3.369518229743008e-15
+        },
+        "inputs": {
+          "n_handles": 1.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "E_nuc": 2.021710937845805e-14
+        },
+        "inputs": {
+          "n_handles": 6.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "E_nuc": 3.369518229743008e-13
+        },
+        "inputs": {
+          "n_handles": 100.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_B_LAB"
+  },
+  {
+    "assumptions": [
+      "Canonical WZW branch (26, 8, 312) with c_tot = 32327/616"
+    ],
+    "description": "Affine WZW visible + coset central charge budget scaled by active channel fraction f_ch.",
+    "domain": "foundations_uiipm",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "sym",
+            "name": "f_ch"
+          },
+          "op": "mul",
+          "rhs": {
+            "kind": "sym",
+            "name": "c_tot"
+          }
+        },
+        "kind": "assign",
+        "target": "c_eff"
+      }
+    ],
+    "fidelity_tier": 1,
+    "law_id": "shbt_wzw_central_charge_closure",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "1",
+      "conditions": [
+        {
+          "lhs": "c_eff",
+          "op": "<=",
+          "rhs": "53.0"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "f_ch * c_tot",
+          "name": "c_eff",
+          "unit": "1"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "c_tot",
+          "unit": "1",
+          "value": "32327/616"
+        }
+      ],
+      "problem_summary": "Effective WZW central charge stays bounded by 32327/616 over active channel fraction [0.1, 1.0]",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "1.0",
+          "low": "0.1",
+          "name": "f_ch",
+          "unit": "1"
+        }
+      ],
+      "source_quote": "For every f_ch in [0.1, 1.0], c_eff <= 53.0"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 1.0,
+        "domain_lo": 0.1,
+        "name": "f_ch",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": 52.478896103896105,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "c_tot",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "c_eff",
+        "role": "output_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "0b2fe30e9ae66d8ffc8556c3a5bea3b93e8d76cf",
+      "file_path": "formal/verify_uiipm_warp_bridge.py",
+      "repo": "shbt-precision",
+      "symbol_or_thm": "THM-UIIPM-WARP-01"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "c_eff": 5.247889610389611
+        },
+        "inputs": {
+          "f_ch": 0.1
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "c_eff": 26.239448051948052
+        },
+        "inputs": {
+          "f_ch": 0.5
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "c_eff": 52.478896103896105
+        },
+        "inputs": {
+          "f_ch": 1.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "UNIVERSAL_FOUNDATION"
+  }
+]

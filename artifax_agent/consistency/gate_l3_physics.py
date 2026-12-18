@@ -215,4 +215,15 @@ def check_l3(ir: SystemModelIR, candidate_id: str, task: TaskSpec, *, build_dir:
         out.result = LevelResult(False, "L3_MONOTONICITY_SIGN_VIOLATION",
                                  f"d{mono[0].get('output')}/d{mono[0].get('input')} violates "
                                  f"{mono[0].get('expected')}", {"violations": mono})
+        return out
+    if task.physics_profile != "STANDARD" and (
+        task.physics_profile == "SHBT_EXTENDED" or ir.epistemic_scope == "CONDITIONAL_SHBT_MODEL"
+    ):
+        from ..extensions.shbt.loader import load_shbt_pack
+        from ..extensions.shbt.no_go_gate import check_shbt_no_go_l3
+
+        ok, code, summary, details = check_shbt_no_go_l3(ir, points, results, load_shbt_pack())
+        if not ok:
+            out.worst_witness = details.get("witness")
+            out.result = LevelResult(False, code, summary, details)
     return out

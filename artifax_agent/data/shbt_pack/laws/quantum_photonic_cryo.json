@@ -1,0 +1,553 @@
+[
+  {
+    "assumptions": [
+      "Quarter-wave thickness d_m = 6.395 nm at nominal sapphire Z_s = 44.178 MRayl"
+    ],
+    "description": "Quarter-wave sapphire-aerogel-He4 acoustic power reflectance R = ((Z_m^2 - Z_s*Z_h)/(Z_m^2 + Z_s*Z_h))^2.",
+    "domain": "quantum_photonic_cryo",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "binary",
+            "lhs": {
+              "kind": "binary",
+              "lhs": {
+                "kind": "binary",
+                "lhs": {
+                  "kind": "sym",
+                  "name": "Z_m"
+                },
+                "op": "pow",
+                "rhs": {
+                  "den": "1",
+                  "kind": "const",
+                  "num": "2"
+                }
+              },
+              "op": "sub",
+              "rhs": {
+                "kind": "sym",
+                "name": "Z_prod"
+              }
+            },
+            "op": "div",
+            "rhs": {
+              "kind": "binary",
+              "lhs": {
+                "kind": "binary",
+                "lhs": {
+                  "kind": "sym",
+                  "name": "Z_m"
+                },
+                "op": "pow",
+                "rhs": {
+                  "den": "1",
+                  "kind": "const",
+                  "num": "2"
+                }
+              },
+              "op": "add",
+              "rhs": {
+                "kind": "sym",
+                "name": "Z_prod"
+              }
+            }
+          },
+          "op": "pow",
+          "rhs": {
+            "den": "1",
+            "kind": "const",
+            "num": "2"
+          }
+        },
+        "kind": "assign",
+        "target": "R_acoustic"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_quarter_wave_acoustic_reflectance",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "1",
+      "conditions": [
+        {
+          "lhs": "R_acoustic",
+          "op": "<=",
+          "rhs": "1e-5"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "((Z_m^2 - Z_prod) / (Z_m^2 + Z_prod))^2",
+          "name": "R_acoustic",
+          "unit": "1"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "Z_prod",
+          "unit": "kg^2/(m^4*s^2)",
+          "value": "1325261440000.0"
+        }
+      ],
+      "problem_summary": "Aerogel quarter-wave impedance match keeps acoustic reflectance below 1e-5 across tolerance band",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "1152000",
+          "low": "1150000",
+          "name": "Z_m",
+          "unit": "kg/(m^2*s)"
+        }
+      ],
+      "source_quote": "For every Z_m in [1150000, 1152000], R_acoustic <= 1e-5"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 1152000.0,
+        "domain_lo": 1150000.0,
+        "name": "Z_m",
+        "role": "input_port",
+        "si_dim_q7": [
+          1,
+          -2,
+          -1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "kg/(m^2*s)"
+      },
+      {
+        "default_value": 1325261440000.0,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "Z_prod",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          2,
+          -4,
+          -2,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "kg^2/(m^4*s^2)"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "R_acoustic",
+        "role": "output_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "eaa642e4f9a55b5809874baaabd96882a4070f33",
+      "file_path": "simulator/multi_physics/thermal_fea_sp_sim.py",
+      "repo": "shbt-qc",
+      "symbol_or_thm": "THM-QC-04:V-39"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "R_acoustic": 0.0
+        },
+        "inputs": {
+          "Z_m": 1151200.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "R_acoustic": 1.0877109898722124e-06
+        },
+        "inputs": {
+          "Z_m": 1150000.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "R_acoustic": 4.825880424576063e-07
+        },
+        "inputs": {
+          "Z_m": 1152000.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_B_LAB"
+  },
+  {
+    "assumptions": [
+      "Acoustic-mismatch Kapitza T^3 conductance scaling at cryogenic temperatures"
+    ],
+    "description": "Kapitza interfacial temperature jump dT_K = q_flux / (alpha_K * T_bath^3) across cryogenic sapphire-He4 interface.",
+    "domain": "quantum_photonic_cryo",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "sym",
+            "name": "q_flux"
+          },
+          "op": "div",
+          "rhs": {
+            "kind": "binary",
+            "lhs": {
+              "kind": "sym",
+              "name": "alpha_K"
+            },
+            "op": "mul",
+            "rhs": {
+              "kind": "binary",
+              "lhs": {
+                "kind": "sym",
+                "name": "T_bath"
+              },
+              "op": "pow",
+              "rhs": {
+                "den": "1",
+                "kind": "const",
+                "num": "3"
+              }
+            }
+          }
+        },
+        "kind": "assign",
+        "target": "dT_kapitza"
+      }
+    ],
+    "fidelity_tier": 2,
+    "law_id": "shbt_kapitza_interfacial_drop",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "K",
+      "conditions": [
+        {
+          "lhs": "dT_kapitza",
+          "op": "<=",
+          "rhs": "0.01"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "q_flux / (alpha_K * T_bath^3)",
+          "name": "dT_kapitza",
+          "unit": "K"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "alpha_K",
+          "unit": "W/(m^2*K^4)",
+          "value": "10000"
+        }
+      ],
+      "problem_summary": "Kapitza interfacial temperature drop remains below 10 mK across cryo operating box",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "5000",
+          "low": "10",
+          "name": "q_flux",
+          "unit": "W/m^2"
+        },
+        {
+          "high": "22.0",
+          "low": "4.0",
+          "name": "T_bath",
+          "unit": "K"
+        }
+      ],
+      "source_quote": "For every q_flux in [10, 5000], T_bath in [4.0, 22.0], dT_kapitza <= 0.01"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 5000.0,
+        "domain_lo": 10.0,
+        "name": "q_flux",
+        "role": "input_port",
+        "si_dim_q7": [
+          1,
+          0,
+          -3,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "W/m^2"
+      },
+      {
+        "default_value": null,
+        "domain_hi": 22.0,
+        "domain_lo": 4.0,
+        "name": "T_bath",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0
+        ],
+        "unit_expr": "K"
+      },
+      {
+        "default_value": 10000.0,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "alpha_K",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          1,
+          0,
+          -3,
+          0,
+          -4,
+          0,
+          0
+        ],
+        "unit_expr": "W/(m^2*K^4)"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "dT_kapitza",
+        "role": "output_port",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0
+        ],
+        "unit_expr": "K"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "eaa642e4f9a55b5809874baaabd96882a4070f33",
+      "file_path": "simulator/multi_physics/thermal_fea_sp_sim.py",
+      "repo": "shbt-qc",
+      "symbol_or_thm": "_kapitza_resistance"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "dT_kapitza": 0.0001349746247705431
+        },
+        "inputs": {
+          "T_bath": 4.2,
+          "q_flux": 100.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "dT_kapitza": 0.0001
+        },
+        "inputs": {
+          "T_bath": 10.0,
+          "q_flux": 1000.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "dT_kapitza": 5.2999468357986954e-05
+        },
+        "inputs": {
+          "T_bath": 21.13,
+          "q_flux": 5000.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_B_LAB"
+  },
+  {
+    "assumptions": [
+      "Worst-case 4-stage recovery sum 40+65+115+80 = 300 cycles (V-27)"
+    ],
+    "description": "Post-quench PLL recovery latency t_rec = N_cycles / f_tsc bounded by 120 ns at f_tsc >= 2.5 GHz (V-27).",
+    "domain": "quantum_photonic_cryo",
+    "equations": [
+      {
+        "expr": {
+          "kind": "binary",
+          "lhs": {
+            "kind": "sym",
+            "name": "N_cycles"
+          },
+          "op": "div",
+          "rhs": {
+            "kind": "sym",
+            "name": "f_tsc"
+          }
+        },
+        "kind": "assign",
+        "target": "t_rec"
+      }
+    ],
+    "fidelity_tier": 1,
+    "law_id": "shbt_post_quench_recovery_time",
+    "let_bindings": [],
+    "mode_b_target_form_template": {
+      "claim_unit": "s",
+      "conditions": [
+        {
+          "lhs": "t_rec",
+          "op": "<=",
+          "rhs": "1.200001e-7"
+        }
+      ],
+      "extrema": [],
+      "formulas": [
+        {
+          "expr": "N_cycles / f_tsc",
+          "name": "t_rec",
+          "unit": "s"
+        }
+      ],
+      "parameters": [
+        {
+          "name": "N_cycles",
+          "unit": "1",
+          "value": "300"
+        }
+      ],
+      "problem_summary": "Post-quench recovery time stays at or below 120 ns for TSC frequency in [2.5, 5.0] GHz",
+      "quantifier": "forall_domain",
+      "schema_version": "invar.form.sweep.v1",
+      "scientific_domain": "PHYSICS_THERMO",
+      "searched": [
+        {
+          "high": "5000000000",
+          "low": "2500000000",
+          "name": "f_tsc",
+          "unit": "Hz"
+        }
+      ],
+      "source_quote": "For every f_tsc in [2500000000, 5000000000], t_rec <= 1.200001e-7"
+    },
+    "ports": [
+      {
+        "default_value": null,
+        "domain_hi": 5000000000.0,
+        "domain_lo": 2500000000.0,
+        "name": "f_tsc",
+        "role": "input_port",
+        "si_dim_q7": [
+          0,
+          0,
+          -1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "Hz"
+      },
+      {
+        "default_value": 300.0,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "N_cycles",
+        "role": "read_only_parameter",
+        "si_dim_q7": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "1"
+      },
+      {
+        "default_value": null,
+        "domain_hi": null,
+        "domain_lo": null,
+        "name": "t_rec",
+        "role": "output_port",
+        "si_dim_q7": [
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        "unit_expr": "s"
+      }
+    ],
+    "provenance": {
+      "commit_sha": "eaa642e4f9a55b5809874baaabd96882a4070f33",
+      "file_path": "formal/formal_verification.py",
+      "repo": "shbt-qc",
+      "symbol_or_thm": "V-27:RECOVERY_BOUND_NS"
+    },
+    "reference_probes": [
+      {
+        "expected_outputs": {
+          "t_rec": 1.2e-07
+        },
+        "inputs": {
+          "f_tsc": 2500000000.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "t_rec": 1e-07
+        },
+        "inputs": {
+          "f_tsc": 3000000000.0
+        },
+        "rtol": 1e-09
+      },
+      {
+        "expected_outputs": {
+          "t_rec": 6e-08
+        },
+        "inputs": {
+          "f_tsc": 5000000000.0
+        },
+        "rtol": 1e-09
+      }
+    ],
+    "regime_tier": "TIER_B_LAB"
+  }
+]
