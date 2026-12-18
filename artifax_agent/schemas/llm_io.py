@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 METRIC_PORT_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,47}(\.[A-Za-z_][A-Za-z0-9_]{0,47})?$"
 
@@ -110,6 +110,22 @@ class NlBriefOut(BaseModel):
                      "the whole box. No references to the conversation."))
 
 
+import re as _re
+
+
+def normalize_label_id(v: Any) -> Any:
+    """Ids are labels, not physics: `R_n_min` / `Max-Temp` -> `r_n_min` / `max_temp` (pattern ^[a-z][a-z0-9_]{0,47}$).
+    A live lock failed three Call-2 attempts on a capitalised constraint id the model never fixed."""
+    if not isinstance(v, str):
+        return v
+    t = _re.sub(r"_+", "_", _re.sub(r"[^a-z0-9_]+", "_", v.strip().lower())).strip("_")
+    if not t:
+        return v
+    if not t[0].isalpha():
+        t = "c_" + t
+    return t[:48].rstrip("_") or v
+
+
 class DesignVariableDraft(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     name: str = Field(..., pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")
@@ -121,6 +137,8 @@ class DesignVariableDraft(BaseModel):
 class ObjectiveDraft(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     objective_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,47}$")
+
+    _norm_objective_id = field_validator("objective_id", mode="before")(normalize_label_id)
     metric_port: str = Field(
         ..., pattern=METRIC_PORT_PATTERN,
         description=("ONE port or design-variable name (identifier), never an expression such as d_1+d_2: name the "
@@ -134,6 +152,8 @@ class ObjectiveDraft(BaseModel):
 class ConstraintDraft(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     constraint_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,47}$")
+
+    _norm_constraint_id = field_validator("constraint_id", mode="before")(normalize_label_id)
     description: str = Field(..., max_length=400)
     metric_port: str = Field(
         ..., pattern=METRIC_PORT_PATTERN,

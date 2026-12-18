@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 
+from pathlib import Path
+
 import pytest
 
 from artifax_agent import cli
@@ -250,3 +252,121 @@ def test_auto_frontier_does_not_escalate_a_pure_taskspec_contradiction(tmp_path,
         con.close()
     assert "AUTO_FRONTIER_ESCALATION_SKIPPED" in kinds
     assert not ctx.get("shbt_frontier_active") and ctx.get("infeasibility_scope") == "TASKSPEC_ONLY"
+
+
+def test_wiring_dimension_check_names_the_sources_that_fit():
+    """Live L-A4a: Flash wired a dimensionless emissivity to a temperature port; the whole candidate was then rejected
+    at the integration gate. The wiring validator now rejects it up front and says which sources fit."""
+    from artifax_agent.control.fsm import wiring_dimension_error
+
+    src = {"$DESIGN_VAR.emiss": (0,) * 7, "$DESIGN_VAR.T_s": (0, 0, 0, 0, 1, 0, 0), "$GLOBAL_CONST.T_sink": (0, 0, 0, 0, 1, 0, 0)}
+    dst = {"rad.T_surf": (0, 0, 0, 0, 1, 0, 0)}
+    err = wiring_dimension_error("$DESIGN_VAR.emiss", "rad.T_surf", src, dst)
+    assert err and "$DESIGN_VAR.T_s" in err and "$GLOBAL_CONST.T_sink" in err and "emiss'" not in err.split("dimension (")[-1]
+    assert wiring_dimension_error("$DESIGN_VAR.T_s", "rad.T_surf", src, dst) is None
+    assert wiring_dimension_error("$DESIGN_VAR.emiss", "rad.unknown", src, dst) is None
+    none = wiring_dimension_error("$DESIGN_VAR.emiss", "rad.T_surf", {"$DESIGN_VAR.emiss": (0,) * 7}, dst)
+    assert none and "no matching variable" in none
+
+
+def test_addressed_metric_is_bound_to_a_differently_named_output_and_its_siblings():
+    """Live L-A4a: a certified component produced `Q_panel` for the metric symbol `Q`; the v1 deterministic binding
+    compared lowercase enum roles to uppercase names, never fired, and the model stayed unwired (so no certificate)."""
+    from types import SimpleNamespace as NS
+
+    from artifax_agent.control.fsm import ArtifaxFSM
+    from artifax_agent.schemas.system_ir import SlotRole
+
+    W = (1, 2, -3, 0, 0, 0, 0)
+    port = lambda n, role, q7: NS(name=n, role=SlotRole(role), si_dim_q7=q7)  # noqa: E731
+    cand = NS(component_id="rad", ports=[port("T_s", "input_port", (0, 0, 0, 0, 1, 0, 0)), port("Q_panel", "output_port", W),
+                                          port("note", "diagnostic", W)])
+    two_outputs = NS(component_id="rad2", ports=[port("Q_a", "output_port", W), port("Q_b", "output_port", W)])
+    task = NS(objectives=[NS(objective_id="feas", metric_port="Q", unit_expr="W")],
+              constraints=[NS(constraint_id="q_min", metric_port="Q", si_dim_q7=W),
+                           NS(constraint_id="ts_max", metric_port="T_s", si_dim_q7=(0, 0, 0, 0, 1, 0, 0))])
+    out = ArtifaxFSM._bind_addressed_metric(NS(task=task), (), cand, "feas")
+    got = {(w.dst_component, w.dst_port, w.src_port) for w in out}
+    assert got == {("$OBJECTIVE", "feas", "Q_panel"), ("$CONSTRAINT", "q_min", "Q_panel")}   # ts_max is another symbol
+    assert ArtifaxFSM._bind_addressed_metric(NS(task=task), (), two_outputs, "feas") == ()    # ambiguous: never guess
+
+
+def test_constraint_and_objective_ids_are_normalised_not_rejected():
+    """Live L-A3d: a capitalised constraint id (`R_n_min`) failed all three Call-2 lock attempts on a label pattern."""
+    from artifax_agent.schemas.llm_io import ConstraintDraft, ObjectiveDraft, normalize_label_id
+
+    assert normalize_label_id("R_n_min") == "r_n_min" and normalize_label_id("Max-Temp (K)") == "max_temp_k"
+    assert normalize_label_id("9lives").startswith("c_")
+    c = ConstraintDraft(constraint_id="R_n_min", description="d", metric_port="R_n", comparator=">=", threshold=0.005, unit_expr="m")
+    assert c.constraint_id == "r_n_min"
+    o = ObjectiveDraft(objective_id="Drag-Proxy", metric_port="drag", direction="MINIMIZE")
+    assert o.objective_id == "drag_proxy"
+
+
+def test_a_per_cycle_token_cap_inside_falsum_fails_the_cycle_not_the_run(monkeypatch):
+    """Live L-A3d: Mode B retries + the Mode A fallback crossed the 60k per-cycle token cap; the run ended as
+    BUDGET_EXHAUSTED_CHECKPOINTED with 70% of the dollar cap unused. A per-cycle cap now costs one cycle only."""
+    from types import SimpleNamespace as NS
+
+    import artifax_agent.control.fsm as fsm
+    monkeypatch.setattr(fsm, "build_grounding", lambda *a, **k: None)
+    prop = {"target_subsystem": "thermal", "candidate_component_id": "cand_one", "hypothesis_intent": "NEW_SUBSYSTEM_MODEL",
+            "falsum_mode": "MODE_A_NL", "falsum_target_id": "PARAM_SWEEP_UNIVERSAL", "nl_hypothesis_brief": "x",
+            "addresses_bottleneck_id": "B1", "engineering_rationale": "r"}
+    env = NS(reason_code="BUDGET_CAP_REACHED", vault_run_id="nl_x", vault_manifest_blake3="m", vault_dir="/x",
+             verdict=NS(value="INCONCLUSIVE_UNVERIFIED"), model_dump=lambda mode=None: {"vault_dir": "/x"})
+    mem: list[tuple] = []
+
+    def fake(axis):
+        return NS(ctx={"proposal": prop, "bottlenecks": [], "vault_runs": []}, task=None, ws=Path("/nonexistent"),
+                  record=NS(outcome=None, notes=[], falsum_verdict=None, vault_run_id=None, vault_manifest=None),
+                  gov=NS(denied_axis=axis), db=NS(begin_immediate=lambda: _NullTx()), run_id="r", cycle_id=2,
+                  active_ir=lambda: None, _shbt_slice=lambda b: None, _portable_envelope=lambda e: {},
+                  falsum=NS(invoke=lambda **k: env), _remember=lambda c, d: mem.append((c, d)))
+
+    f = fake("tokens_per_cycle")
+    assert fsm.ArtifaxFSM._run_falsum(f) == "EVALUATE_TERMINATION"
+    assert f.record.outcome == "FALSUM_CYCLE_TOKEN_CAP" and f.gov.denied_axis is None and mem
+    with pytest.raises(BudgetExceededAbort):                       # the dollar axis (or none named) still ends the run
+        fsm.ArtifaxFSM._run_falsum(fake("cost_usd"))
+
+
+class _NullTx:
+    def __enter__(self):
+        return NS_CUR()
+
+    def __exit__(self, *a):
+        return False
+
+
+class NS_CUR:
+    def execute(self, *a, **k):
+        return None
+
+
+def test_a_bare_figure_is_not_kept_alive_by_an_unrelated_decade_of_another_value():
+    """Live L-A3d: R_0 = 0.005 m locked as 0.001, k_w = 20 as 3.39, R_ref = 0.03 as 0.05 -- all passed the gate because
+    the old any-decade rule matched them against a variable bound `5` and a constant `0.002`. A bare figure now has to
+    survive exactly; only a figure written with a unit may be restated in that unit's scale."""
+    d = _draft(design_variables=(DesignVariableDraft(name="M", unit_expr="1", lo=5.0, hi=8.0),),
+               global_constants=(ConstantDraft(name="R_1", value=0.002, unit_expr="m"),
+                                 ConstantDraft(name="R_0", value=0.001, unit_expr="m"),
+                                 ConstantDraft(name="k_w", value=3.39, unit_expr="W/(m*K)")))
+    goal = "Wall conductivity k_w = 20 W/(m K); R_0 = 0.005 m and R_1 = 0.002 m; Mach number from 5 to 8."
+    bad = check_numeric_fidelity(d, goal)
+    assert any(x.startswith("20") for x in bad) and any(x.startswith("0.005") for x in bad)
+    good = _draft(design_variables=d.design_variables,
+                  global_constants=(ConstantDraft(name="R_1", value=0.002, unit_expr="m"),
+                                    ConstantDraft(name="R_0", value=0.005, unit_expr="m"),
+                                    ConstantDraft(name="k_w", value=20.0, unit_expr="W/(m*K)")))
+    assert check_numeric_fidelity(good, goal) == []
+
+
+def test_a_token_cap_hit_by_any_reservation_in_a_cycle_fails_that_cycle_and_the_run_continues():
+    """Live L-A5a: the OUTER agent's pre-flight reservation crossed tokens_per_cycle in cycle 5 and the whole run ended
+    BUDGET_EXHAUSTED_CHECKPOINTED. Only per-cycle axes are absorbed; dollars/cycles/wall clock stay run-terminal."""
+    import artifax_agent.control.fsm as fsm
+
+    assert set(fsm.CYCLE_SCOPED_AXES) == {"tokens_per_cycle", "tokens_per_falsum_run"}
+    assert not {"cost_usd", "cycles", "wall_clock_s", "total_input_tokens", "total_output_tokens",
+                "consecutive_llm_errors", "user_stop"} & set(fsm.CYCLE_SCOPED_AXES)

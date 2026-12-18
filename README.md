@@ -5,7 +5,7 @@ proposes physical laws, has every law certified (or refuted) by an embedded, fro
 composes certified components into a typed system model, compiles that model into a precompiled Rust simulator,
 optimizes it, and stops only on a sealed, auditable verdict.
 
-Status: functional prototype v1.1. All offline verification gates pass and live end-to-end DeepSeek verification (`L1`-`L4`, `deepseek-v4-pro` / `deepseek-flash`) has been executed; see `docs/audit/live_qa_v1_1_report.md` (and the earlier `docs/audit/live_qa_v1_report.md`) for measured spend and caveats.
+Status: `CONDITIONALLY_OPERATIONAL` (v1.2). The four `P0` blockers of the first operational audit (false `0x17` certification, unusable `bundle.zip`, linked revisions locking a different problem, worker losing proxy variables) are fixed and verified live on DeepSeek (`deepseek-v4-pro` / `deepseek-flash`) through the CLI and the Web Workspace. Two architectural gaps remain open and are documented, not hidden: objective definitions are prose rather than locked, and fractional SI exponents cannot be locked. See `docs/audit/operational_status_audit_v2.md` for the verdict, evidence and checklist (and `docs/audit/live_qa_v1_1_report.md` and `docs/audit/live_qa_v1_report.md` for the earlier campaigns).
 
 ## Design principles
 
@@ -192,7 +192,7 @@ Linux x86_64, Python 3.13, Rust 1.97, `PYTHONUTF8` unset.
 | `cargo test --workspace --release` | 94 passed (75 Falsum native, 19 `artifax_sim_runtime`) |
 | `maturin develop --release` | built and installed |
 | `ruff check hypo_verify artifax_agent tests --select F821,PLW1514` | clean |
-| `pytest -m "not live and not serial" -n 4` / `pytest -m "serial and not live"` | 1872 passed, 1 skipped / 144 passed |
+| `pytest -m "not live and not serial" -n 4` / `pytest -m "serial and not live"` | 1977 passed, 1 skipped / 144 passed (v1.2 tree) |
 | `tests/test_import_dag.py` + `tests/test_frozen_core.py` (six-layer DAG, zero `exec`/`eval`, frozen core checksums) | 87 passed |
 | `tests/artifax/test_two_stage_llm_separation.py` | 4 passed |
 | `tests/artifax/test_e2e_ramjet.py` (6-cycle offline ramjet campaign) | 1 passed, `PARETO_CONVERGED_CERTIFIED`, exit 0 |
@@ -235,6 +235,36 @@ Executed against the live DeepSeek API in default `STANDARD` mode (pricing `$1.3
 - New in v1.1: symbolic right-hand-side constraints (`SystemConstraintSpec.rhs_expr`, Q^7 unit-checked, lowered through Rust, Python oracle, C++20, gates and Z3); two-stage Mode B target-form projection with a zero-token dry-compile preflight; Cycle-0 and partial-closure infeasibility certification (`0x17`, exit `2`); symmetric `MINIMIZE`/`MAXIMIZE` optimality bounds with post-closure convergence; thousands-separated numeric literals (authorised single-file `fidelity.py` fix, anti-gaming test included).
 - Offline gates on the v1.1 tree: `cargo test --workspace --release` 94 passed; `pytest -m "not live and not serial"` 1872 passed, 1 skipped; serial lane 144 passed; DAG plus frozen-core 87 passed (only the `fidelity.py` checksum changed).
 - Caveats: `L1` closes through an `rhs_expr` constraint and a hypervolume plateau rather than a certified fixed-point component; `L4` converges on a plateau without closing the optimality gap. See the v1.1 report.
+
+### Operational hardening and live verification (v1.2)
+
+v1.2 closes the findings of the first operational audit with universal fixes (no prompt-specific logic) and 65 new offline
+regression tests. Measured on the live DeepSeek API (pricing `$1.32/$3.96` and `$0.30/$1.20` per 1M input/output tokens), every
+workspace passing `artifax audit` (9/9, or 10/10 with `shbt_pack_0x18`):
+
+| Scenario | Surface | Exit | Result | USD |
+|---|---|---:|---|---:|
+| `L-A1` microchannel cold plate (planner, `TaskSpecDraft`, run) | Web | [3] | 4 components committed, certified Pareto frontier, 0 alias collisions; `bundle.zip` `200` and restore + `artifax audit` exit `0`; `sim.zip` python and rust agree | `$0.1444` |
+| `L-A2` linked revision, pause, resume | Web | [3] | parent constants preserved byte for byte, only the two requested constraints added; 0 pending reservations on pause; parent hash unchanged | `$0.1903` |
+| `L-A3d` coupled leading-edge control (integer-dimension form) | CLI | 0 | `GOAL_ACHIEVED_CERTIFIED`, 0 false `0x17` | `$0.0367` |
+| `L-A4a` radiator infeasibility | CLI | 2 | `DEFINITIVE_INFEASIBILITY_CERTIFIED` from a certified law | `$0.0110` |
+| `L-A5a` SHBT, `S_shunt = 100/1089` | CLI | 0 | locked exactly; component admitted under `CONDITIONAL_SHBT_MODEL`, audit 10/10 | `$0.0348` |
+| SHBT law by id (`shbt_kdv_warp_stability_power`) | CLI | 0 | deterministic template instantiation, optimum `6857.5004 W`, audit 10/10 | `$0.0390` |
+| `L-A5b` `AUTO_FRONTIER`, lock-only contradiction | CLI | 2 | `TASKSPEC_LOCK_CONTRADICTION`, no vacuous escalation | `$0.0040` |
+
+- Total live spend including every diagnostic run: `$1.003` against the `$1.50` ceiling. Across 60 live cycles, 30% ended
+  `PROPOSAL_UNTRANSLATABLE` (v1 audit: 71%) and 38% committed a component (v1 audit: 14%).
+- Offline gates on the v1.2 tree: `cargo test --workspace --release` 94 passed; `pytest -m "not live and not serial" -n 4`
+  1977 passed, 1 skipped; serial lane 144 passed; DAG plus frozen-core 87 passed; web suite 40 passed; `hypo_verify/` and
+  `tests/frozen_core_manifest.json` unchanged.
+- New in v1.2: licensed pinned parameters and a feasibility-witness backstop before any `0x17`; workspace-relative paths in all
+  durable state; a deterministic `TaskSpecDelta` merge for linked revisions; exact numeric-literal and case-collision gates at
+  lock time; rejection memory in the cycle brief; truncation detection with one continuation; a working Mode A fallback; a
+  separate budget for untranslatable cycles; per-cycle token caps fail the cycle, not the run; first-class instantiation of sealed
+  SHBT pack laws by id; structured JSON errors and exit `5` on lock failure.
+- Open gaps (see the v2 audit, section 5): objective and constraint definitions are not machine-locked, so a certified component
+  is proved true as stated but not proved to be the formula the goal named; fractional SI exponents fail with a guided error; the
+  implicit-balance (Newton) path is proven offline only.
 
 ## Supported targets
 

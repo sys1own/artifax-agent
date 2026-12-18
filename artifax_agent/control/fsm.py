@@ -11,9 +11,10 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Protocol
+from typing import Any, Mapping, Protocol, Sequence
 
 
+from ..composition.slot_roles import is_producing_port
 from ..composition.system_ir import build_system_ir, extend_wiring, open_metrics
 from ..composition.tx_store import TxStore
 from ..composition.vault_admission import AdmittedComponent, AdmittedRefutation, admit_bundle
@@ -78,6 +79,22 @@ class CycleRecord:
     notes: list[str] = field(default_factory=list)
     epistemic_scope: str = "STANDARD_PHYSICS"
     shbt_pack_blake3: str | None = None
+
+
+
+CYCLE_SCOPED_AXES = ("tokens_per_cycle", "tokens_per_falsum_run")
+
+
+def wiring_dimension_error(src_ref: str, dst_ref: str, src_dim: Mapping[str, tuple[int, ...]],
+                           dst_dim: Mapping[str, tuple[int, ...]]) -> str | None:
+    """A wire may only join identical SI dimensions. Name the sources that fit instead of letting the integration gate
+    reject the whole candidate (L1_UNIT_DIMENSION_MISMATCH) after the Falsum spend."""
+    want, got = dst_dim.get(dst_ref), src_dim.get(src_ref)
+    if want is None or got is None or want == got:
+        return None
+    fit = sorted(k for k, d in src_dim.items() if d == want)
+    return (f"dimension mismatch {src_ref} {got} -> {dst_ref} {want}; sources with dimension {want}: "
+            f"{fit or 'none (this port has no matching variable, constant or output)'}")
 
 
 class ArtifaxFSM:
@@ -196,7 +213,18 @@ class ArtifaxFSM:
                 if self.state == "FINALIZE_DOSSIER":
                     self._finalize()
                     break
-                nxt = handlers[self.state]()
+                try:
+                    nxt = handlers[self.state]()
+                except BudgetExceededAbort as exc:
+                    # a per-cycle / per-verification TOKEN cap ends this cycle as a failed attempt; every run-wide axis
+                    # (dollars, total tokens, cycles, wall clock) still terminates the run fail-closed
+                    if exc.axis not in CYCLE_SCOPED_AXES or self.cycle_id < 1 or self.state == "EVALUATE_TERMINATION":
+                        raise
+                    self.gov.denied_axis = None
+                    self.record.outcome = "CYCLE_TOKEN_CAP"
+                    self.record.notes.append(f"cycle stopped at the {exc.axis} cap in state {self.state}")
+                    self._remember("CYCLE_TOKEN_CAP", f"{exc.axis} cap hit in {self.state}: propose a smaller, simpler claim")
+                    nxt = "EVALUATE_TERMINATION"
                 if nxt in TERMINAL_STATES:
                     self.ctx["pending_verdict"] = nxt
                     nxt = "FINALIZE_DOSSIER"
@@ -546,6 +574,14 @@ class ArtifaxFSM:
             cur.execute("UPDATE cycles SET falsum_run_id=?, falsum_verdict=? WHERE run_id=? AND cycle_id=?",
                         (env.vault_run_id, env.verdict.value, self.run_id, self.cycle_id))
         if env.reason_code == "BUDGET_CAP_REACHED":
+            if getattr(self.gov, "denied_axis", None) in ("tokens_per_cycle", "tokens_per_falsum_run"):
+                # a per-cycle / per-verification token cap ends THIS cycle (a failed attempt), not the whole run: the dollar,
+                # total-token, cycle and wall-clock axes stay fail-closed and terminate it
+                axis, self.gov.denied_axis = self.gov.denied_axis, None
+                self.record.outcome = "FALSUM_CYCLE_TOKEN_CAP"
+                self.record.notes.append(f"verification stopped at the {axis} cap")
+                self._remember("CYCLE_TOKEN_CAP", f"{p.candidate_component_id}: {axis} cap; propose a smaller, simpler claim")
+                return "EVALUATE_TERMINATION"
             raise BudgetExceededAbort("falsum", 0.0, 0.0, "embedded Falsum stopped at the budget cap")
         if p.hypothesis_intent == "CERTIFY_PHYSICAL_UPPER_BOUND" and self.ctx.get("bound_claim"):
             # whatever the verdict, this objective's bound was attempted: never re-propose the same claim (v1 L2 stall)
@@ -638,6 +674,37 @@ class ArtifaxFSM:
                                 src_component=s[0], src_port=s[1], dst_component=d[0], dst_port=d[1]))
         return out
 
+    def _bind_addressed_metric(self, wires: Sequence[PortWire], cand: CertifiedComponent,
+                               target_mid: str) -> tuple[PortWire, ...]:
+        """Bind the open metric the candidate addresses (and every sibling metric reading the same metric symbol) to the
+        candidate's ONLY output when that has the exact SI dimension and its name differs from the metric symbol. Port
+        roles are lowercase enum values: the v1 comparison against uppercase names never matched, so this never ran."""
+        from hypo_verify.ir.units import UnitError, parse_unit
+        metrics = ([(OBJECTIVE, o.objective_id, o.metric_port, o.unit_expr, None) for o in self.task.objectives]
+                   + [(CONSTRAINT, k.constraint_id, k.metric_port, None, tuple(k.si_dim_q7)) for k in self.task.constraints])
+        target_port = next((port for _, mid, port, _, _ in metrics if mid == target_mid), None)
+        out = list(wires)
+        producing = [q for q in cand.ports if is_producing_port(q.role)]
+        if len(producing) != 1:      # several outputs: matching by dimension alone is a guess (live ramjet regression)
+            return tuple(out)
+        for dst_kind, mid, port, unit, q7 in metrics:
+            if mid != target_mid and port != target_port:
+                continue
+            if any(w.dst_component == dst_kind and w.dst_port == mid for w in out):
+                continue
+            if q7 is None:
+                try:
+                    q7 = tuple(int(d) for d in parse_unit(unit).dim)
+                except (UnitError, ValueError):
+                    continue
+            # a dimensionless output matches every ratio-valued metric by dimension alone: never guess for those
+            matching = [q.name for q in producing if tuple(q.si_dim_q7) == q7 and any(q7)]
+            if len(matching) == 1:
+                out.append(PortWire(wire_id=f"w_{cand.component_id}_{matching[0]}__{dst_kind.strip('$').lower()}_{mid}",
+                                    src_component=cand.component_id, src_port=matching[0],
+                                    dst_component=dst_kind, dst_port=mid))
+        return tuple(sorted(out, key=lambda w: w.wire_id))
+
     def _wire_and_gate(self) -> str:
         p = HypothesisProposal.model_validate(self.ctx["proposal"])
         adm = self._admit(p.supersedes_component_id)
@@ -661,32 +728,7 @@ class ArtifaxFSM:
         # If this candidate specifically addresses an open B1 metric whose symbol name differs (e.g. d_sum vs d_tot)
         # and the candidate has a unique producing port with the exact Q7 dimension, bind it deterministically.
         if p.addresses_bottleneck_id.startswith("B1:"):
-            target_mid = p.addresses_bottleneck_id.split(":", 1)[1]
-            wired_m = {(w.dst_component, w.dst_port) for w in wires if w.dst_component in (OBJECTIVE, CONSTRAINT)}
-            for dst_kind, mid, q7 in (
-                [(OBJECTIVE, o.objective_id, None) for o in self.task.objectives]
-                + [(CONSTRAINT, k.constraint_id, tuple(k.si_dim_q7)) for k in self.task.constraints]
-            ):
-                if mid != target_mid or (dst_kind, mid) in wired_m:
-                    continue
-                if q7 is None:
-                    from hypo_verify.ir.units import UnitError, parse_unit
-                    obj = next(o for o in self.task.objectives if o.objective_id == mid)
-                    try:
-                        q7 = tuple(int(d) for d in parse_unit(obj.unit_expr).dim)
-                    except (UnitError, ValueError):
-                        continue
-                matching = [q.name for q in cand.ports if q.role.value in ("OUTPUT_PORT", "OBSERVABLE", "STATE")
-                            and tuple(q.si_dim_q7) == q7]
-                if len(matching) == 1:
-                    wires = tuple(sorted(
-                        list(wires) + [PortWire(
-                            wire_id=f"w_{cand.component_id}_{matching[0]}__{dst_kind.strip('$').lower()}_{mid}",
-                            src_component=cand.component_id, src_port=matching[0],
-                            dst_component=dst_kind, dst_port=mid,
-                        )],
-                        key=lambda w: w.wire_id,
-                    ))
+            wires = self._bind_addressed_metric(wires, cand, p.addresses_bottleneck_id.split(":", 1)[1])
         if unresolved:
             self.diagnostic("WIRING_AMBIGUOUS", {"unresolved": unresolved})
             inv = {"unresolved_ports": unresolved, "candidate_component_id": cand.component_id,
@@ -696,11 +738,20 @@ class ArtifaxFSM:
                                               for q in c.ports})}
             desc = "Bind each unresolved candidate input port to exactly one of the valid sources: " + json.dumps(unresolved)
             valid = set(inv["valid_sources"])
+            src_dim: dict[str, tuple[int, ...]] = {f"{DESIGN_VAR}.{d.name}": tuple(d.si_dim_q7)
+                                                   for d in self.task.design_variables}
+            src_dim.update({f"{GLOBAL_CONST}.{n}": tuple(v[2]) for n, v in self.task.global_constants.items()})
+            src_dim.update({f"{c.component_id}.{q.name}": tuple(q.si_dim_q7)
+                            for c in (ir.components if ir else ()) for q in c.ports})
+            dst_dim = {f"{cand.component_id}.{q.name}": tuple(q.si_dim_q7) for q in cand.ports}
 
             def check(w: WiringIntent) -> str | None:
                 for m in w.wires:
                     if m.src_ref not in valid or not m.dst_ref.startswith(cand.component_id + "."):
                         return f"invalid mapping {m.src_ref} -> {m.dst_ref}"
+                    err = wiring_dimension_error(m.src_ref, m.dst_ref, src_dim, dst_dim)
+                    if err:
+                        return err
                 return None
             try:
                 intent = self.agent.propose_wiring(desc, inv, cycle_id=self.cycle_id, validate=check)

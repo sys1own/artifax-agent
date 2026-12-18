@@ -152,14 +152,18 @@ def test_fixed_point_target_projects_into_its_own_micro_schema(env, monkeypatch)
 def test_prose_fallback_only_after_a_second_failed_projection_of_the_same_claim(env, monkeypatch):
     bad = _bad_unit(SWEEP_OK)
     brief = "For every M0 in [2.5, 4.0], pid >= 0.6"
-    agent, flash, mock, diags, _ = _agent(env, monkeypatch, [proposal(brief=brief)] + [bad] * MAX_PROJECTION_ATTEMPTS
-                                          + [proposal(brief=brief)] + [bad] * MAX_PROJECTION_ATTEMPTS)
+    # the identical compiler diagnostic twice in a row means the repair is not converging: the loop stops after attempt 2
+    # (TARGET_FORM_REPAIR_STALLED) instead of spending the remaining attempts
+    stalled = 2
+    agent, flash, mock, diags, _ = _agent(env, monkeypatch, [proposal(brief=brief)] + [bad] * stalled
+                                          + [proposal(brief=brief)] + [bad] * stalled)
     with pytest.raises(TranslationFailed):  # first failure: cheap, the cycle ends and the diagnostics steer the next one
         agent.propose_hypothesis("## brief", INV, cycle_id=2)
     out = agent.propose_hypothesis("## brief", INV, cycle_id=3)  # second failure of the same component: prose route
     assert out.falsum_mode == "MODE_A_NL" and out.structured_target_form is None
     assert any(k == "MODE_B_FALLBACK_MODE_A" for k, _ in diags)
-    assert len(mock.requests) == 2 * (2 + MAX_PROJECTION_ATTEMPTS)  # bounded: never an unbounded repair loop
+    assert len(mock.requests) == 2 * (2 + stalled)  # bounded: never an unbounded repair loop
+    assert any(k == "TARGET_FORM_REPAIR_STALLED" for k, _ in diags)
 
 
 def test_exhausted_projection_without_a_brief_is_untranslatable(env, monkeypatch):

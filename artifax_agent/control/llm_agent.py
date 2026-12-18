@@ -314,7 +314,9 @@ class OuterLLMAgent:
                  "letter case (W and w, T_w and t_w collide: use W_base and w_ch); (4) unit exponents must be integers: "
                  "fold a constant with a fractional exponent into a grouped constant with an integer-dimension unit; "
                  "(5) a quantity the goal leaves to be determined by a balance is not a constant or a design variable "
-                 "unless the goal bounds it. Use prose only.")
+                 "unless the goal bounds it; (6) every free physical input the goal bounds or limits (for example an "
+                 "operating temperature held below a cap) is declared as a design variable with its physical range, so a "
+                 "model can bind to it, and its limit is a constraint on that variable. Use prose only.")
         return self.two_stage("INIT_LOCK", brief, TaskSpecDraft, inventory, cycle_id=cycle_id, validate=validate,
                               max_attempts=INIT_LOCK_TRANSLATION_ATTEMPTS)[0]
 
@@ -411,6 +413,7 @@ class OuterLLMAgent:
         version = expected_schema_version(target_id)
         inv = json.dumps(inventory, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
         error, previous = "", ""
+        seen: set[str] = set()
         for attempt in range(1, MAX_PROJECTION_ATTEMPTS + 1):
             user = (f"ENGINEER CONCLUSION\n{reasoning_text}\n\nVALID INVENTORY (locked design variables and constants)\n"
                     f"{inv}\n\nSTRUCTURE GUIDANCE\n{form_guidance(target_id)}\n\nTARGET SCHEMA {version}"
@@ -437,6 +440,11 @@ class OuterLLMAgent:
             if problem:
                 error = problem[:900]
                 self._emit("TARGET_FORM_PREFLIGHT_REJECTED", {"attempt": attempt, "target": target_id, "error": error})
+                sig = error[:160]
+                if sig in seen:      # the same compiler diagnostic twice: the repair is not converging, stop spending
+                    self._emit("TARGET_FORM_REPAIR_STALLED", {"attempt": attempt, "target": target_id})
+                    break
+                seen.add(sig)
                 continue
             self._emit("TARGET_FORM_PROJECTED", {"attempt": attempt, "target": target_id, "tier_used": res.tier_used,
                                                  "form": form})

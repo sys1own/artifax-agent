@@ -115,11 +115,14 @@ def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
     def preserved(g: float, unit: str | None) -> bool:
         if g == 0.0:
             return True
-        factors = [10.0 ** k for k in range(-12, 13)] + list(_TIME_AND_ANGLE) + [1.0 / f for f in _TIME_AND_ANGLE]
+        # a bare figure must survive EXACTLY (live L-A3d: the old any-decade rule let 0.005 be "kept" by a variable bound 5
+        # and 20 by 0.002, so R_0, k_w, R_ref and M_ref all drifted unnoticed); a figure written with a unit may also appear
+        # in that unit's SI scale (kPa, km, h, deg); never an arbitrary decade
+        factors = [1.0]
         uf = _unit_factor(unit)
-        if uf not in (None, 0.0):
-            factors += [uf, 1.0 / uf]
-        return any(abs(v - abs(g) * f) <= 1e-6 * max(v, 1e-300) for v in have for f in factors)
+        if unit and uf not in (None, 0.0):
+            factors += [uf, 1.0 / uf] + list(_TIME_AND_ANGLE) + [1.0 / f for f in _TIME_AND_ANGLE]
+        return any(abs(v - abs(g) * f) <= 2e-3 * max(v, 1e-300) for v in have for f in factors)
 
     problems: list[str] = []
     consumed: list[tuple[int, int]] = []
