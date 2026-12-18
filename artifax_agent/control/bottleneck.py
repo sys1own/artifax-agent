@@ -8,7 +8,8 @@ Five ordered tiers computed from the locked TaskSpec, the active SystemModelIR a
   Tier 3 (60 + 20 s)  every subsystem wired but the certified feasible set is empty (s = normalized violation);
                       after two consecutive empty cycles the directive becomes TEST_GLOBAL_INFEASIBILITY
   Tier 4 (40 + 20 e)  a CONSTANT_PROPERTY_0D component whose objective elasticity |e| > 0.25 at the Pareto knee
-  Tier 5 (20)         every component at fidelity >= 2 with zero extrapolation alerts: certify the optimality ceiling
+  Tier 5 (20)         every component at fidelity >= 2 with zero extrapolation alerts: certify the optimality bound of
+                      each objective not yet resolved (a ceiling U_cert for MAXIMIZE, a floor L_cert for MINIMIZE)
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import math
 from dataclasses import asdict, dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
-from ..composition.system_ir import open_metrics
+from ..composition.system_ir import open_metrics, rhs_gaps
 from ..schemas.system_ir import DESIGN_VAR, FidelityTier, SystemModelIR
 from ..schemas.task_spec import TaskSpec
 
@@ -91,17 +92,27 @@ def _consumed_design_vars(ir: SystemModelIR, comp_id: str) -> set[str]:
 
 def rank_bottlenecks(task: TaskSpec, ir: SystemModelIR | None, *, opt: Mapping[str, Any] | None = None,
                      sensitivities: Iterable[Mapping[str, Any]] = (), empty_feasible_streak: int = 0,
-                     examined_upgrades: Iterable[str] = (), upper_bound_certified: bool = False) -> list[Bottleneck]:
+                     examined_upgrades: Iterable[str] = (), upper_bound_certified: bool = False,
+                     resolved_bounds: Iterable[str] = ()) -> list[Bottleneck]:
     out: list[Bottleneck] = []
     open_ids = open_metrics(ir, task)
     metric_of = {o.objective_id: o.metric_port for o in task.objectives}
     metric_of.update({k.constraint_id: k.metric_port for k in task.constraints})
     dv_names = {d.name for d in task.design_variables}
+    gaps = rhs_gaps(ir, task)
+    wired_metrics = {w.dst_port for w in (ir.wires if ir else ()) if w.dst_component in ("$OBJECTIVE", "$CONSTRAINT")}
     for mid in open_ids:
+        if mid in gaps and mid in wired_metrics:  # metric produced; only the symbolic right-hand side lacks ports
+            out.append(Bottleneck(f"B1:{mid}", 1, 100.0, "NEW_SUBSYSTEM_MODEL",
+                                  f"no certified component produces {', '.join(gaps[mid])} "
+                                  f"(right-hand side of constraint {mid})",
+                                  {"metric_id": mid, "metric_port": gaps[mid][0], "rhs_symbols": gaps[mid]}))
+            continue
         score = 99.0 if metric_of[mid] in dv_names else 100.0
+        extra = f"; its right-hand side also needs {', '.join(gaps[mid])}" if mid in gaps else ""
         out.append(Bottleneck(f"B1:{mid}", 1, score, "NEW_SUBSYSTEM_MODEL",
-                              f"no certified component produces {metric_of[mid]} (needed by {mid})",
-                              {"metric_id": mid, "metric_port": metric_of[mid]}))
+                              f"no certified component produces {metric_of[mid]} (needed by {mid}){extra}",
+                              {"metric_id": mid, "metric_port": metric_of[mid], **({"rhs_symbols": gaps[mid]} if mid in gaps else {})}))
     produced = {f"{c.component_id}.{p.name}" for c in (ir.components if ir else ()) for p in c.ports} | \
                {p.name for c in (ir.components if ir else ()) for p in c.ports}
     for law in task.conservation_laws:
@@ -139,7 +150,7 @@ def rank_bottlenecks(task: TaskSpec, ir: SystemModelIR | None, *, opt: Mapping[s
                 if s is not None and s < 0 and (worst is None or s < worst[1]):
                     worst = (cid, s)
         sev = 0.0 if worst is None else min(1.0, abs(worst[1]) / max(1.0, abs(next(
-            (k.threshold for k in task.constraints if k.constraint_id == worst[0]), 1.0))))
+            (k.threshold for k in task.constraints if k.constraint_id == worst[0] and k.threshold is not None), 1.0))))
         intent = "TEST_GLOBAL_INFEASIBILITY" if empty_feasible_streak >= 2 else "NEW_SUBSYSTEM_MODEL"
         out.append(Bottleneck(f"B3:{worst[0] if worst else 'feasible_set'}", 3, 60.0 + 20.0 * sev, intent,
                               "certified feasible set is empty" + (f"; most violated {worst[0]} by {worst[1]:.6g}"
@@ -161,8 +172,11 @@ def rank_bottlenecks(task: TaskSpec, ir: SystemModelIR | None, *, opt: Mapping[s
             out.append(Bottleneck(f"B4:{c.component_id}", 4, 40.0 + 20.0 * min(1.0, e), "UPGRADE_MODEL_FIDELITY",
                                   f"{c.component_id} is constant-property (tier 1) with objective elasticity {e:.3f}",
                                   {"component_id": c.component_id, "elasticity": e}))
+    resolved = set(resolved_bounds)  # objectives whose ceiling/floor claim was certified OR already attempted
     if front and not seen_ports and all(int(c.fidelity_tier) >= 2 for c in ir.components) and not upper_bound_certified:
         for o in task.objectives:
+            if o.objective_id in resolved:
+                continue
             vals = [_finite((p.get("objectives") or {}).get(o.objective_id)) for p in front]
             vals = [v for v in vals if v is not None]
             best = (max(vals) if o.direction == "MAXIMIZE" else min(vals)) if vals else None

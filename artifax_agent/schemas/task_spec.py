@@ -5,9 +5,9 @@ strongly typed end to end; `system_ir.py` imports them.
 """
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 Q7 = tuple[int, int, int, int, int, int, int]  # SI exponents [M, L, T, I, Theta, N, J]
 _ID = r"^[A-Za-z][A-Za-z0-9_]{0,47}$"
@@ -29,15 +29,50 @@ class DesignVariableSpec(BaseModel):
 
 
 class SystemConstraintSpec(BaseModel):
+    """A locked hard constraint `metric <comparator> rhs`.
+
+    `rhs` is exactly one of the legacy scalar `threshold` or the symbolic `rhs_expr` (v2): an `invar.expr.v1` infix
+    expression over locked design variables, locked constants and active component output ports whose Q^7 SI dimension
+    and unit scale must equal this constraint's own `unit_expr` (checked at lock time where every symbol is known and by
+    the Level 1 gate once component ports exist). `rhs_expr` is omitted from the canonical form when absent, so every
+    pre-v2 TaskSpec keeps its exact 0x10 seal.
+    """
     model_config = ConfigDict(frozen=True, extra="forbid")
     constraint_id: str = Field(..., pattern=_ID)
     description: str = Field(..., max_length=400)
     metric_port: str  # "<component_id>.<port>" or a bare observable tag resolved at wiring time
     comparator: Literal["<=", ">=", "<", ">"]
-    threshold: float
+    threshold: float | None = None
     unit_expr: str
     si_dim_q7: Q7
     hard: Literal[True] = True  # Locked TaskSpec hard constraints cannot be softened
+    rhs_expr: str | None = Field(default=None, max_length=400)
+
+    @model_validator(mode="after")
+    def _exactly_one_rhs(self) -> "SystemConstraintSpec":
+        has_thr, has_expr = self.threshold is not None, self.rhs_expr is not None
+        if has_thr == has_expr:
+            raise ValueError(f"constraint {self.constraint_id}: exactly one of threshold or rhs_expr must be set")
+        if has_thr and not (self.threshold == self.threshold and abs(self.threshold) != float("inf")):
+            raise ValueError(f"constraint {self.constraint_id}: threshold must be finite")
+        if has_expr and not self.rhs_expr.strip():
+            raise ValueError(f"constraint {self.constraint_id}: rhs_expr must not be blank")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _canonical(self, handler: Any) -> dict[str, Any]:
+        out = handler(self)
+        if out.get("rhs_expr") is None:
+            out.pop("rhs_expr", None)  # legacy canonical form: scalar-threshold specs keep their original digest
+        return out
+
+    @property
+    def is_symbolic(self) -> bool:
+        return self.rhs_expr is not None
+
+    def rhs_label(self) -> str:
+        """Human-readable right-hand side (the scalar or the symbolic expression)."""
+        return self.rhs_expr if self.rhs_expr is not None else f"{self.threshold:.6g}"
 
 
 class ObjectiveSpec(BaseModel):

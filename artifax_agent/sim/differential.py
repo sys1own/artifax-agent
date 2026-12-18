@@ -98,7 +98,7 @@ def compare(ir: SystemModelIR, native: list[dict], oracle: list[dict]) -> Differ
             rep.mismatches.append({"point": i, "kind": "STATUS", "native": rn["status"], "oracle": ro["status"]})
         keyed = [(f"ports.{k}", rn["ports"].get(k), ro["ports"].get(k), tol.get(k.split(".", 1)[0], TOL_COUPLED))
                  for k in sorted(set(rn["ports"]) | set(ro["ports"]))]
-        for group in ("objectives", "constraints"):
+        for group in ("objectives", "constraints", "slacks", "thresholds"):
             keyed += [(f"{group}.{k}", rn[group].get(k), ro[group].get(k), tol.get(obj_src.get(k, ""), TOL_COUPLED))
                       for k in sorted(set(rn[group]) | set(ro[group]))]
         for key, a, b, t in keyed:

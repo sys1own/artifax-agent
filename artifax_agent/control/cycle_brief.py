@@ -68,7 +68,7 @@ def block_a(task: TaskSpec) -> str:
         + (f", target {o.target_value:.6g}" if o.target_value is not None else "") for o in task.objectives))
     if task.constraints:
         lines.append("Hard constraints: " + "; ".join(f"{k.constraint_id}: {k.metric_port} {k.comparator} "
-                                                      f"{k.threshold:.6g} {k.unit_expr}" for k in task.constraints))
+                                                      f"{k.rhs_label()} {k.unit_expr}" for k in task.constraints))
     if task.global_constants:
         lines.append("Locked constants: " + "; ".join(f"{n} = {v[0]:.10g} {v[1]}"
                                                       for n, v in sorted(task.global_constants.items())))

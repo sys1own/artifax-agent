@@ -39,7 +39,7 @@
   "hypo_verify/latex_normalizer.py": "a245f21e238110c5887a7cae22705ee3632f5b9edb1f9a9135d67bdcac49fb74",
   "hypo_verify/nl/brief_lint.py": "86d244e52251c28139458790ab628f292eee6a270fa2c6c1c6aa440a250bf9a2",
   "hypo_verify/nl/expressions.py": "4aec9ef2c4b05c320cc747b45f3f35161282c961b4e3203382fd405b058f1e6d",
-  "hypo_verify/nl/fidelity.py": "7d2dd5740db80c879ed0bb1f54860d395cf9aac120c5d9a8834f4fe554376616",
+  "hypo_verify/nl/fidelity.py": "37a435d7d6e2003dacbec3162cf1beb436850253a6eb89d21f409835d31abfa5",
   "hypo_verify/nl/normalize.py": "45a6dbd60cedf0ba76f80e2447bfde000b319bdfdc5e5b14e56c0b4baae90839",
   "hypo_verify/nl/structure.py": "4ba231d225f1294b4f60218fc52143550acb4275a9f6ee272a70993d4dce9868",
   "hypo_verify/redact.py": "d719fbdc3d7732a7f5ccaf3d8908117f54cbc93870b3b2890e76241833e47977",
@@ -72,7 +72,8 @@
   "hypo_verify/schemas"
  ],
  "local_patches": {
-  "hypo_verify/runtime/research_reference.py": "approved by the repository owner: also catch ValueError/OSError from setrlimit(RLIMIT_AS), which macOS rejects (upstream only expected ImportError)"
+  "hypo_verify/runtime/research_reference.py": "approved by the repository owner: also catch ValueError/OSError from setrlimit(RLIMIT_AS), which macOS rejects (upstream only expected ImportError)",
+  "hypo_verify/nl/fidelity.py": "v1.1 audit, approved by the repository owner (single authorised checksum bump): thousands-grouped integers (10,000) are one numeric literal for check 2 (live QA L3 gap); decimal commas and Claim Lock untouched; anti-gaming tests in tests/artifax/test_thousands_separator_fidelity.py; previous upstream sha256 7d2dd5740db80c879ed0bb1f54860d395cf9aac120c5d9a8834f4fe554376616"
  },
  "schema_version": "artifax.frozen_core.v1"
 }

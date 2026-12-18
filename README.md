@@ -5,7 +5,7 @@ proposes physical laws, has every law certified (or refuted) by an embedded, fro
 composes certified components into a typed system model, compiles that model into a precompiled Rust simulator,
 optimizes it, and stops only on a sealed, auditable verdict.
 
-Status: functional prototype v1. All offline verification gates pass and live end-to-end DeepSeek verification (`L0`-`L4`, `deepseek-v4-pro` / `deepseek-flash`) has been executed; see `docs/audit/live_qa_v1_report.md` for measured spend and open architectural caveats.
+Status: functional prototype v1.1. All offline verification gates pass and live end-to-end DeepSeek verification (`L1`-`L4`, `deepseek-v4-pro` / `deepseek-flash`) has been executed; see `docs/audit/live_qa_v1_1_report.md` (and the earlier `docs/audit/live_qa_v1_report.md`) for measured spend and caveats.
 
 ## Design principles
 
@@ -191,12 +191,11 @@ Linux x86_64, Python 3.13, Rust 1.97, `PYTHONUTF8` unset.
 | `cargo test --workspace --release` | 94 passed (75 Falsum native, 19 `artifax_sim_runtime`) |
 | `maturin develop --release` | built and installed |
 | `ruff check hypo_verify artifax_agent tests --select F821,PLW1514` | clean |
-| `pytest -m "not live" -n 4` (full suite) | 1945 passed, 1 skipped, 267 s |
-| `tests/test_import_dag.py` (six-layer DAG, zero `exec`/`eval`) | 23 passed |
-| `tests/test_frozen_core.py` (frozen epistemic core checksums) | 64 passed |
+| `pytest -m "not live and not serial" -n 4` / `pytest -m "serial and not live"` | 1872 passed, 1 skipped / 144 passed |
+| `tests/test_import_dag.py` + `tests/test_frozen_core.py` (six-layer DAG, zero `exec`/`eval`, frozen core checksums) | 87 passed |
 | `tests/artifax/test_two_stage_llm_separation.py` | 4 passed |
 | `tests/artifax/test_e2e_ramjet.py` (6-cycle offline ramjet campaign) | 1 passed, `PARETO_CONVERGED_CERTIFIED`, exit 0 |
-| `tests/artifax/` (all artifax tests) | 112 passed |
+| `tests/artifax/` (all artifax tests) | 182 passed |
 
 Adversarial gates:
 
@@ -219,20 +218,22 @@ combustor, supersedes the constant-cp model through Level 4 (optimistic bias rem
 ceiling eta_o <= 0.63658, and stops with a 0.99 % optimality gap at M0 = 2.5, phi = 0.8. It then checks `resume`,
 concurrent `status`, `simulate`, `export-sim` in all three languages, `audit`, and tamper detection (exit 6).
 
-### Live DeepSeek verification (`L1`-`L4`, `deepseek-v4-pro` / `deepseek-flash`)
+### Live DeepSeek verification (`L1`-`L4`, v1.1, `deepseek-v4-pro` / `deepseek-flash`)
 
-Executed against the live DeepSeek API in default `STANDARD` mode (conservative peak pricing `$1.32/$3.96` per 1M input/output tokens for `deepseek-v4-pro`, `$0.30/$1.20` for `deepseek-flash`). Every workspace passed `artifax audit` 9/9 checks (exit `0`) with exact SQLite/JSONL billing ledger parity. Full details and architectural caveats are documented in `docs/audit/live_qa_v1_report.md`.
+Executed against the live DeepSeek API in default `STANDARD` mode (pricing `$1.32/$3.96` per 1M input/output tokens for `deepseek-v4-pro`, `$0.30/$1.20` for `deepseek-flash`). Every final workspace passed `artifax audit` 9/9 checks (exit `0`) with exact SQLite/JSONL billing ledger parity. Side-by-side v1 and v1.1 results, root causes and caveats: `docs/audit/live_qa_v1_1_report.md` (v1: `docs/audit/live_qa_v1_report.md`).
 
-| Tier | Exit | Verdict | Cycles | Vault / Snapshots | Input / Output Tokens | Reconciled USD |
-|---|---:|---|---:|---|---:|---:|
-| `L1` Heat Sink Smoke | `3` | `BUDGET_EXHAUSTED_CHECKPOINTED` | 2 | 1 Vault v2 / 0 snapshots | 24,903 / 9,147 | `$0.056510` |
-| `L2` Cryo Wall (Run + Resume) | `4` | `STALLED_CIRCUIT_BREAKER` | 5 | 3 Vault v2 / 2 Rust snapshots (32-pt parity pass) | 45,024 / 16,795 | `$0.092251` |
-| `L3` Carnot Infeasibility | `3` | `BUDGET_EXHAUSTED_CHECKPOINTED` (zero false cert) | 1 | 1 Vault v2 / 0 snapshots | 43,638 / 8,286 | `$0.084512` |
-| `L4` Supersonic Ramjet Probe | `4` | `STALLED_CIRCUIT_BREAKER` | 5 | 5 Vault v2 / 0 snapshots | 114,310 / 34,562 | `$0.259326` |
+| Tier | v1 | v1.1 verdict (exit) | Snapshots | Input / Output Tokens | USD |
+|---|---|---|---:|---:|---:|
+| `L1` Heat Sink | exit 3 | `PARETO_CONVERGED_CERTIFIED` (0) | 1 | 53,035 / 13,230 | `$0.0503` |
+| `L2` Cryo Wall (run + resume) | exit 4 | `PARETO_CONVERGED_CERTIFIED` (0) | 1 | 30,265 / 9,703 | `$0.0351` |
+| `L3` Carnot Infeasibility | exit 3 | `DEFINITIVE_INFEASIBILITY_CERTIFIED` (2), tag `0x17` | 0 | 2,276 / 1,022 | `$0.0040` |
+| `L4` Supersonic Ramjet Subset | exit 4 | `PARETO_CONVERGED_CERTIFIED` (0) | 2 | 125,889 / 31,365 | `$0.1184` |
 
-- Final `L1`-`L4` subtotal: `$0.492599` USD (227,875 input / 68,790 output tokens); total session spend including diagnostic fix iterations: `$0.842` USD (within the `$1.50` ceiling).
-- Live CLI operations verified on `L2`: `artifax status --json`, `artifax resume` with raised budget caps, native `artifax simulate --params` (`CertifiedInDomain`), and standalone `artifax export-sim --lang rust` and `--lang python` (`run_oracle.py` exit `0`).
-- Open architectural caveats (deferred to next milestone; frozen core untouched): thousands-separated numeric literal parsing (`10,000`) in frozen `hypo_verify/nl/fidelity.py`, pre-closure Z3 infeasibility routing (`L3`), and symbolic-RHS constraints / Mode B TargetForm synthesis for implicit or fractional-exponent laws (`L1`/`L4`).
+- Final runs subtotal `$0.2078`; total session spend including all exploratory runs `$0.851` (ceiling `$1.20`).
+- `L2` also verified `artifax status --json`, `resume`, `simulate` (`CertifiedInDomain`), and `export-sim --lang rust|python` (`P_tot = 737.19 W` at `d_1 = 0.025 m`, `d_2 = 0.06 m`).
+- New in v1.1: symbolic right-hand-side constraints (`SystemConstraintSpec.rhs_expr`, Q^7 unit-checked, lowered through Rust, Python oracle, C++20, gates and Z3); two-stage Mode B target-form projection with a zero-token dry-compile preflight; Cycle-0 and partial-closure infeasibility certification (`0x17`, exit `2`); symmetric `MINIMIZE`/`MAXIMIZE` optimality bounds with post-closure convergence; thousands-separated numeric literals (authorised single-file `fidelity.py` fix, anti-gaming test included).
+- Offline gates on the v1.1 tree: `cargo test --workspace --release` 94 passed; `pytest -m "not live and not serial"` 1872 passed, 1 skipped; serial lane 144 passed; DAG plus frozen-core 87 passed (only the `fidelity.py` checksum changed).
+- Caveats: `L1` closes through an `rhs_expr` constraint and a hypervolume plateau rather than a certified fixed-point component; `L4` converges on a plateau without closing the optimality gap. See the v1.1 report.
 
 ## Supported targets
 

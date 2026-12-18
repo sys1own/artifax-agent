@@ -65,7 +65,7 @@ def draft_to_task_spec(draft: Any, goal_text: str, *, physics_profile: str = "ST
     for dv in draft.design_variables:
         if not (math.isfinite(dv.lo) and math.isfinite(dv.hi) and dv.lo < dv.hi):
             raise ConfigError("TASK_DESIGN_BOX_INVALID", dv.name)
-    return lock_task_spec(
+    task = lock_task_spec(
         task_id=draft.task_id, raw_goal_text=goal_text[:4000], physical_regime=draft.physical_regime,
         required_subsystems=tuple(draft.required_subsystems),
         global_constants={c.name: (float(c.value), c.unit_expr, _q7(c.unit_expr)) for c in draft.global_constants},
@@ -76,9 +76,23 @@ def draft_to_task_spec(draft: Any, goal_text: str, *, physics_profile: str = "ST
                                        hypervolume_ref=o.hypervolume_ref) for o in draft.objectives),
         constraints=tuple(SystemConstraintSpec(constraint_id=k.constraint_id, description=k.description,
                                                metric_port=k.metric_port, comparator=k.comparator, threshold=k.threshold,
+                                               rhs_expr=(k.rhs_expr.strip() if k.rhs_expr else None),
                                                unit_expr=k.unit_expr, si_dim_q7=_q7(k.unit_expr))
                           for k in draft.constraints),
         physics_profile=physics_profile, epistemic_scope=epistemic_scope, shbt_pack_blake3=shbt_pack_blake3)
+    _validate_symbolic_constraints(task)
+    return task
+
+
+def _validate_symbolic_constraints(task: Any) -> None:
+    """Fail-closed lock-time check of every symbolic `rhs_expr`: parse (Falsum Pratt parser), allowed vocabulary, and
+    exact Q^7 dimension + unit scale against the constraint wherever every symbol is already a locked variable/constant.
+    Symbols that only a future component can supply are re-checked by the Level 1 gate when it appears."""
+    from .composition.rhs_expr import RhsError, validate_rhs_for_task
+    try:
+        validate_rhs_for_task(task)
+    except RhsError as exc:
+        raise ConfigError(exc.code, exc.message) from exc
 
 
 def _load_pricing(path: str | None) -> dict[str, ModelPricingRate]:

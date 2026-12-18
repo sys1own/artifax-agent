@@ -26,6 +26,7 @@ struct ParetoPoint {
     objectives: BTreeMap<String, f64>,
     constraints: BTreeMap<String, f64>,
     slacks: BTreeMap<String, f64>,
+    thresholds: BTreeMap<String, f64>,
     min_margin: f64,
 }
 
@@ -46,7 +47,7 @@ fn design_vec(sys: &System, v: &Value) -> Result<Vec<f64>, String> {
 
 fn to_pareto(r: &PointResult) -> ParetoPoint {
     ParetoPoint { design: r.design.clone(), objectives: r.objectives.clone(), constraints: r.constraints.clone(),
-                  slacks: r.slacks.clone(), min_margin: r.min_margin }
+                  slacks: r.slacks.clone(), thresholds: r.thresholds.clone(), min_margin: r.min_margin }
 }
 
 fn optimize(sys: &System, req: &Value) -> Value {
@@ -233,7 +234,8 @@ mod tests {
                      objectives: vec![Objective { id: "zmax".into(), src_c: "bb".into(), src_p: "z".into(),
                                                   direction: "MAXIMIZE".into(), hv_ref: 0.0 }],
                      constraints: vec![Constraint { id: "ylim".into(), src_c: "aa".into(), src_p: "y".into(),
-                                                    comparator: "<=".into(), threshold: 16.0 }] }
+                                                    comparator: "<=".into(), threshold: 16.0,
+                                                    rhs_c: None, rhs_p: None }] }
     }
 
     #[test]

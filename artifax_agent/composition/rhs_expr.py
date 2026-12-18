@@ -1,0 +1,328 @@
+"""Symbolic right-hand-side constraint expressions (`SystemConstraintSpec.rhs_expr`, Layer 2, deterministic, zero LLM).
+
+A hard constraint is `metric <comparator> rhs`, where `rhs` is either the legacy scalar `threshold` or an `invar.expr.v1`
+expression over locked design variables, locked global constants and active component output ports. This module owns
+every rule the three simulator backends, the consistency gates and the Z3 prover must agree on:
+
+* parsing through Falsum's native Pratt parser (never `eval`/`exec`/`sympify`), restricted to nodes and functions the
+  Rust, Python and C++ lowerings represent identically;
+* exact Q^7 SI dimension and exact unit-scale inference (an expression must land on the constraint's own unit);
+* deterministic symbol resolution (design variable, then locked constant, then unique producing component port);
+* the uniform slack convention `lhs - rhs >= 0` for `>=`/`>` and `rhs - lhs >= 0` for `<=`/`<`.
+"""
+from __future__ import annotations
+
+import math
+from fractions import Fraction
+from typing import Any, Mapping, Sequence
+
+from hypo_verify.ir.expr_ast import expr_free_symbols, parse_expr
+from hypo_verify.ir.units import UnitError, parse_unit, scale_power
+
+from ..schemas.errors import ConfigError
+from ..schemas.system_ir import (
+    DESIGN_VAR, GLOBAL_CONST, CertifiedComponent, SystemModelIR,
+)
+from ..schemas.task_spec import SystemConstraintSpec, TaskSpec
+from ..sim.lowering import INTRINSICS
+from .metric_sources import _metric_sources
+from .slot_roles import is_producing_port
+
+__all__ = [
+    "RhsError", "parse_rhs", "rhs_ast", "rhs_symbols", "rhs_dimension", "check_rhs_against_constraint",
+    "resolve_rhs_sources", "rhs_variable_name", "constraint_slack_sign", "constraint_rhs_expression",
+    "symbol_units_from_task", "validate_rhs_for_task", "MAX_RHS_LENGTH", "RHS_FUNCTIONS",
+]
+
+MAX_RHS_LENGTH = 400
+Dim = tuple[Fraction, ...]
+_DIMLESS: Dim = tuple(Fraction(0) for _ in range(7))
+# Functions whose argument must be a pure number (dimensionless, scale 1) and whose result is a pure number.
+_TRANSCENDENTAL = {"cos", "cosh", "exp", "ln", "log", "log10", "sin", "sinh", "tan", "tanh", "erf", "erfc",
+                   "logistic_sigmoid", "norm_cdf", "normal_cdf", "step"}
+RHS_FUNCTIONS = frozenset(_TRANSCENDENTAL | {"abs", "max", "min", "sqrt", "pow", "clamp"})
+assert RHS_FUNCTIONS <= set(INTRINSICS)
+
+
+class RhsError(ValueError):
+    """Fail-closed symbolic-RHS defect with a stable machine code (e.g. L1_UNIT_DIMENSION_MISMATCH)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code, self.message = code, message
+
+
+# ------------------------------------------------------------------------------------------------ parsing
+def parse_rhs(text: str) -> Any:
+    """Parse and structurally validate an rhs expression; returns the typed `invar.expr.v1` node."""
+    if not isinstance(text, str) or not text.strip():
+        raise RhsError("RHS_EMPTY", "rhs_expr must be a non-empty expression string")
+    if len(text) > MAX_RHS_LENGTH:
+        raise RhsError("RHS_TOO_LONG", f"rhs_expr exceeds {MAX_RHS_LENGTH} characters")
+    try:
+        expr = parse_expr(text.strip())
+    except (ValueError, KeyError, TypeError) as exc:
+        raise RhsError("RHS_PARSE_ERROR", f"{text.strip()[:80]!r}: {exc}") from exc
+    _check_nodes(expr.model_dump(mode="json"))
+    return expr
+
+
+def rhs_ast(text: str) -> dict[str, Any]:
+    return parse_rhs(text).model_dump(mode="json")
+
+
+def rhs_symbols(text: str) -> frozenset[str]:
+    return frozenset(expr_free_symbols(parse_rhs(text)))
+
+
+def _check_nodes(n: Mapping[str, Any]) -> None:
+    k = n.get("kind")
+    if k in ("const", "sym"):
+        return
+    if k == "unary":
+        if n.get("op") != "neg":
+            raise RhsError("RHS_UNSUPPORTED_NODE", f"unary operator {n.get('op')!r}")
+        _check_nodes(n["arg"])
+        return
+    if k == "binary":
+        if n.get("op") not in ("add", "sub", "mul", "div", "pow"):
+            raise RhsError("RHS_UNSUPPORTED_NODE", f"binary operator {n.get('op')!r}")
+        _check_nodes(n["lhs"])
+        _check_nodes(n["rhs"])
+        return
+    if k == "call":
+        fn = str(n.get("fn"))
+        if fn not in RHS_FUNCTIONS:
+            raise RhsError("RHS_UNSUPPORTED_FUNCTION", f"function {fn!r} is not allowed in a constraint rhs")
+        for a in n.get("args") or ():
+            _check_nodes(a)
+        return
+    raise RhsError("RHS_UNSUPPORTED_NODE", f"AST node {k!r} (conditional, comparison or stochastic) is not allowed")
+
+
+# --------------------------------------------------------------------------------------- unit algebra (exact)
+def _unit(label: str) -> tuple[Dim, Any]:
+    try:
+        u = parse_unit(label)
+    except UnitError as exc:
+        raise RhsError("L1_UNIT_DIMENSION_MISMATCH", f"unit {label!r}: {exc}") from exc
+    if u.kind == "affine" and u.offset != 0:
+        raise RhsError("L1_UNIT_DIMENSION_MISMATCH", f"affine unit {label!r} cannot appear inside an rhs expression; "
+                                                     "use the absolute unit (K) for symbols and the constraint")
+    return tuple(Fraction(d) for d in u.dim), u.scale
+
+
+def _const_fraction(n: Mapping[str, Any]) -> Fraction | None:
+    """Exact rational value of a constant subtree, or None when the subtree is not a pure constant."""
+    k = n.get("kind")
+    if k == "const":
+        try:
+            return Fraction(int(str(n["num"])), int(str(n.get("den", "1"))))
+        except (ValueError, ZeroDivisionError):
+            return None
+    if k == "unary":
+        v = _const_fraction(n["arg"])
+        return None if v is None else -v
+    if k == "binary" and n.get("op") in ("add", "sub", "mul", "div"):
+        a, b = _const_fraction(n["lhs"]), _const_fraction(n["rhs"])
+        if a is None or b is None:
+            return None
+        op = n["op"]
+        if op == "add":
+            return a + b
+        if op == "sub":
+            return a - b
+        if op == "mul":
+            return a * b
+        return None if b == 0 else a / b
+    return None
+
+
+def _same_scale(a: Any, b: Any) -> bool:
+    return a == b
+
+
+def rhs_dimension(node: Mapping[str, Any], symbol_units: Mapping[str, tuple[Dim, Any]]) -> tuple[Dim, Any]:
+    """Exact (Q^7 dimension, unit scale relative to SI) of an rhs AST. Raises RhsError fail-closed."""
+    def go(n: Mapping[str, Any]) -> tuple[Dim, Any]:
+        k = n.get("kind")
+        if k == "const":
+            return _DIMLESS, Fraction(1)
+        if k == "sym":
+            name = str(n["name"])
+            if name not in symbol_units:
+                raise RhsError("L1_UNBOUND_RHS_SYMBOL", f"symbol {name!r} has no known unit")
+            return symbol_units[name]
+        if k == "unary":
+            return go(n["arg"])
+        if k == "binary":
+            op = n["op"]
+            if op in ("add", "sub"):
+                (da, sa), (db, sb) = go(n["lhs"]), go(n["rhs"])
+                if da != db:
+                    raise RhsError("L1_UNIT_DIMENSION_MISMATCH", f"cannot {op} quantities of dimension {_fmt(da)} and {_fmt(db)}")
+                if not _same_scale(sa, sb):
+                    raise RhsError("L1_UNIT_SCALE_MISMATCH", f"cannot {op} operands with different unit scales ({sa} vs {sb}); "
+                                                             "write every symbol of one sum in the same unit")
+                return da, sa
+            if op in ("mul", "div"):
+                (da, sa), (db, sb) = go(n["lhs"]), go(n["rhs"])
+                if op == "mul":
+                    return tuple(x + y for x, y in zip(da, db)), sa * sb
+                return tuple(x - y for x, y in zip(da, db)), sa / sb
+            if op == "pow":
+                db, sb = go(n["rhs"])
+                da, sa = go(n["lhs"])
+                if db != _DIMLESS or sb != 1:
+                    raise RhsError("L1_UNIT_DIMENSION_MISMATCH", "an exponent must be a pure number")
+                e = _const_fraction(n["rhs"])
+                if e is None:
+                    if da != _DIMLESS or sa != 1:
+                        raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
+                                       "a non-constant exponent requires a pure-number base")
+                    return _DIMLESS, Fraction(1)
+                if da == _DIMLESS and sa == 1:
+                    return _DIMLESS, Fraction(1)  # e.g. (M_0 - 1)^1.35 over a Mach number
+                out = tuple(x * e for x in da)
+                try:
+                    return out, scale_power(sa, e)
+                except (ValueError, UnitError) as exc:
+                    raise RhsError("L1_UNIT_SCALE_MISMATCH", f"scale {sa} ** {e}: {exc}") from exc
+        if k == "call":
+            fn, args = str(n["fn"]), [go(a) for a in n.get("args") or ()]
+            if fn in _TRANSCENDENTAL:
+                if any(d != _DIMLESS or s != 1 for d, s in args):
+                    raise RhsError("L1_UNIT_DIMENSION_MISMATCH", f"{fn}() needs a pure-number argument")
+                return _DIMLESS, Fraction(1)
+            if fn == "abs":
+                return args[0]
+            if fn in ("max", "min", "clamp"):
+                for d, s in args[1:]:
+                    if d != args[0][0] or not _same_scale(s, args[0][1]):
+                        raise RhsError("L1_UNIT_DIMENSION_MISMATCH", f"{fn}() arguments must share one unit")
+                return args[0]
+            if fn == "sqrt":
+                d, s = args[0]
+                return tuple(x / 2 for x in d), scale_power(s, Fraction(1, 2))
+            if fn == "pow":
+                synth = {"kind": "binary", "op": "pow", "lhs": n["args"][0], "rhs": n["args"][1]}
+                return go(synth)
+        raise RhsError("RHS_UNSUPPORTED_NODE", f"AST node {k!r}")
+
+    dim, scale = go(node)
+    for x in dim:
+        if x.denominator != 1:
+            raise RhsError("L1_UNIT_DIMENSION_MISMATCH", f"result has a fractional SI exponent {_fmt(dim)}")
+    return dim, scale
+
+
+def _fmt(dim: Sequence[Fraction]) -> str:
+    return "[" + ", ".join(str(int(x)) if x.denominator == 1 else str(x) for x in dim) + "]"
+
+
+def check_rhs_against_constraint(k: SystemConstraintSpec, symbol_units: Mapping[str, tuple[Dim, Any]]) -> None:
+    """The rhs must carry exactly the constraint's Q^7 dimension and its unit scale (fail-closed)."""
+    assert k.rhs_expr is not None
+    expr = parse_rhs(k.rhs_expr).model_dump(mode="json")
+    dim, scale = rhs_dimension(expr, symbol_units)
+    want_dim, want_scale = _unit(k.unit_expr)
+    if tuple(int(x) for x in dim) != tuple(int(x) for x in k.si_dim_q7) or dim != want_dim:
+        raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
+                       f"constraint {k.constraint_id}: rhs_expr has dimension {_fmt(dim)} but the constraint is "
+                       f"{_fmt(want_dim)} ({k.unit_expr})")
+    if not _same_scale(scale, want_scale):
+        raise RhsError("L1_UNIT_SCALE_MISMATCH",
+                       f"constraint {k.constraint_id}: rhs_expr evaluates in a unit of scale {scale} but the "
+                       f"constraint is stated in {k.unit_expr} (scale {want_scale}); convert explicitly")
+
+
+def symbol_units_from_task(task_like: TaskSpec | SystemModelIR,
+                           components: Sequence[CertifiedComponent] = ()) -> dict[str, tuple[Dim, Any]]:
+    """Units of every symbol an rhs may name: design variables, locked constants, then unique component outputs."""
+    units: dict[str, tuple[Dim, Any]] = {}
+    ports: dict[str, list[tuple[Dim, Any]]] = {}
+    for c in components:
+        for p in c.ports:
+            if is_producing_port(p.role):
+                ports.setdefault(p.name, []).append(_unit(p.unit_expr))
+    for name, entries in ports.items():
+        if len(entries) == 1:
+            units[name] = entries[0]
+    for name, (_, unit_label, _q7) in task_like.global_constants.items():
+        units[name] = _unit(unit_label)
+    for d in task_like.design_variables:
+        units[d.name] = _unit(d.unit_expr)
+    return units
+
+
+def validate_rhs_for_task(task: TaskSpec, components: Sequence[CertifiedComponent] = ()) -> list[str]:
+    """Lock-time and gate-time validation of every symbolic constraint. Returns ids still awaiting component ports.
+
+    Raises RhsError on a defect that no later component can repair (parse error, unit mismatch among known symbols).
+    A constraint naming a symbol that is neither a design variable, a constant nor an active component output is
+    deferred (it stays an open B1 metric until a component produces it, then the L1 gate re-runs this check).
+    """
+    deferred: list[str] = []
+    units = symbol_units_from_task(task, components)
+    for k in task.constraints:
+        if k.rhs_expr is None:
+            continue
+        free = rhs_symbols(k.rhs_expr)
+        missing = sorted(s for s in free if s not in units)
+        if missing:
+            if components:
+                raise RhsError("L1_UNBOUND_RHS_SYMBOL",
+                               f"constraint {k.constraint_id}: rhs_expr symbols {missing} are neither locked design "
+                               "variables, locked constants nor unique component outputs")
+            deferred.append(k.constraint_id)
+            continue
+        check_rhs_against_constraint(k, units)
+    return deferred
+
+
+# ------------------------------------------------------------------------------------------- symbol resolution
+def resolve_rhs_sources(model: Any, k: SystemConstraintSpec) -> tuple[dict[str, tuple[str, str]], list[str]]:
+    """(symbol -> (src_component, src_port), unresolved symbols) of one symbolic constraint.
+
+    `model` is a TaskSpec (no component is active: only design variables and locked constants resolve) or a
+    SystemModelIR. Resolution order: design variable, locked constant, unique producing component output port."""
+
+    if k.rhs_expr is None:
+        return {}, []
+    dvs = {d.name for d in model.design_variables}
+    comps = tuple(getattr(model, "components", ()) or ())
+    sources: dict[str, tuple[str, str]] = {}
+    unresolved: list[str] = []
+    for s in sorted(rhs_symbols(k.rhs_expr)):
+        if s in dvs:
+            sources[s] = (DESIGN_VAR, s)
+        elif s in model.global_constants:
+            sources[s] = (GLOBAL_CONST, s)
+        else:
+            cands = _metric_sources(s, comps, None)
+            if len(cands) == 1:
+                sources[s] = cands[0]
+            else:
+                unresolved.append(s)
+    return sources, unresolved
+
+
+def rhs_variable_name(constraint_id: str) -> str:
+    return f"__rhs_{constraint_id}"
+
+
+def constraint_slack_sign(comparator: str) -> int:
+    """+1: slack = lhs - rhs (for >=, >); -1: slack = rhs - lhs (for <=, <)."""
+    return -1 if comparator.startswith("<") else 1
+
+
+def finite_float(v: Any) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def raise_as_config_error(exc: RhsError) -> None:
+    raise ConfigError(exc.code, exc.message) from exc

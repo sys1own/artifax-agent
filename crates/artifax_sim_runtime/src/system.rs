@@ -115,6 +115,12 @@ pub struct Constraint {
     pub src_p: String,
     pub comparator: String,
     pub threshold: f64,
+    /// Symbolic right-hand side (SystemConstraintSpec v2): the `rhs_p` port of the synthetic kernel `rhs_c`
+    /// replaces `threshold` when present.
+    #[serde(default)]
+    pub rhs_c: Option<String>,
+    #[serde(default)]
+    pub rhs_p: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -155,6 +161,8 @@ pub struct PointResult {
     pub objectives: BTreeMap<String, f64>,
     pub constraints: BTreeMap<String, f64>,
     pub slacks: BTreeMap<String, f64>,
+    /// Effective right-hand side of every hard constraint (the scalar threshold or the evaluated symbolic rhs).
+    pub thresholds: BTreeMap<String, f64>,
     pub ports: BTreeMap<String, f64>,
     pub violations: Vec<DomainViolation>,
     pub min_margin: f64,
@@ -492,13 +500,20 @@ impl<'a> System<'a> {
         }
         let mut constraints = BTreeMap::new();
         let mut slacks = BTreeMap::new();
+        let mut thresholds = BTreeMap::new();
         for c in &self.spec.constraints {
             let v = get(&c.src_c, &c.src_p);
             constraints.insert(c.id.clone(), v);
-            let s = if c.comparator.starts_with('<') { c.threshold - v } else { v - c.threshold };
+            let rhs = match (&c.rhs_c, &c.rhs_p) {
+                (Some(rc), Some(rp)) => get(rc, rp),
+                _ => c.threshold,
+            };
+            // uniform slack: lhs - rhs >= 0 for >=, > ; rhs - lhs >= 0 for <=, <
+            let s = if c.comparator.starts_with('<') { rhs - v } else { v - rhs };
             slacks.insert(c.id.clone(), s);
+            thresholds.insert(c.id.clone(), rhs);
         }
-        if objectives.values().chain(constraints.values()).any(|v| !v.is_finite()) {
+        if objectives.values().chain(constraints.values()).chain(thresholds.values()).any(|v| !v.is_finite()) {
             nonfinite = true;
         }
         let status = match failure {
@@ -509,7 +524,7 @@ impl<'a> System<'a> {
             None if !violations.is_empty() => EvalStatus::UnverifiedExtrapolation,
             None => EvalStatus::CertifiedInDomain,
         };
-        PointResult { status, design: x, objectives, constraints, slacks, ports, violations,
+        PointResult { status, design: x, objectives, constraints, slacks, thresholds, ports, violations,
                       min_margin: if min_margin.is_finite() { min_margin } else { 1.0 } }
     }
 
@@ -533,7 +548,7 @@ impl<'a> System<'a> {
                 let mut cv = 0.0;
                 for c in &self.spec.constraints {
                     let s = r.slacks[&c.id];
-                    let scale = c.threshold.abs().max(1.0);
+                    let scale = r.thresholds.get(&c.id).copied().filter(|t| t.is_finite()).unwrap_or(c.threshold).abs().max(1.0);
                     if s < 0.0 || (s == 0.0 && (c.comparator == "<" || c.comparator == ">")) {
                         cv += (-s).max(1e-300) / scale;
                     }

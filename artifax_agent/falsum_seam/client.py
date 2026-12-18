@@ -5,6 +5,7 @@ Layer rule: this module never imports `governance` (Layer 3); the governor is in
 from __future__ import annotations
 
 import contextlib
+import re
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -17,6 +18,18 @@ from .envelope import to_envelope
 class FalsumSeamProtocol(Protocol):
     def invoke(self, *, mode: str, target_form: dict[str, Any] | None, nl_brief: str | None, target_id: str | None,
                grounding: GroundingContext | None, cycle_id: int) -> FalsumOutcomeEnvelope: ...
+
+
+_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:,\d{3})+(?!\d|\.\d|,\d)")
+
+
+def normalize_thousands(text: str) -> str:
+    """Defense layer 1 of the v1.1 thousands-separator fix: `10,000` -> `10000` in prose handed to Falsum Mode A.
+
+    Only digit groups of exactly three after a 1-3 digit head are collapsed; decimal commas, `1,0000`, `2.5,000`
+    and short lists such as `1,2,3` are left byte-identical. The numeric value is never changed, only its spelling.
+    """
+    return _THOUSANDS.sub(lambda m: m.group(0).replace(",", ""), text)
 
 
 class FalsumSeam:
@@ -49,7 +62,7 @@ class FalsumSeam:
                 if not nl_brief:
                     raise ValueError("Mode A requires a natural-language brief")
                 raw = embedded.run_discovery_nl(
-                    nl_brief, target_id, workspace_root=self.workspace_root, grounding_annotations=annotations,
+                    normalize_thousands(nl_brief), target_id, workspace_root=self.workspace_root, grounding_annotations=annotations,
                     budget_hook=self.budget_hook, nl_caller=self.nl_caller, provider=self.provider, api_key=self.api_key,
                     tier_overrides=self.tier_overrides, enable_literature=self.enable_literature,
                     max_wall_clock_s=self.max_wall_clock_s, cycle_id=cycle_id)

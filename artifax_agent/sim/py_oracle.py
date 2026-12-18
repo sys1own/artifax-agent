@@ -15,7 +15,7 @@ from ..sandbox.os_runner import SandboxLimits, run_sandboxed
 from ..schemas.errors import ToolchainError
 from ..schemas.system_ir import SystemModelIR
 from .cargo_driver import sync_files
-from .layout import component_layout, system_spec
+from .layout import ComponentLayout, component_layout, rhs_layouts, system_spec
 from .lowering import lower_expr
 
 __all__ = ["emit_oracle", "write_oracle", "run_oracle"]
@@ -28,9 +28,12 @@ def _pyf(v: float) -> str:
 
 
 def _component_py(c) -> str:
-    lay = component_layout(c)
+    return _layout_py(component_layout(c), f"component {c.component_id}  iface {c.iface_blake3}  body {c.body_blake3}")
+
+
+def _layout_py(lay: ComponentLayout, note: str) -> str:
     idx = lay.index
-    fid = c.component_id
+    fid = lay.component_id
 
     def body(lines: list[str]) -> str:
         return "\n".join(f"    {ln}" for ln in lines) if lines else "    pass"
@@ -43,7 +46,7 @@ def _component_py(c) -> str:
     states = ", ".join(f"({json.dumps(n)}, {i}, {_pyf(x0)})" for n, i, x0 in lay.states)
     return f"""
 
-# component {fid}  iface {c.iface_blake3}  body {c.body_blake3}
+# {note}
 def _{fid}_assign(v):
 {body(assign)}
 
@@ -65,10 +68,13 @@ DEF_{fid} = {{"id": {json.dumps(fid)}, "kind": {json.dumps(lay.kind)}, "vars": {
 
 def emit_oracle(ir: SystemModelIR) -> dict[str, str]:
     comps = sorted(ir.components, key=lambda c: c.component_id)
+    rhs = rhs_layouts(ir)
     runtime = (Path(__file__).with_name("oracle_runtime.py")).read_text(encoding="utf-8")
     components = (_HEADER + "import oracle_runtime as _m\n\nNAN = float(\"nan\")\n"
                   + "".join(_component_py(c) for c in comps)
-                  + "\n\nDEFS = [" + ", ".join(f"DEF_{c.component_id}" for c in comps) + "]\n")
+                  + "".join(_layout_py(lay, f"symbolic constraint rhs {lay.component_id}") for lay in rhs)
+                  + "\n\nDEFS = [" + ", ".join([f"DEF_{c.component_id}" for c in comps]
+                                               + [f"DEF_{lay.component_id}" for lay in rhs]) + "]\n")
     runner = (_HEADER + "import json\nimport os\nimport sys\n\n"
               "sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n\n"
               "import components  # noqa: E402\nimport oracle_runtime  # noqa: E402\n\n"

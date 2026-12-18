@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 
 from ..schemas.system_ir import CertifiedComponent, SystemModelIR
-from .layout import ComponentLayout, component_layout, system_spec
+from .layout import ComponentLayout, component_layout, rhs_layouts, system_spec
 from .lowering import lower_expr
 
 __all__ = ["emit_component", "emit_crate", "runtime_crate_dir", "CRATE_NAME"]
@@ -39,6 +39,11 @@ def _fn_body(lines: list[str]) -> str:
 
 def emit_component(c: CertifiedComponent, layout: ComponentLayout | None = None) -> str:
     lay = layout or component_layout(c)
+    return emit_layout(lay, f"component {c.component_id}  iface {c.iface_blake3}  body {c.body_blake3}")
+
+
+def emit_layout(lay: ComponentLayout, note: str) -> str:
+    """Rust kernel source of one layout (a certified component or a synthetic symbolic-rhs kernel)."""
     idx = lay.index
     assign = [f"v[{t}] = {lower_expr(e, 'rust', idx)};" for t, e in lay.assign]
     residual = [f"r[{k}] = {lower_expr(e, 'rust', idx)};" for k, e in enumerate(lay.residual)]
@@ -50,7 +55,7 @@ def emit_component(c: CertifiedComponent, layout: ComponentLayout | None = None)
                          for n, i, lo, hi in lay.unknowns)
     states = ", ".join(f"StateDecl {{ name: {json.dumps(n)}, var: {i}, initial: {_f(x0)} }}" for n, i, x0 in lay.states)
     time_var = f"Some({lay.time_var})" if lay.time_var is not None else "None"
-    return f"""{_HEADER}// component {c.component_id}  iface {c.iface_blake3}  body {c.body_blake3}
+    return f"""{_HEADER}// {note}
 #![allow(unused_imports, unused_variables, clippy::all)]
 use artifax_sim_runtime::math_ops as m;
 use artifax_sim_runtime::system::{{ComponentDef, InputDecl, Kind, StateDecl, UnknownDecl}};
@@ -68,7 +73,7 @@ fn rates(v: &[f64], r: &mut [f64]) {{
 }}
 
 pub static DEF: ComponentDef = ComponentDef {{
-    id: {json.dumps(c.component_id)},
+    id: {json.dumps(lay.component_id)},
     kind: Kind::{lay.kind},
     vars: &[{vars_}],
     inputs: &[{inputs}],
@@ -95,6 +100,9 @@ def emit_crate(ir: SystemModelIR, *, runtime_dir: Path | None = None, vendored: 
     for c in sorted(ir.components, key=lambda c: c.component_id):
         files[f"src/comp_{c.component_id}.rs"] = emit_component(c)
         mods.append(c.component_id)
+    for lay in rhs_layouts(ir):  # synthetic kernels of symbolic constraint right-hand sides
+        files[f"src/comp_{lay.component_id}.rs"] = emit_layout(lay, f"symbolic constraint rhs {lay.component_id}")
+        mods.append(lay.component_id)
     files["system.json"] = json.dumps(system_spec(ir), indent=1, sort_keys=True, allow_nan=False) + "\n"
     files["src/main.rs"] = (
         f"{_HEADER}#![forbid(unsafe_code)]\n"

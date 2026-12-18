@@ -648,18 +648,23 @@ class System:
         def _get(c, p):
             return x.get(p, NAN) if c == "$DESIGN_VAR" else ports.get(f"{c}.{p}", NAN)
         objectives = {o["id"]: _get(o["src_c"], o["src_p"]) for o in self.spec["objectives"]}
-        constraints, slacks = {}, {}
+        constraints, slacks, thresholds = {}, {}, {}
         for c in self.spec["constraints"]:
             val = _get(c["src_c"], c["src_p"])
             constraints[c["id"]] = val
-            slacks[c["id"]] = c["threshold"] - val if c["comparator"].startswith("<") else val - c["threshold"]
-        if any(not math.isfinite(v) for v in list(objectives.values()) + list(constraints.values())):
+            # symbolic right-hand side (SystemConstraintSpec v2): the synthetic kernel's port replaces the scalar
+            rhs = _get(c["rhs_c"], c["rhs_p"]) if c.get("rhs_c") else c["threshold"]
+            thresholds[c["id"]] = rhs
+            # uniform slack: lhs - rhs >= 0 for >=, > ; rhs - lhs >= 0 for <=, <
+            slacks[c["id"]] = rhs - val if c["comparator"].startswith("<") else val - rhs
+        if any(not math.isfinite(v) for v in list(objectives.values()) + list(constraints.values())
+               + list(thresholds.values())):
             nonfinite = True
         status = {"Diverged": "SccSolverDiverged", "HighIndex": "UnsupportedHighIndexDae",
                   "NonFinite": "NonFiniteNumeric"}.get(failure) if failure else (
             "NonFiniteNumeric" if nonfinite else "UnverifiedExtrapolation" if violations else "CertifiedInDomain")
         return {"status": status, "design": x, "objectives": objectives, "constraints": constraints, "slacks": slacks,
-                "ports": ports, "violations": violations, "min_margin": min_margin if math.isfinite(min_margin) else 1.0}
+                "thresholds": thresholds, "ports": ports, "violations": violations, "min_margin": min_margin if math.isfinite(min_margin) else 1.0}
 
 
 def _jsonable(obj):

@@ -6,7 +6,9 @@
                              computes between the two unit labels (kPa -> Pa, degC -> K, ...);
 * L1_CONSTANT_DRIFT_CONFLICT a component constant sharing a locked global constant's name and dimension drifts > 1e-9
                              relative (superseding components included: the TaskSpec lock is global);
-* L1_DUPLICATE_PORT_DRIVER   no input port has two active drivers.
+* L1_DUPLICATE_PORT_DRIVER   no input port has two active drivers;
+* L1_UNIT_DIMENSION_MISMATCH / L1_UNIT_SCALE_MISMATCH  (symbolic constraints) the exact Q^7 dimension and unit scale of an
+                             `rhs_expr` equal the constraint's own unit once every symbol it names is resolvable.
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ from typing import Any
 
 from hypo_verify.ir.units import IrrationalScale, UnitError, parse_unit
 
+from ..composition.rhs_expr import RhsError, check_rhs_against_constraint, rhs_symbols, symbol_units_from_task
 from ..schemas.system_ir import CONSTRAINT, DESIGN_VAR, GLOBAL_CONST, OBJECTIVE, PortWire, SlotRole, SystemModelIR
 
 __all__ = ["LevelResult", "exact_unit_conversion", "normalize_wire_units", "check_l1", "CONSTANT_DRIFT_RTOL"]
@@ -119,6 +122,16 @@ def check_l1(ir: SystemModelIR, candidate_id: str, *, supersedes: str | None = N
             return LevelResult(False, "L1_CONSTANT_DRIFT_CONFLICT",
                                f"{candidate_id}.{p.name} = {mine} {p.unit_expr} drifts {drift:.3e} from locked "
                                f"{locked[0]} {locked[1]}", {"constant": p.name, "relative_drift": drift})
+    symbolic = [k for k in ir.constraints if k.rhs_expr is not None]
+    if symbolic:
+        units = symbol_units_from_task(ir, ir.components)
+        for k in symbolic:
+            try:
+                if all(sym in units for sym in rhs_symbols(k.rhs_expr)):  # otherwise still open (a B1 bottleneck)
+                    check_rhs_against_constraint(k, units)
+            except RhsError as exc:
+                return LevelResult(False, exc.code if exc.code.startswith("L1_") else "L1_UNIT_DIMENSION_MISMATCH",
+                                   exc.message, {"constraint": k.constraint_id})
     if ir.physics_profile != "STANDARD" and (
         ir.physics_profile == "SHBT_EXTENDED" or ir.epistemic_scope == "CONDITIONAL_SHBT_MODEL"
     ):

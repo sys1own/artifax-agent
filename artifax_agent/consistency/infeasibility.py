@@ -1,14 +1,20 @@
 """Definitive infeasibility prover (Layer 3, zero LLM): sealed InfeasibilityCertificate under tag 0x17.
 
-Path (a), Z3 QF_NRA: every active algebraic law `comp.port == expr(inputs)`, every wire `dst.in == scale*src + offset`
-and the locked design box are asserted (each tracked by a label). The laws are first proven consistent on their own
-(SAT), then the locked hard constraints are added; UNSAT yields an unsat core which is minimized by deletion
-(QuickXplain-style) to a Minimal Unsatisfiable Subset that must contain at least one locked constraint and at least
-one certified physical law.
+It runs on any prefix of the design: at Cycle 0 (the locked TaskSpec alone), under partial closure (some objectives or
+constraints still unwired) and on a fully closed model. Every assertion it uses is *sound to omit*, so a missing
+component, an implicit/ODE law, an unwired constraint or a non-polynomial right-hand side can only weaken the encoding,
+never make a proof false.
 
-Path (b), interval branch-and-bound: the composed constraint expressions are bounded with Falsum's native outward-
-rounded IntervalF64 evaluator; the locked design box is bisected until every sub-box strictly violates at least one
-hard constraint (proof) or the box budget is exhausted (no claim).
+Path (a), Z3 QF_NRA: the locked design box, every admitted algebraic law `comp.port == expr(inputs)` (with its certified
+input box), every wire `dst.in == scale*src + offset` and every encodable locked hard constraint (scalar `threshold` or
+symbolic `rhs_expr`) are asserted, each tracked by a label. Consistency before UNSAT: the physical laws plus the
+domain/design box are first proven satisfiable on their own (a vacuous or self-contradictory law base proves nothing);
+only then are the constraints added, UNSAT yields an unsat core, and a deletion-based QuickXplain-style pass shrinks it to
+a Minimal Unsatisfiable Subset that must contain at least one locked TaskSpec hard constraint.
+
+Path (b), interval branch-and-bound: `slack = lhs - rhs` (or `rhs - lhs`) of each hard constraint is bounded with Falsum's
+native outward-rounded IntervalF64 evaluator; the locked design box is bisected until every sub-box strictly violates at
+least one hard constraint (proof) or the box budget is exhausted (no claim).
 """
 from __future__ import annotations
 
@@ -18,13 +24,17 @@ from typing import Any
 
 from hypo_verify.ir.expr_ast import render_expr
 
-from ..composition.system_ir import expr_of
+from ..composition.rhs_expr import RhsError, parse_rhs, resolve_rhs_sources, rhs_ast
+from ..composition.system_ir import _metric_sources, expr_of
 from ..schemas.system_ir import CONSTRAINT, DESIGN_VAR, GLOBAL_CONST, OBJECTIVE, ProgramKind, SystemModelIR
-from ..schemas.task_spec import TaskSpec
+from ..schemas.task_spec import SystemConstraintSpec, TaskSpec
 from ..storage.sealing import TAG_INFEASIBILITY_CERT, seal
 from .gate_l2_domain import _NotBoundable, output_expression, reachable_interval
 
-__all__ = ["InfeasibilityCertificate", "prove_infeasibility", "verify_certificate"]
+__all__ = ["InfeasibilityCertificate", "prove_infeasibility", "verify_certificate", "EMPTY_MODEL_DIGEST",
+           "constraint_slack_expression"]
+
+EMPTY_MODEL_DIGEST = "0" * 64  # certificate over the locked TaskSpec alone (no SystemModelIR snapshot yet)
 
 
 @dataclass
@@ -36,21 +46,29 @@ class InfeasibilityCertificate:
     mus_expressions: tuple[str, ...] = ()
     boxes_covered: int = 0
     law_vault_runs: dict[str, str] = field(default_factory=dict)
+    # v1.1 provenance of the proof (omitted from the sealed payload at their legacy defaults, so v1 certificates verify)
+    scope: str = "CERTIFIED_LAWS"  # CERTIFIED_LAWS: the MUS uses a Falsum-certified law | TASKSPEC_ONLY: locked specification alone
+    partial_closure: bool = False  # proven before every objective/constraint was wired to a certified component
     certificate_blake3: str = ""
 
     def payload(self) -> dict[str, Any]:
-        return {"schema_version": "artifax.infeasibility_certificate.v1", "method": self.method,
-                "model_digest": self.model_digest, "task_lock_digest": self.task_lock_digest, "mus": list(self.mus),
-                "mus_expressions": list(self.mus_expressions), "boxes_covered": self.boxes_covered,
-                "law_vault_runs": dict(sorted(self.law_vault_runs.items()))}
+        out = {"schema_version": "artifax.infeasibility_certificate.v1", "method": self.method,
+               "model_digest": self.model_digest, "task_lock_digest": self.task_lock_digest, "mus": list(self.mus),
+               "mus_expressions": list(self.mus_expressions), "boxes_covered": self.boxes_covered,
+               "law_vault_runs": dict(sorted(self.law_vault_runs.items()))}
+        if self.scope != "CERTIFIED_LAWS":
+            out["scope"] = self.scope
+        if self.partial_closure:
+            out["partial_closure"] = True
+        return out
 
 
 def verify_certificate(cert: InfeasibilityCertificate) -> bool:
     return seal(TAG_INFEASIBILITY_CERT, cert.payload()) == cert.certificate_blake3
 
 
-def _constraint_sources(ir: SystemModelIR) -> dict[str, tuple[str, str]]:
-    return {w.dst_port: (w.src_component, w.src_port) for w in ir.wires if w.dst_component == CONSTRAINT}
+def _constraint_sources(ir: SystemModelIR | None) -> dict[str, tuple[str, str]]:
+    return {w.dst_port: (w.src_component, w.src_port) for w in (ir.wires if ir else ()) if w.dst_component == CONSTRAINT}
 
 
 def _violates(cmp: str, lo: float, hi: float, thr: float) -> bool:
@@ -64,8 +82,17 @@ def _violates(cmp: str, lo: float, hi: float, thr: float) -> bool:
     return hi <= thr
 
 
+def _closed(ir: SystemModelIR | None, task: TaskSpec) -> bool:
+    wired = set(_constraint_sources(ir)) | {w.dst_port for w in (ir.wires if ir else ()) if w.dst_component == OBJECTIVE}
+    return all(o.objective_id in wired for o in task.objectives) and all(k.constraint_id in wired for k in task.constraints)
+
+
+def _describe(k: SystemConstraintSpec) -> str:
+    return f"{k.metric_port} {k.comparator} {k.rhs_label()}"
+
+
 # ------------------------------------------------------------------------------------------------- path (a)
-def _z3_proof(ir: SystemModelIR, task: TaskSpec, timeout_ms: int) -> InfeasibilityCertificate | None:
+def _z3_proof(ir: SystemModelIR | None, task: TaskSpec, timeout_ms: int) -> InfeasibilityCertificate | None:
     try:
         import z3
     except ImportError:  # pragma: no cover
@@ -101,64 +128,104 @@ def _z3_proof(ir: SystemModelIR, task: TaskSpec, timeout_ms: int) -> Infeasibili
             return {"add": a + b, "sub": a - b, "mul": a * b, "div": a / b}[op]
         raise _NotBoundable(str(k))
 
+    comps = tuple(ir.components) if ir else ()
+    wires = tuple(ir.wires) if ir else ()
+    dv_names = {d.name for d in task.design_variables}
     tracked: list[tuple[str, Any, str]] = []  # (label, assertion, human-readable)
-    for d in ir.design_variables:
+    for d in task.design_variables:
         x = var(f"design.{d.name}")
         tracked.append((f"box:{d.name}", z3.And(x >= z3.RealVal(repr(d.lo)), x <= z3.RealVal(repr(d.hi))),
                         f"{d.lo} <= {d.name} <= {d.hi}"))
+
+    def source_var(comp: str, port: str):
+        if comp == DESIGN_VAR:
+            return var(f"design.{port}")
+        if comp == GLOBAL_CONST:
+            return z3.RealVal(repr(float(task.global_constants[port][0])))
+        return var(f"{comp}.{port}")
+
     src_of: dict[tuple[str, str], Any] = {}
-    for w in ir.wires:
+    for w in wires:
         if w.dst_component in (OBJECTIVE, CONSTRAINT):
             continue
-        if w.src_component == DESIGN_VAR:
-            s = var(f"design.{w.src_port}")
-        elif w.src_component == GLOBAL_CONST:
-            s = z3.RealVal(repr(float(ir.global_constants[w.src_port][0])))
-        else:
-            s = var(f"{w.src_component}.{w.src_port}")
-        src_of[(w.dst_component, w.dst_port)] = s * z3.RealVal(repr(w.unit_scale)) + z3.RealVal(repr(w.unit_offset))
+        src_of[(w.dst_component, w.dst_port)] = source_var(w.src_component, w.src_port) * z3.RealVal(repr(w.unit_scale)) \
+            + z3.RealVal(repr(w.unit_offset))
     law_runs: dict[str, str] = {}
-    try:
-        for c in ir.components:
-            if c.program_kind != ProgramKind.ALGEBRAIC_MAP:
-                return None
-            env: dict[str, Any] = {}
-            for p in c.ports:
-                if (c.component_id, p.name) in src_of:
-                    env[p.name] = src_of[(c.component_id, p.name)]
-                elif p.name in c.constants:
-                    env[p.name] = z3.RealVal(repr(float(c.constants[p.name][0])))
-                elif p.default_value is not None and p.role.value == "READ_ONLY_PARAMETER":
-                    env[p.name] = z3.RealVal(repr(float(p.default_value)))
-            outs = [e for e in c.equations if e["kind"] == "assign"]
-            for e in outs:
-                env[e["target"]] = var(f"{c.component_id}.{e['target']}")
-            for e in outs:
-                label = f"law:{c.component_id}.{e['target']}"
-                tracked.append((label, var(f"{c.component_id}.{e['target']}") == tr(e["expr"], env),
-                                f"{c.component_id}.{e['target']} = {render_expr(expr_of(e['expr']))}"))
-                law_runs[label] = c.provenance.vault_run_id
-            for p in c.ports:  # certified validity box of every bounded input is part of the law
-                if p.role.value == "INPUT_PORT" and p.domain_lo is not None and p.domain_hi is not None \
-                        and p.name in env:
-                    tracked.append((f"law_domain:{c.component_id}.{p.name}",
-                                    z3.And(env[p.name] >= z3.RealVal(repr(p.domain_lo)),
-                                           env[p.name] <= z3.RealVal(repr(p.domain_hi))),
-                                    f"{p.domain_lo} <= {c.component_id}.{p.name} <= {p.domain_hi}"))
-                    law_runs[f"law_domain:{c.component_id}.{p.name}"] = c.provenance.vault_run_id
-        cons = []
-        srcs = _constraint_sources(ir)
-        for k in task.constraints:
-            if k.constraint_id not in srcs:
-                return None  # open closure: nothing definitive can be said
-            a, b = srcs[k.constraint_id]
-            v = var(f"{a}.{b}")
-            thr = z3.RealVal(repr(k.threshold))
-            cons.append((f"constraint:{k.constraint_id}",
-                         {"<=": v <= thr, "<": v < thr, ">=": v >= thr, ">": v > thr}[k.comparator],
-                         f"{k.metric_port} {k.comparator} {k.threshold}"))
-    except (_NotBoundable, KeyError, ZeroDivisionError):
-        return None
+    for c in comps:
+        if c.program_kind != ProgramKind.ALGEBRAIC_MAP:
+            continue  # implicit / ODE laws are omitted: sound (fewer assertions can only lose a proof)
+        env: dict[str, Any] = {}
+        for p in c.ports:
+            if (c.component_id, p.name) in src_of:
+                env[p.name] = src_of[(c.component_id, p.name)]
+            elif p.name in c.constants:
+                env[p.name] = z3.RealVal(repr(float(c.constants[p.name][0])))
+            elif p.default_value is not None and p.role.value == "READ_ONLY_PARAMETER":
+                env[p.name] = z3.RealVal(repr(float(p.default_value)))
+            elif p.role.value == "INPUT_PORT":
+                env[p.name] = var(f"{c.component_id}.{p.name}")  # not wired yet (partial closure): a free input
+        outs = [e for e in c.equations if e["kind"] == "assign"]
+        for e in outs:
+            env[e["target"]] = var(f"{c.component_id}.{e['target']}")
+        for e in outs:
+            try:
+                rhs = tr(e["expr"], env)
+            except (_NotBoundable, KeyError, ZeroDivisionError):
+                continue  # this law has no QF_NRA encoding: its output stays free (sound)
+            label = f"law:{c.component_id}.{e['target']}"
+            tracked.append((label, var(f"{c.component_id}.{e['target']}") == rhs,
+                            f"{c.component_id}.{e['target']} = {render_expr(expr_of(e['expr']))}"))
+            law_runs[label] = c.provenance.vault_run_id
+        for p in c.ports:  # certified validity box of every bounded input is part of the law
+            if p.role.value == "INPUT_PORT" and p.domain_lo is not None and p.domain_hi is not None and p.name in env:
+                tracked.append((f"law_domain:{c.component_id}.{p.name}",
+                                z3.And(env[p.name] >= z3.RealVal(repr(p.domain_lo)),
+                                       env[p.name] <= z3.RealVal(repr(p.domain_hi))),
+                                f"{p.domain_lo} <= {c.component_id}.{p.name} <= {p.domain_hi}"))
+                law_runs[f"law_domain:{c.component_id}.{p.name}"] = c.provenance.vault_run_id
+
+    # --- locked hard constraints (every one that has an encoding; omitted ones only weaken the proof)
+    srcs = _constraint_sources(ir)
+    metric_units: dict[str, set[str]] = {}
+    for k in task.constraints:
+        if k.constraint_id not in srcs:
+            metric_units.setdefault(k.metric_port, set()).add(k.unit_expr)
+
+    def lhs_term(k: SystemConstraintSpec):
+        if k.constraint_id in srcs:
+            return source_var(*srcs[k.constraint_id])
+        if k.metric_port in dv_names:
+            return var(f"design.{k.metric_port}")
+        if len(metric_units.get(k.metric_port, ())) != 1:
+            return None  # one symbol stated in several units: no safe shared variable
+        return var(f"metric.{k.metric_port}")
+
+    def rhs_term(k: SystemConstraintSpec):
+        if k.rhs_expr is None:
+            return z3.RealVal(repr(float(k.threshold)))
+        env: dict[str, Any] = {}
+        for sym in _symbols(k):
+            if sym in dv_names:
+                env[sym] = var(f"design.{sym}")
+            elif sym in task.global_constants:
+                env[sym] = z3.RealVal(repr(float(task.global_constants[sym][0])))
+            else:
+                cands = _metric_sources(sym, comps, None)
+                if len(cands) != 1:
+                    return None
+                env[sym] = var(f"{cands[0][0]}.{cands[0][1]}")
+        try:
+            return tr(rhs_ast(k.rhs_expr), env)
+        except (_NotBoundable, ZeroDivisionError, RhsError):
+            return None
+
+    cons: list[tuple[str, Any, str]] = []
+    for k in task.constraints:
+        a, b = lhs_term(k), rhs_term(k)
+        if a is None or b is None:
+            continue
+        cmp = {"<=": a <= b, "<": a < b, ">=": a >= b, ">": a > b}[k.comparator]
+        cons.append((f"constraint:{k.constraint_id}", cmp, _describe(k)))
     if not cons:
         return None
 
@@ -172,7 +239,7 @@ def _z3_proof(ir: SystemModelIR, task: TaskSpec, timeout_ms: int) -> Infeasibili
     laws_only = tracked
     res, _ = check(laws_only)
     if res != z3.sat:
-        return None  # physical laws must be consistent on their own before blaming the constraints
+        return None  # physical laws and domain must be consistent on their own before blaming the constraints
     res, s = check(laws_only + cons)
     if res != z3.unsat:
         return None
@@ -187,37 +254,95 @@ def _z3_proof(ir: SystemModelIR, task: TaskSpec, timeout_ms: int) -> Infeasibili
         else:
             i += 1
     labels = [t[0] for t in items]
-    if not any(lb.startswith("constraint:") for lb in labels) or not any(lb.startswith("law:") for lb in labels):
-        return None
-    return InfeasibilityCertificate("Z3_QF_NRA_MUS", ir.model_blake3, task.task_lock_blake3, tuple(labels),
-                                    tuple(t[2] for t in items),
-                                    law_vault_runs={lb: law_runs[lb] for lb in labels if lb in law_runs})
+    if not any(lb.startswith("constraint:") for lb in labels):
+        return None  # a conflict among laws alone is a law-base defect, never an infeasible TaskSpec
+    scope = "CERTIFIED_LAWS" if any(lb.startswith("law:") for lb in labels) else "TASKSPEC_ONLY"
+    return InfeasibilityCertificate("Z3_QF_NRA_MUS", ir.model_blake3 if ir else EMPTY_MODEL_DIGEST, task.task_lock_blake3,
+                                    tuple(labels), tuple(t[2] for t in items),
+                                    law_vault_runs={lb: law_runs[lb] for lb in labels if lb in law_runs},
+                                    scope=scope, partial_closure=not _closed(ir, task))
+
+
+def _symbols(k: SystemConstraintSpec) -> frozenset[str]:
+    from ..composition.rhs_expr import rhs_symbols
+    return rhs_symbols(k.rhs_expr) if k.rhs_expr is not None else frozenset()
 
 
 # ------------------------------------------------------------------------------------------------- path (b)
-def _bnb_proof(ir: SystemModelIR, task: TaskSpec, max_boxes: int) -> InfeasibilityCertificate | None:
-    srcs = _constraint_sources(ir)
-    exprs = []
-    for k in task.constraints:
-        if k.constraint_id not in srcs:
-            return None
-        e = output_expression(ir, *srcs[k.constraint_id])
+def _slack_expression(model: Any, ir: SystemModelIR | None, k: SystemConstraintSpec,
+                      srcs: dict[str, tuple[str, str]]) -> tuple[dict[str, Any], bool] | None:
+    """(slack expression over design variables, strict) where slack >= 0 (> 0 if strict) is required."""
+    if k.constraint_id in srcs:
+        lhs = output_expression(ir, *srcs[k.constraint_id]) if ir is not None else None
+    elif k.metric_port in {d.name for d in model.design_variables}:
+        lhs = {"kind": "sym", "name": k.metric_port}
+    else:
+        lhs = None
+    rhs = constraint_rhs_expression(ir if ir is not None else model, k)
+    if lhs is None or rhs is None:
+        return None
+    a, b = (rhs, lhs) if k.comparator.startswith("<") else (lhs, rhs)
+    return {"kind": "binary", "op": "sub", "lhs": a, "rhs": b}, k.comparator in ("<", ">")
+
+
+def constraint_rhs_expression(model: Any, k: SystemConstraintSpec) -> dict[str, Any] | None:
+    """The rhs as one `invar.expr.v1` dict over design variables only (constants and component ports substituted),
+    or None when any symbol is unresolved or sits behind a non-algebraic / cyclic component."""
+    from hypo_verify.ir.expr_ast import const_from_number, substitute_expr
+
+    if k.rhs_expr is None:
+        return const_from_number(float(k.threshold)).model_dump(mode="json") if k.threshold is not None else None
+    sources, unresolved = resolve_rhs_sources(model, k)
+    if unresolved:
+        return None
+    env: dict[str, Any] = {}
+    for sym, (c, p) in sources.items():
+        if c == DESIGN_VAR:
+            continue
+        if c == GLOBAL_CONST:
+            env[sym] = const_from_number(float(model.global_constants[p][0]))
+            continue
+        e = output_expression(model, c, p)
         if e is None:
             return None
-        exprs.append((k, e))
+        env[sym] = expr_of(e)
+    return substitute_expr(parse_rhs(k.rhs_expr), env).model_dump(mode="json")
+
+
+def constraint_slack_expression(ir: SystemModelIR | None, task: TaskSpec,
+                                k: SystemConstraintSpec) -> tuple[dict[str, Any], bool] | None:
+    """(slack expression over the design variables, strict) of one hard constraint on the active model, where the
+    constraint holds exactly when slack >= 0 (> 0 when strict); None when its metric or rhs has no algebraic closure.
+    Uniform convention: slack = lhs - rhs for >=, > and rhs - lhs for <=, <."""
+    try:
+        return _slack_expression(task, ir, k, _constraint_sources(ir))
+    except (RhsError, _NotBoundable):
+        return None
+
+
+def _bnb_proof(ir: SystemModelIR | None, task: TaskSpec, max_boxes: int) -> InfeasibilityCertificate | None:
+    srcs = _constraint_sources(ir)
+    exprs: list[tuple[SystemConstraintSpec, dict[str, Any], bool]] = []
+    for k in task.constraints:
+        try:
+            got = _slack_expression(task, ir, k, srcs)
+        except (RhsError, _NotBoundable):
+            got = None
+        if got is not None:
+            exprs.append((k, got[0], got[1]))
     if not exprs:
         return None
-    stack = [{d.name: (d.lo, d.hi) for d in ir.design_variables}]
+    stack = [{d.name: (d.lo, d.hi) for d in task.design_variables}]
     covered = 0
     while stack:
         box = stack.pop()
         killed = False
-        for k, e in exprs:
+        for k, e, strict in exprs:
             try:
                 lo, hi = reachable_interval(e, box)
             except (_NotBoundable, ValueError, KeyError):
                 return None
-            if math.isfinite(lo) and math.isfinite(hi) and _violates(k.comparator, lo, hi, k.threshold):
+            if math.isfinite(hi) and (hi <= 0.0 if strict else hi < 0.0):
                 killed = True
                 break
         if killed:
@@ -231,15 +356,19 @@ def _bnb_proof(ir: SystemModelIR, task: TaskSpec, max_boxes: int) -> Infeasibili
             return None  # a feasible point may exist here: no claim
         mid = 0.5 * (a + b)
         stack += [{**box, name: (a, mid)}, {**box, name: (mid, b)}]
-    labels = tuple(f"constraint:{k.constraint_id}" for k, _ in exprs)
-    runs = {f"law:{c.component_id}": c.provenance.vault_run_id for c in ir.components}
-    return InfeasibilityCertificate("INTERVAL_BRANCH_AND_BOUND", ir.model_blake3, task.task_lock_blake3, labels,
-                                    tuple(f"{k.metric_port} {k.comparator} {k.threshold}" for k, _ in exprs),
-                                    boxes_covered=covered, law_vault_runs=runs)
+    labels = tuple(f"constraint:{k.constraint_id}" for k, _, _ in exprs)
+    runs = {f"law:{c.component_id}": c.provenance.vault_run_id for c in (ir.components if ir else ())}
+    return InfeasibilityCertificate("INTERVAL_BRANCH_AND_BOUND", ir.model_blake3 if ir else EMPTY_MODEL_DIGEST,
+                                    task.task_lock_blake3, labels, tuple(_describe(k) for k, _, _ in exprs),
+                                    boxes_covered=covered, law_vault_runs=runs,
+                                    scope="CERTIFIED_LAWS" if runs else "TASKSPEC_ONLY",
+                                    partial_closure=not _closed(ir, task))
 
 
-def prove_infeasibility(ir: SystemModelIR, task: TaskSpec, *, z3_timeout_ms: int = 5000,
+def prove_infeasibility(ir: SystemModelIR | None, task: TaskSpec, *, z3_timeout_ms: int = 5000,
                         max_boxes: int = 20000) -> InfeasibilityCertificate | None:
+    """Try to certify that the locked hard constraints are jointly unsatisfiable. `ir=None` proves over the TaskSpec
+    alone (Cycle 0); a partially closed `ir` uses every law admitted so far. Returns a sealed 0x17 certificate or None."""
     cert = _z3_proof(ir, task, z3_timeout_ms) or _bnb_proof(ir, task, max_boxes)
     if cert is not None:
         cert.certificate_blake3 = seal(TAG_INFEASIBILITY_CERT, cert.payload())

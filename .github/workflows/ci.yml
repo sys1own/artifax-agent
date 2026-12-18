@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# Superseded branch/PR runs are cancelled to free hosted-runner capacity (its shortage, "job was not acquired by Runner
+# of type hosted", was the only cause of the last red main run); main runs are never cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read

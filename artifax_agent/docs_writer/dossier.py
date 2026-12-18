@@ -77,7 +77,7 @@ def render_dossier(d: DossierData) -> str:
     for o in t.objectives:
         out.append(f"| objective | {o.objective_id} | {o.direction} {o.metric_port} [{o.unit_expr}] |")
     for k in t.constraints:
-        out.append(f"| hard constraint | {k.constraint_id} | {k.metric_port} {k.comparator} {_f(k.threshold)} "
+        out.append(f"| hard constraint | {k.constraint_id} | {k.metric_port} {k.comparator} {k.rhs_label()} "
                    f"{k.unit_expr} |")
     for n, v in sorted(t.global_constants.items()):
         out.append(f"| locked constant | {n} | {_f(v[0])} {v[1]} |")

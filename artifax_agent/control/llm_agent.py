@@ -34,18 +34,24 @@ from hypo_verify.llm.structured import call_structured_llm
 from hypo_verify.llm.telemetry import llm_call_context
 
 from ..schemas.errors import ConfigError
+from .form_projection import MODE_B_TARGETS, expected_schema_version, form_guidance, preflight_form, target_schema
 from ..schemas.llm_io import (
     AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, ReasoningArtifact, TaskSpecDraft, WiringIntent,
 )
 
 __all__ = ["TierConfig", "resolve_tier_config", "OuterLLMAgent", "TranslationFailed", "MAX_BRIEF_TOKENS",
-           "REASONING_MAX_OUTPUT_TOKENS", "TRANSLATION_STAGE"]
+           "REASONING_MAX_OUTPUT_TOKENS", "TRANSLATION_STAGE", "PROJECTION_STAGE", "MAX_PROJECTION_ATTEMPTS"]
 
 M = TypeVar("M", bound=BaseModel)
+FORM_SCHEMA_NAME = "TargetForm"
+_FORMLESS_INTENTS = ("CERTIFY_PHYSICAL_UPPER_BOUND", "TEST_GLOBAL_INFEASIBILITY")
 MAX_BRIEF_TOKENS = 6000
 REASONING_MAX_OUTPUT_TOKENS = 1600
 TRANSLATION_STAGE = "artifax_outer_translate"  # unknown to Falsum's NL routing -> FAST tier
+PROJECTION_STAGE = "artifax_outer_project"  # Mode B target-form projection, also FAST tier
 MAX_TRANSLATION_ATTEMPTS = 2
+MAX_PROJECTION_ATTEMPTS = 4
+MODE_A_FALLBACK_AFTER = 2
 
 REASONING_SYSTEM = (
     "You are the senior propulsion and thermal-systems engineer of a closed-loop design agent. Every physical law you "
@@ -137,6 +143,7 @@ class OuterLLMAgent:
     governor: Any
     diagnostics: Callable[[str, dict[str, Any]], None] | None = None
     calls: list[CallRecord] = field(default_factory=list)
+    projection_failures: dict[str, int] = field(default_factory=dict)
 
     # --------------------------------------------------------------------------------------------------- clients
     def _client(self, model: str, tier: Tier, role: str, cycle_id: int) -> Any:
@@ -220,14 +227,89 @@ class OuterLLMAgent:
     def init_lock(self, goal_text: str, inventory: Mapping[str, Any], *, cycle_id: int = 0,
                   validate: Callable[[TaskSpecDraft], str | None] | None = None) -> TaskSpecDraft:
         brief = ("## Goal (verbatim)\n" + goal_text.strip() + "\n\n## Task\nState the design variables with SI units and "
-                 "bounds, the objectives (direction, reference point), the hard constraints with thresholds, the "
-                 "locked physical constants and the required subsystems. Use prose only.")
+                 "bounds, the objectives (direction, reference point), the hard constraints, the locked physical "
+                 "constants and the required subsystems. A hard constraint compares a metric against EITHER a numeric "
+                 "threshold OR, when the goal states a relation between quantities (for example pi_d >= 1 - 0.075*(M_0 - "
+                 "1)^1.35 or eta <= 1 - T_C/T_H), a symbolic right-hand side over the locked design variables and "
+                 "constants with the same SI unit as the metric. Use prose only.")
         return self.two_stage("INIT_LOCK", brief, TaskSpecDraft, inventory, cycle_id=cycle_id, validate=validate)[0]
 
     def propose_hypothesis(self, brief: str, inventory: Mapping[str, Any], *, cycle_id: int,
                            validate: Callable[[HypothesisProposal], str | None] | None = None) -> HypothesisProposal:
-        return self.two_stage("PROPOSE_HYPOTHESIS", brief, HypothesisProposal, inventory, cycle_id=cycle_id,
-                              validate=validate)[0]
+        proposal, art = self.two_stage("PROPOSE_HYPOTHESIS", brief, HypothesisProposal, inventory, cycle_id=cycle_id,
+                                       validate=validate)
+        if proposal.hypothesis_intent in _FORMLESS_INTENTS:
+            return proposal
+        was_mode_a = proposal.falsum_mode == "MODE_A_NL"
+        if was_mode_a and proposal.falsum_target_id not in MODE_B_TARGETS:
+            return proposal  # no structured form exists for this target: prose verification is the only route
+        # A claim whose target has a structured form is verified there (zero verifier tokens) even when the translator
+        # chose prose: the dry-compile-gated projection decides, and a failed projection degrades back to the prose claim.
+        if was_mode_a and not proposal.nl_hypothesis_brief:
+            return proposal
+        form = proposal.structured_target_form if not was_mode_a else None
+        if form is not None and preflight_form(form, target_id=proposal.falsum_target_id, deep=True,
+                                                refutation_ok=True) is None:
+            return proposal  # the translation already produced a form that dry-compiles: no extra call
+        try:
+            form = self.project_target_form(art.text, proposal.falsum_target_id, inventory, cycle_id=cycle_id)
+        except TranslationFailed:
+            # The prose route costs an order of magnitude more verifier tokens than a structured retry, so it is the
+            # fallback only for a claim whose structured projection has already failed twice (the first failure ends the
+            # cycle cheaply and the compiler diagnostics steer the next proposal).
+            key = proposal.candidate_component_id
+            self.projection_failures[key] = self.projection_failures.get(key, 0) + 1
+            if proposal.nl_hypothesis_brief and self.projection_failures[key] >= MODE_A_FALLBACK_AFTER:
+                self._emit("MODE_B_FALLBACK_MODE_A", {"target": proposal.falsum_target_id})
+                return proposal.model_copy(update={"falsum_mode": "MODE_A_NL", "structured_target_form": None})
+            raise
+        return proposal.model_copy(update={"falsum_mode": "MODE_B_STRUCTURED", "structured_target_form": form})
+
+    # ------------------------------------------------------------------------- Call 2 (Mode B target-form projection)
+    def project_target_form(self, reasoning_text: str, target_id: str, inventory: Mapping[str, Any], *,
+                            cycle_id: int) -> dict[str, Any]:
+        """Fast-tier projection of the engineer's derivation into Falsum's target-conditioned micro-schema.
+
+        Each attempt is gated by the zero-token deterministic dry compile (`preflight_form`: the same lifters, assembler,
+        fidelity/Claim-Lock and SciIR lowering Mode B runs), so a payload that leaves here compiles in Falsum with zero
+        Falsum LLM tokens and a rejected one is repaired from the exact compiler diagnostics."""
+        if target_id not in MODE_B_TARGETS:
+            raise TranslationFailed("PROJECT_TARGET_FORM", f"target {target_id} has no structured form")
+        schema = target_schema(target_id)
+        version = expected_schema_version(target_id)
+        inv = json.dumps(inventory, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+        error, previous = "", ""
+        for attempt in range(1, MAX_PROJECTION_ATTEMPTS + 1):
+            user = (f"ENGINEER CONCLUSION\n{reasoning_text}\n\nVALID INVENTORY (locked design variables and constants)\n"
+                    f"{inv}\n\nSTRUCTURE GUIDANCE\n{form_guidance(target_id)}\n\nTARGET SCHEMA {version}"
+                    + (f"\n\nYOUR PREVIOUS ATTEMPT (repair it, change only what the diagnostics name):\n{previous}"
+                       f"\n\nIT FAILED THE VERIFIER DRY COMPILE: {error}\n(When told a claim is false, keep the formulas "
+                       "and restate only the numeric bound of the condition and the source_quote to a value that is true on "
+                       "the whole box.)" if error else ""))
+            messages = [{"role": "system", "content": TRANSLATOR_SYSTEM}, {"role": "user", "content": user}]
+            client = self._client(self.tiers.fast_model, Tier.FAST, "fast", cycle_id)
+            res = call_structured_llm(stage=PROJECTION_STAGE, messages=messages, schema=schema,
+                                      schema_name=FORM_SCHEMA_NAME, provider=self.tiers.provider,
+                                      api_key=self.tiers.api_key or "", tier_overrides={"fast": self.tiers.fast_model},
+                                      injected_client=client)
+            self.calls.append(CallRecord("PROJECT_TARGET_FORM", "fast", self.tiers.fast_model, res.input_tokens,
+                                         res.output_tokens, version))
+            if not res.ok or not isinstance(res.parsed, dict):
+                error = res.error or "no JSON object"
+                continue
+            form = dict(res.parsed)
+            form.setdefault("schema_version", version)
+            previous = json.dumps(form, ensure_ascii=True, separators=(",", ":"))[:3000]
+            problem = preflight_form(form, target_id=target_id, deep=True)
+            if problem:
+                error = problem[:900]
+                self._emit("TARGET_FORM_PREFLIGHT_REJECTED", {"attempt": attempt, "target": target_id, "error": error})
+                continue
+            self._emit("TARGET_FORM_PROJECTED", {"attempt": attempt, "target": target_id, "tier_used": res.tier_used,
+                                                 "form": form})
+            return form
+        self._emit("TRANSLATION_FAILED", {"step": "PROJECT_TARGET_FORM", "schema": version, "error": error})
+        raise TranslationFailed("PROJECT_TARGET_FORM", error)
 
     def reconcile_contradiction(self, brief: str, inventory: Mapping[str, Any], *, cycle_id: int,
                                 validate=None) -> AssumptionReconciliation:

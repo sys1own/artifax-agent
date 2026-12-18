@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+METRIC_PORT_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,47}(\.[A-Za-z_][A-Za-z0-9_]{0,47})?$"
 
 TargetId = Literal[
     "PARAM_SWEEP_UNIVERSAL", "PARAM_SWEEP_EXISTENCE", "PARAM_SWEEP_GLOBAL_EXTREMUM", "FIXED_POINT_STABILITY",
@@ -23,11 +25,25 @@ class HypothesisProposal(BaseModel):
         "CERTIFY_PHYSICAL_UPPER_BOUND",
         "TEST_GLOBAL_INFEASIBILITY",
     ]
-    falsum_mode: Literal["MODE_A_NL", "MODE_B_STRUCTURED"]
-    falsum_target_id: TargetId
+    falsum_mode: Literal["MODE_A_NL", "MODE_B_STRUCTURED"] = Field(
+        ..., description=("MODE_B_STRUCTURED (default) for every claim a sweep, fixed-point/implicit-balance or boundary "
+                          "form can state: it is verified with zero verifier-LLM cost; MODE_A_NL only for claims no "
+                          "structured form can express"))
+    falsum_target_id: TargetId = Field(
+        ..., description=("PARAM_SWEEP_UNIVERSAL: an explicit formula output obeys one inequality for every input in a box "
+                          "(the default for closed-form laws and correlations). PARAM_SWEEP_EXISTENCE / "
+                          "PARAM_SWEEP_GLOBAL_EXTREMUM: some point exists / a global max or min. FIXED_POINT_STABILITY: an "
+                          "IMPLICIT balance whose unknown must be solved (radiative-convective surface temperature, "
+                          "operating point) has a stable equilibrium obeying a bound. FIXED_POINT_BOUNDARY: locate the "
+                          "critical value of ONE swept parameter where a requirement flips (rarely needed). ODE_*: "
+                          "time-dependent claims."))
     fidelity_tier: Literal[1, 2, 3, 4] = 2
-    nl_hypothesis_brief: str | None = Field(default=None, max_length=1500)
-    structured_target_form: dict[str, Any] | None = None
+    nl_hypothesis_brief: str | None = Field(
+        default=None, max_length=1500,
+        description="self-contained one-inequality claim: required for MODE_A_NL, optional fallback otherwise")
+    structured_target_form: dict[str, Any] | None = Field(
+        default=None, description=("Leave null. For MODE_B_STRUCTURED a dedicated projection step encodes the engineer's "
+                                   "derivation into the verifier's invar.form.*.v1 schema for falsum_target_id."))
     supersedes_component_id: str | None = None
     addresses_bottleneck_id: str
     engineering_rationale: str = Field(..., max_length=1200)
@@ -88,7 +104,10 @@ class DesignVariableDraft(BaseModel):
 class ObjectiveDraft(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     objective_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,47}$")
-    metric_port: str
+    metric_port: str = Field(
+        ..., pattern=METRIC_PORT_PATTERN,
+        description=("ONE port or design-variable name (identifier), never an expression such as d_1+d_2: name the "
+                     "derived quantity (e.g. d_tot) and a certified component will later produce it"))
     direction: Literal["MAXIMIZE", "MINIMIZE"]
     unit_expr: str = "1"
     hypervolume_ref: float = 0.0
@@ -99,10 +118,25 @@ class ConstraintDraft(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     constraint_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,47}$")
     description: str = Field(..., max_length=400)
-    metric_port: str
+    metric_port: str = Field(
+        ..., pattern=METRIC_PORT_PATTERN,
+        description=("ONE port or design-variable name (identifier), never an expression such as d_1+d_2: name the "
+                     "derived quantity (e.g. d_tot) and a certified component will later produce it"))
     comparator: Literal["<=", ">=", "<", ">"]
-    threshold: float
+    threshold: float | None = Field(
+        default=None, description="Constant right-hand side. Give exactly one of threshold or rhs_expr.")
     unit_expr: str = "1"
+    rhs_expr: str | None = Field(
+        default=None, max_length=400,
+        description=("Symbolic right-hand side instead of a constant: an infix expression over the design variable "
+                     "names, locked constant names and component output names, e.g. '1 - 0.075*(M_0 - 1)^1.35'. It must "
+                     "have exactly the constraint's own unit_expr."))
+
+    @model_validator(mode="after")
+    def _exactly_one_rhs(self) -> "ConstraintDraft":
+        if (self.threshold is None) == (self.rhs_expr is None):
+            raise ValueError("give exactly one of threshold or rhs_expr")
+        return self
 
 
 class ConstantDraft(BaseModel):

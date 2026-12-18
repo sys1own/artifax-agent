@@ -21,10 +21,13 @@ from ..schemas.system_ir import (
 from ..schemas.task_spec import TaskSpec
 from ..storage.sealing import TAG_COMPONENT_BODY, TAG_COMPONENT_INTERFACE, TAG_SYSTEM_MODEL_IR, seal, seal_model
 from .graph_solver import resolve_execution_plan
+from .rhs_expr import resolve_rhs_sources, rhs_symbols
+from .metric_sources import _canon_name, _metric_sources  # noqa: F401  (re-exported)
 from .slot_roles import classify_symbol, is_producing_port, is_wireable_input
 
 __all__ = [
     "lift_component", "seal_component", "build_system_ir", "auto_wire", "WiringAmbiguity", "expr_of", "q7_of",
+    "rhs_gaps", "open_metrics",
     "DEFAULT_ODE_STEPS", "lock_task_spec", "verify_task_lock", "verify_system_ir_seal",
 ]
 
@@ -185,38 +188,6 @@ class WiringAmbiguity(ValueError):
         self.unresolved = unresolved
 
 
-def _canon_name(name: str) -> str:
-    return name.replace("_", "").lower()
-
-
-def _metric_sources(metric: str, components: Sequence[CertifiedComponent],
-                    dvs: Mapping[str, Any] | None = None) -> list[tuple[str, str]]:
-    if "." in metric:
-        cid, port = metric.split(".", 1)
-        if cid == DESIGN_VAR and dvs and port in dvs:
-            return [(DESIGN_VAR, port)]
-        comp = next((c for c in components if c.component_id == cid), None)
-        p = comp.port(port) if comp else None
-        return [(cid, port)] if p is not None and is_producing_port(p.role) else []
-    comp_srcs = [(c.component_id, p.name) for c in components for p in c.ports
-                 if p.name == metric and is_producing_port(p.role)]
-    if comp_srcs:
-        return comp_srcs
-    if dvs and metric in dvs:
-        return [(DESIGN_VAR, metric)]
-    # Secondary canonical match (e.g. d_tot <-> dtot) when exact match finds nothing
-    cm = _canon_name(metric)
-    canon_srcs = [(c.component_id, p.name) for c in components for p in c.ports
-                  if _canon_name(p.name) == cm and is_producing_port(p.role)]
-    if len(canon_srcs) == 1:
-        return canon_srcs
-    if dvs:
-        dv_canon = [(DESIGN_VAR, k) for k in dvs if _canon_name(k) == cm]
-        if len(dv_canon) == 1:
-            return dv_canon
-    return []
-
-
 def _match_input_candidates(p: PortSpec, comp_id: str, producers: Sequence[tuple[str, PortSpec]],
                             dvs: Mapping[str, Any], consts: Mapping[str, tuple[float, str, Any]]) -> list[tuple[str, str]]:
     cands: list[tuple[str, str]] = []
@@ -375,8 +346,28 @@ def extend_wiring(task: TaskSpec, active: Sequence[CertifiedComponent], active_w
     return tuple(sorted(wires, key=lambda w: w.wire_id)), unresolved
 
 
+def rhs_gaps(ir: SystemModelIR | None, task: TaskSpec) -> dict[str, list[str]]:
+    """constraint id -> right-hand-side symbols of a symbolic constraint that no locked variable, locked constant or
+    unique active component output provides yet (the constraint cannot be evaluated until a component produces them)."""
+    gaps: dict[str, list[str]] = {}
+    for k in task.constraints:
+        if k.rhs_expr is None:
+            continue
+        if ir is None:
+            known = {d.name for d in task.design_variables} | set(task.global_constants)
+            missing = sorted(s for s in rhs_symbols(k.rhs_expr) if s not in known)
+        else:
+            missing = sorted(resolve_rhs_sources(ir, k)[1])
+        if missing:
+            gaps[k.constraint_id] = missing
+    return gaps
+
+
 def open_metrics(ir: SystemModelIR | None, task: TaskSpec) -> list[str]:
-    """Objective / constraint ids of the locked TaskSpec not yet bound to an active component output (Tier 1)."""
+    """Objective / constraint ids of the locked TaskSpec not yet bound to an active component output (Tier 1).
+
+    A symbolic constraint is also open while its right-hand side names a port no active component produces."""
     wired = {w.dst_port for w in (ir.wires if ir else ()) if w.dst_component in (OBJECTIVE, CONSTRAINT)}
+    gaps = rhs_gaps(ir, task)
     return [o.objective_id for o in task.objectives if o.objective_id not in wired] + \
-           [k.constraint_id for k in task.constraints if k.constraint_id not in wired]
+           [k.constraint_id for k in task.constraints if k.constraint_id not in wired or k.constraint_id in gaps]

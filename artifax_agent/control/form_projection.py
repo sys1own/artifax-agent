@@ -1,0 +1,184 @@
+"""Mode B target-form synthesis helpers (Layer 4, zero LLM, pure).
+
+Call 1 (`reasoning` tier) derives the physics in unconstrained Markdown. When the chosen verifier route is
+MODE_B_STRUCTURED, Call 2 (`fast` tier) projects that derivation directly into Falsum's *target-conditioned micro-schema*
+(`hypo_verify/nl/target_schemas.py`: SweepClaimForm, FixedPointStabilityForm, BoundaryClaimForm, ...) for the chosen
+`falsum_target_id`. This module owns the deterministic half of that step:
+
+* `target_schema(target_id)` / `form_guidance(target_id)`  the exact wire schema and a short structural primer;
+* `preflight_form(form)`  the zero-token dry compile. It runs the very same lifters, assembler, normalizer, structure,
+  fidelity/Claim-Lock and SciIR lowering that `run_structured_fastpath` runs (`hypo_verify.nl.sample.evaluate_payload`,
+  on the question text Mode B renders), so a payload it accepts compiles in Falsum with zero Falsum LLM tokens, and a
+  payload it rejects comes back as exact structured compiler diagnostics the cheap model can repair from.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from hypo_verify.api.embedded import render_form_question, run_structured_fastpath
+from hypo_verify.nl.sample import evaluate_payload, structured_error_digest
+from hypo_verify.nl.target_schemas import FORM_BY_TARGET, form_wire_schema, is_target_form_payload
+
+from ..schemas.llm_io import TargetId
+from ..sim.lowering import INTRINSICS
+
+__all__ = ["target_schema", "expected_schema_version", "form_guidance", "preflight_form", "FormPreflightError",
+           "MODE_B_TARGETS"]
+
+MODE_B_TARGETS = tuple(t for t in TargetId.__args__ if t in FORM_BY_TARGET)  # type: ignore[attr-defined]
+
+_COMMON = (
+    "Encode ONLY what the engineer concluded; never add physics, numbers or names. ASCII infix expressions over declared "
+    "names; operators + - * / ^ (fractional exponents such as (M_0 - 1)^1.35 are fine); functions: {funcs}. "
+    "Units are SI labels such as 'K', 'W', 'm', 'm^2', 'W/(m^2*K)', 'Pa', or '1' for dimensionless, and every formula's "
+    "`unit` must be the unit its expression really has. Numeric fields are plain decimal strings in the stated unit "
+    "(never '1e5' prose, never '10,000'). `source_quote` is ONE self-contained sentence that restates the claim with its "
+    "numeric bound and every searched range; `claim_unit` is the unit of the claim's numeric bound. Every `searched` input "
+    "MUST feed a formula that the claim depends on (an unused searched input fails identifiability), and the quote states "
+    "the single numeric bound only, never a value range of an output (no 'a <= pi <= b' regime phrasing). A claim is a "
+    "bound that is TRUE on the whole box, so evaluate the formulas at the box corners and state the tightest true bound; "
+    "all comparisons use one unit. Write a fractional exponent as a literal decimal inside the expression (x^1.35), never "
+    "as a named parameter, and keep the base of a fractional power dimensionless (e.g. (M_0 - 1)).")
+_PER_FORM = {
+    "invar.form.sweep.v1": (
+        "SweepClaimForm: `parameters` = fixed known constants {name, unit, value}; `searched` = every input swept over a "
+        "box {name, unit, low, high}; `formulas` = ordered defining equations {name, unit, expr}, each over declared "
+        "names; `conditions` = the claim as comparisons {lhs, op in >= <= > <, rhs} (a single inequality against a plain "
+        "numeric bound is the most certifiable); `quantifier` forall_domain = 'for every point of the box', exists_domain "
+        "= 'there is a point'. Leave `extrema` empty unless the claim is a global maximum/minimum."),
+    "invar.form.fixed_point.v1": (
+        "FixedPointStabilityForm (existence of a STABLE equilibrium of an implicit algebraic balance): `unknowns` = the "
+        "solved quantity {name, unit, low, high} with a physically sound bracket; `balances` = one per unknown "
+        "{unknown, kind, expr}. 'zero_balance' reads 0 = expr with expr the NET RATE of the unknown (inflow minus outflow, "
+        "so d expr/d unknown < 0 at a stable root) and expr MUST carry exactly the unknown's own unit: divide a power or "
+        "force balance by the coefficient that converts it to that unit (e.g. Q/(h*A) - (T_s - T_a) - eps*sigma*(T_s^4 - "
+        "T_a^4)/h for a temperature in K). 'fixed_point_map' reads unknown = expr in the unknown's unit. Every other "
+        "quantity is a `parameters` entry with a fixed value, except a design input the claim sweeps, which goes in "
+        "`searched` {name, unit, low, high}. `conditions` = ONE comparison on the unknown against a plain number; "
+        "`source_quote` = 'For every <input> in [lo, hi] <unit> there is a stable equilibrium <u> in [lo, hi] <unit> with "
+        "<u> <op> <bound>' (drop the 'For every' clause when nothing is searched)."),
+    "invar.form.boundary.v1": (
+        "BoundaryClaimForm: `swept` = the one parameter whose critical value is located {name, unit, low, high}; "
+        "`requirement` = the single condition {lhs, op, rhs} whose threshold crossing is sought; `report` lists "
+        "quantities to report."),
+}
+
+
+# Domain-neutral worked skeletons (structure and unit discipline only; no physics is borrowed from them).
+_EXAMPLES = {
+    "invar.form.fixed_point.v1": (
+        '{"schema_version":"invar.form.fixed_point.v1","scientific_domain":"PHYSICS_THERMO","problem_summary":"level of a '
+        'driven tank","parameters":[{"name":"c","unit":"m^2/s","value":"0.2"},{"name":"k","unit":"1/m","value":"0.3"}],'
+        '"searched":[{"name":"q_in","unit":"m^3/s","low":"0.01","high":"0.05"}],"unknowns":[{"name":"h","unit":"m","low":'
+        '"0.0","high":"2.0"}],"balances":[{"unknown":"h","kind":"zero_balance","expr":"q_in/c - h - k*h^2"}],"formulas":'
+        '[],"conditions":[{"lhs":"h","op":"<=","rhs":"1.0"}],"claim_unit":"m","source_quote":"For every q_in in [0.01, '
+        '0.05] m^3/s there is a stable equilibrium h in [0.0, 2.0] m with h <= 1.0 m"}  (the '
+        "balance has exactly the unknown's unit, m here: divide the flow balance by its conversion coefficient)"),
+    "invar.form.sweep.v1": (
+        '{"schema_version":"invar.form.sweep.v1","scientific_domain":"PHYSICS_THERMO","problem_summary":"drag of a body",'
+        '"quantifier":"forall_domain","parameters":[{"name":"k","unit":"kg/m","value":"0.4"}],"searched":[{"name":"v","unit":'
+        '"m/s","low":"1","high":"10"}],"formulas":[{"name":"F","unit":"N","expr":"k*v^2"}],"extrema":[],"conditions":'
+        '[{"lhs":"F","op":"<=","rhs":"50"}],"claim_unit":"N","source_quote":"For every v in [1, 10] m/s, F <= 50 N"}'),
+}
+
+
+class FormPreflightError(ValueError):
+    pass
+
+
+def expected_schema_version(target_id: str) -> str:
+    return FORM_BY_TARGET[target_id].model_fields["schema_version"].annotation.__args__[0]  # type: ignore[union-attr]
+
+
+def target_schema(target_id: str) -> dict[str, Any]:
+    return form_wire_schema(target_id)
+
+
+def form_guidance(target_id: str) -> str:
+    version = expected_schema_version(target_id)
+    funcs = ", ".join(sorted(INTRINSICS))
+    example = _EXAMPLES.get(version)
+    return (f"Target {target_id} -> schema_version \"{version}\". " + _COMMON.format(funcs=funcs) + " "
+            + _PER_FORM.get(version, "") + (f" STRUCTURE EXAMPLE (shape only): {example}" if example else ""))
+
+
+def _planning_detail(raw: dict[str, Any]) -> str:
+    """The compiler's own refusal text from a planning record (the envelope only carries the coarse code)."""
+    vault = raw.get("vault_dir")
+    if not vault:
+        return ""
+    try:
+        meta = json.loads((Path(vault) / "metadata.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    text = str(meta.get("planning_error") or "")
+    return re.sub(r"\s+", " ", text.replace("\\n", " ")).strip()[:500]
+
+
+def _fastpath_dry_run(form: dict[str, Any], *, refutation_ok: bool = False) -> str | None:
+    """Run the real Mode B fast path (zero LLM calls) in a throwaway workspace; None only when the claim is certified
+    (a discovery). A refused plan, an inconclusive run or a falsified claim comes back as repair feedback instead of
+    spending a verified cycle on a form that cannot certify a component."""
+    scratch = Path(tempfile.mkdtemp(prefix="artifax_preflight_"))
+    try:
+        raw = run_structured_fastpath(json.loads(json.dumps(form)), workspace_root=scratch, budget_hook=None,
+                                      allow_bounded_repair=False, max_wall_clock_s=90.0)
+        verdict = str(raw.get("verdict", ""))
+        if verdict in ("VERIFIED_DISCOVERY", "VERIFIED_BOUNDARY_DISCOVERY"):
+            return None
+        if verdict == "VERIFIED_FALSIFICATION" and refutation_ok:
+            return None  # a hypothesis the engineer deliberately asserted: its refutation is evidence for the 0x15 ledger
+        if verdict == "VERIFIED_FALSIFICATION":
+            return ("the verifier FALSIFIED this claim: it fails at some point of the stated box. A law is certified by a "
+                    "bound that holds on the WHOLE box, not by a design limit; restate the condition with the tightest "
+                    "bound that is true everywhere (evaluate the formula at the box corners), keeping the formulas")
+        why = raw.get("reason_code") or raw.get("failure_reason") or verdict
+        if str(why) == "IDENTIFIABILITY_FAILED":
+            return ("the verifier could not certify this form (IDENTIFIABILITY_FAILED): a `searched` input or a formula "
+                    "is not exercised by the claim. Keep in `searched` ONLY the inputs the claimed quantity depends on, "
+                    "move every other quantity to `parameters` with its fixed value, and make the claim a comparison on "
+                    "one formula that uses every searched input")
+        detail = _planning_detail(raw)
+        if "exact rational exponent" in f"{why} {detail}":
+            return ("the verifier could not certify this form (dimensional power requires an exact rational exponent): "
+                    "write the exponent as a literal decimal number inside the expression (x^1.35), not a named parameter "
+                    "or an expression, and make sure the base of the power is dimensionless unit '1'")
+        return f"the verifier could not certify this form ({why}){': ' + detail if detail else ''}"
+    except Exception as exc:  # noqa: BLE001 - a dry run must never raise into the control loop
+        return f"{type(exc).__name__}: {str(exc)[:300]}"
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def preflight_form(form: Any, *, target_id: str | None = None, deep: bool = False,
+                   refutation_ok: bool = False) -> str | None:
+    """Zero-token dry compile. Returns None when the form compiles cleanly, else concise compiler diagnostics.
+
+    `deep=True` additionally executes the real Mode B fast path in a scratch directory (still zero LLM tokens): it catches
+    refusals only planning discovers, e.g. a claim already entailed by the declared brackets (TAUTOLOGICAL_TARGET).
+    A falsified claim is repair feedback during projection; with `refutation_ok` (a hypothesis the engineer asserted
+    verbatim) it is let through so its refutation reaches the 0x15 ledger."""
+    if not is_target_form_payload(form):
+        return "the payload is not an invar.form.*.v1 object (missing or wrong schema_version)"
+    if target_id is not None and form.get("schema_version") != expected_schema_version(target_id):
+        return f"schema_version must be exactly {expected_schema_version(target_id)!r} for target {target_id}"
+    try:
+        question = render_form_question(form)
+        cand = evaluate_payload(0, "artifax_preflight", json.loads(json.dumps(form)), prompt=question)
+    except Exception as exc:  # noqa: BLE001 - a dry compile must never raise into the control loop
+        return f"{type(exc).__name__}: {str(exc)[:300]}"
+    if cand.clean:
+        return _fastpath_dry_run(form, refutation_ok=refutation_ok) if deep else None
+    if cand.compile is not None and not cand.compile.ok:
+        diags = "; ".join(f"{d.error_code} ({d.offending_collection}:{d.offending_id}): {d.math_explanation}"[:260]
+                          for d in cand.compile.diagnostics[:4])
+        if diags:
+            return f"compile pass '{cand.compile.failed_pass}' rejected the form: {diags}"
+    if cand.compile is not None and cand.compile.early_verdict:
+        return f"the form was classified {cand.compile.early_verdict}; it must be a formalised claim (verdict FORMALISED)"
+    return structured_error_digest([cand])

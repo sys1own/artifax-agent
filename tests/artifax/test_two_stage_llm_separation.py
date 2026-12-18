@@ -13,15 +13,19 @@ from artifax_agent.schemas.errors import ConfigError
 from artifax_agent.schemas.llm_io import AssumptionReconciliation, HypothesisProposal
 from artifax_agent.storage.billing_ledger import BillingLedger
 from artifax_agent.storage.state_db import utc_now
+from tests.artifax.campaign import sweep
 from tests.artifax.helpers import MockProvider, make_governor
 
 PROSE = ("The combustor is the dominant loss. A variable-specific-heat Rayleigh model, T4 = T2 + phi*dT*(1 - 0.12*phi), "
          "should supersede the constant-cp law because dissociation lowers the effective temperature rise.")
 
+FORM = sweep("variable cp combustor exit temperature", [("T0", "K", "216.65"), ("dT", "K", "2776")],
+             [("phi", "1", "0.35", "0.8")], [("T4", "K", "T0 + phi*dT*(1 - 0.12*phi)")], [("T4", "<=", "3000")], "K")
+
 PROPOSAL = {"target_subsystem": "combustor", "candidate_component_id": "combustor_vcp",
-            "hypothesis_intent": "UPGRADE_MODEL_FIDELITY", "falsum_mode": "MODE_A_NL",
-            "falsum_target_id": "PARAM_SWEEP_UNIVERSAL", "fidelity_tier": 3,
-            "nl_hypothesis_brief": "For every phi in [0.35, 0.8], T4 <= 3000 K", "addresses_bottleneck_id": "B4:combustor",
+            "hypothesis_intent": "UPGRADE_MODEL_FIDELITY", "falsum_mode": "MODE_B_STRUCTURED",
+            "falsum_target_id": "PARAM_SWEEP_UNIVERSAL", "fidelity_tier": 3, "structured_target_form": FORM,
+            "nl_hypothesis_brief": None, "addresses_bottleneck_id": "B4:combustor",
             "engineering_rationale": "variable cp lowers T4"}
 
 

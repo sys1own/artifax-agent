@@ -38,6 +38,11 @@ _ATTACHED_NUM_RE = re.compile(
     r"|(?:([+\-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+\-]?\d+)?)\s*(?:mM/s|mM|mol|mV|V|kJ/mol|kJ|J/mol|J|Hz|kHz|Pa|degC|°C|K|s\b|ms\b|min\b|steps\b|bits\b|m\^-2|m/s|kg/m\^3))"
 )
 
+# v1.1: a thousands-grouped integer (`10,000`) is ONE literal. Without this the attached-number scan below sees the
+# fragments `10` (after `to`) and `000` (before a unit) and demands them in the blueprint. A decimal tail (`1,000.5`)
+# or a preceding digit/comma/dot (`3.1,000`) is never a thousands group, so decimal commas are untouched.
+_THOUSANDS_RE = re.compile(r"(?<![\d.,])[+\-]?\d{1,3}(?:,\d{3})+(?!\d|\.\d|,\d)")
+
 # Scientific notation written as a product: backslash-times 10^{-8}, "× 10^-8", "x 10^8", "* 10^{8}"
 _SCI_TAIL_RE = re.compile(r"\s*(?:\\times|\\cdot|×|⋅|\*|x)\s*10\s*\^\s*\{?\s*([+\-−]?\d+)\s*\}?")
 
@@ -516,12 +521,21 @@ def check_fidelity(
             for m in re.finditer(r"~\s*[+\-]?(?:\d+(?:\.\d+)?(?:[eE][+\-]?\d+|\^\d+)?)", prompt)
         ]
         sign_spans = _sign_constraint_spans(prompt, blueprint) + _derived_range_spans(prompt, blueprint)
+        thousands = [(t.start(), t.end(), t.group(0).replace(",", "")) for t in _THOUSANDS_RE.finditer(prompt)]
+        seen_thousands: set[tuple[int, int]] = set()
         for m in _ATTACHED_NUM_RE.finditer(prompt):
             if _span_overlaps_any(m.start(), m.end(), approx_spans + sign_spans):
                 continue
             raw_num = m.group(1) or m.group(2)
             if not raw_num:
                 continue
+            grp = 1 if m.group(1) else 2
+            grouped = next((t for t in thousands if t[0] <= m.start(grp) and m.end(grp) <= t[1]), None)
+            if grouped is not None:
+                if (grouped[0], grouped[1]) in seen_thousands:
+                    continue  # the fragments of one grouped literal are checked once, as the whole value
+                seen_thousands.add((grouped[0], grouped[1]))
+                raw_num = grouped[2]
             frac = _to_fraction(raw_num)
             if frac is not None:
                 # `5.670374419 \\times 10^{-8}` is one literal: compare the product, not its mantissa

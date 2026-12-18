@@ -10,7 +10,7 @@ import math
 from pathlib import Path
 
 from ..schemas.system_ir import SystemModelIR
-from .layout import component_layout, system_spec
+from .layout import component_layout, rhs_layouts, system_spec
 from .lowering import lower_expr
 
 __all__ = ["emit_cpp20"]
@@ -30,13 +30,14 @@ def emit_cpp20(ir: SystemModelIR) -> dict[str, str]:
     spec = system_spec(ir)
     parts = [_HEADER, '#include <iostream>\n#include <sstream>\n#include "artifax_runtime.hpp"\n\nnamespace gen {\n']
     comps = []
-    for c in sorted(ir.components, key=lambda c: c.component_id):
-        lay = component_layout(c)
-        fid = c.component_id
+    layouts = [(c.component_id, component_layout(c), f"component {c.component_id}  iface {c.iface_blake3}")
+               for c in sorted(ir.components, key=lambda c: c.component_id)]
+    layouts += [(lay.component_id, lay, f"symbolic constraint rhs {lay.component_id}") for lay in rhs_layouts(ir)]
+    for fid, lay, note in layouts:
         assign = "\n".join(f"    v[{t}] = {lower_expr(e, 'cpp', lay.index)};" for t, e in lay.assign)
         residual = "\n".join(f"    r[{k}] = {lower_expr(e, 'cpp', lay.index)};" for k, e in enumerate(lay.residual))
         rates = "\n".join(f"    r[{k}] = {lower_expr(e, 'cpp', lay.index)};" for k, e in enumerate(lay.rates))
-        parts.append(f"// component {fid}  iface {c.iface_blake3}\n")
+        parts.append(f"// {note}\n")
         parts.append(f"void {fid}_assign(double* v) {{\n{assign}\n}}\n")
         parts.append(f"void {fid}_residual(const double* v, double* r) {{\n{residual}\n}}\n")
         parts.append(f"void {fid}_rates(const double* v, double* r) {{\n{rates}\n}}\n\n")

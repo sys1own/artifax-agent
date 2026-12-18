@@ -59,9 +59,13 @@ def _best(front: Sequence[Mapping[str, Any]], objective_id: str, direction: str)
 
 
 def optimality_gap(best: float, bound: float, direction: str) -> float:
-    """Relative gap between the best certified design and a certified physical bound (>= 0 when consistent)."""
+    """Relative gap between the best certified design and a certified physical bound (>= 0 when consistent).
+
+    Symmetric in the objective's polarity: MAXIMIZE closes against a certified upper bound U_cert
+    ((U_cert - f_max) / max(|U_cert|, 1e-9)); MINIMIZE closes against a certified lower bound L_cert
+    ((f_min - L_cert) / max(|L_cert|, 1e-9))."""
     gap = (bound - best) if direction == "MAXIMIZE" else (best - bound)
-    return gap / max(abs(bound), 1e-12)
+    return gap / max(abs(bound), 1e-9)
 
 
 def evaluate_termination(s: TerminationState) -> tuple[str | None, str]:
