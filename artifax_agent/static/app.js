@@ -920,9 +920,16 @@
     inspBtn.className = 'small';
     inspBtn.textContent = 'Inspect';
     inspBtn.addEventListener('click', function () { openInspector(projectId, inspBtn); });
+    var specBtn = document.createElement('button');
+    specBtn.type = 'button';
+    specBtn.className = 'small primary';
+    specBtn.textContent = 'Tech Spec';
+    specBtn.hidden = true;
+    specBtn.addEventListener('click', function () { openInspector(projectId, specBtn, 'spec'); });
     btns.appendChild(pauseBtn);
     btns.appendChild(stopBtn);
     btns.appendChild(inspBtn);
+    btns.appendChild(specBtn);
     controls.appendChild(cycSpan);
     controls.appendChild(btns);
 
@@ -947,6 +954,7 @@
       cycSpan: cycSpan,
       pauseBtn: pauseBtn,
       stopBtn: stopBtn,
+      specBtn: specBtn,
       logEl: logEl,
       terminal: false
     };
@@ -1037,6 +1045,7 @@
       updateStepper(rec, 'finalize', d.status === 'crashed');
       var verdictLabel = d.verdict || d.status || 'finished';
       rec.title.textContent = 'RUN · ' + projectId + ' · ' + verdictLabel;
+      if (d.tech_spec) rec.specBtn.hidden = false;
       refreshProjects();
     } else if (t === 'error') {
       appendLogLine(rec, payload.ts, d.message || d.code || 'Error', 'error');
@@ -1281,6 +1290,19 @@
         addMessage('system', 'Audit: ' + (au.ok ? 'PASS ✓' : 'FAIL (' + au.failed.join(', ') + ')') + ' · task lock ' + (au.task_lock_blake3 || '').slice(0, 12));
       } else if (cmd === '/dossier') {
         openInspector(projectId, $('send'), 'dossier');
+      } else if (cmd === '/spec') {
+        var sub = (parts[1] || '').toLowerCase();
+        if (sub === 'refresh' || sub === 'generate') {
+          addMessage('system', 'Writing technology specification (metered on the daily Flash cap)…');
+          var gen = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/spec', { method: 'POST', body: { force: true } });
+          addMessage('system', 'Technology specification ready · ' + specPillText(gen) + ' · $' + Number((gen.meta && gen.meta.cost_usd) || 0).toFixed(4));
+        } else {
+          var cur = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/spec');
+          addMessage('system', cur.exists
+            ? 'Technology specification: ' + specPillText(cur) + '. Opening the Tech Spec tab.'
+            : 'No technology specification yet. Use /spec refresh or the Generate / Refresh Spec button in the Tech Spec tab.');
+        }
+        openInspector(projectId, $('send'), 'spec');
       } else if (cmd === '/log') {
         openInspector(projectId, $('send'), 'progress');
       } else if (cmd === '/pareto') {
@@ -1307,7 +1329,7 @@
           addMessage('error', 'Unknown export target. Use /export bundle or /export sim rust|python|cpp20.');
         }
       } else {
-        addMessage('error', 'Unknown command: ' + cmd + '. Available: /status, /audit, /dossier, /log, /pareto, /probe, /export');
+        addMessage('error', 'Unknown command: ' + cmd + '. Available: /status, /audit, /dossier, /spec, /log, /pareto, /probe, /export');
       }
     } catch (err) {
       addMessage('error', err.message);
@@ -1485,6 +1507,7 @@
     state.inspectorTab = tab;
     var tabEls = {
       dossier: $('tab-dossier'),
+      spec: $('tab-spec'),
       progress: $('tab-progress'),
       pareto: $('tab-pareto'),
       audit: $('tab-audit')
@@ -1509,6 +1532,9 @@
         if (doc.content) renderMarkdownInto(wrap, doc.content);
         else wrap.innerHTML = '<p class="muted-note">No Design Dossier written yet.</p>';
         body.appendChild(wrap);
+      } else if (tab === 'spec') {
+        var sp = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/spec');
+        renderSpecTab(body, projectId, sp);
       } else if (tab === 'progress') {
         var pl = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/progress-log');
         body.innerHTML = '';
@@ -1528,6 +1554,64 @@
     } catch (err) {
       body.textContent = 'Error: ' + err.message;
     }
+  }
+
+  function specPillText(sp) {
+    var m = sp.meta || {};
+    if (!sp.exists) return 'Not generated';
+    if (sp.stale) return 'Stale';
+    if (m.source === 'deterministic_fallback') return 'Fallback';
+    return m.grounding_ok === false ? 'Flash · Ungrounded' : 'Flash · Grounded';
+  }
+
+  function renderSpecTab(container, projectId, sp) {
+    container.innerHTML = '';
+    var bar = document.createElement('div');
+    bar.className = 'spec-toolbar';
+    var pill = document.createElement('span');
+    var label = specPillText(sp);
+    pill.className = 'badge ' + (sp.stale || label === 'Fallback' || label.indexOf('Ungrounded') >= 0 ? 'warn' : (sp.exists ? 'ok' : ''));
+    pill.textContent = label;
+    pill.title = 'Provenance of TECH_SPEC.md (not part of the cryptographic seal; DESIGN_DOSSIER.md is authoritative)';
+    bar.appendChild(pill);
+    if (sp.meta) {
+      var mt = document.createElement('span');
+      mt.className = 'muted-note';
+      mt.textContent = (sp.meta.model_id ? sp.meta.model_id + ' · ' : '') + '$' + Number(sp.meta.cost_usd || 0).toFixed(4) +
+        ' · ' + String(sp.meta.generated_at || '').slice(0, 19);
+      bar.appendChild(mt);
+    }
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'small primary';
+    btn.textContent = 'Generate / Refresh Spec';
+    var status = document.createElement('span');
+    status.className = 'muted-note';
+    btn.addEventListener('click', async function () {
+      btn.disabled = true;
+      status.textContent = 'Writing technology specification…';
+      try {
+        var out = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/spec', { method: 'POST', body: { force: true } });
+        renderSpecTab(container, projectId, out);
+      } catch (err) {
+        btn.disabled = false;
+        status.textContent = 'Error: ' + err.message;
+      }
+    });
+    bar.appendChild(btn);
+    bar.appendChild(status);
+    container.appendChild(bar);
+    if (sp.stale) {
+      var st = document.createElement('p');
+      st.className = 'muted-note';
+      st.textContent = 'This specification was written for an earlier sealed state (the run was resumed or revised since). Refresh to regenerate.';
+      container.appendChild(st);
+    }
+    var wrap = document.createElement('div');
+    wrap.className = 'md';
+    if (sp.exists && sp.markdown) renderMarkdownInto(wrap, sp.markdown);
+    else wrap.innerHTML = '<p class="muted-note">No Technology Specification has been written for this project yet.</p>';
+    container.appendChild(wrap);
   }
 
   function renderParetoTab(container, projectId, par) {

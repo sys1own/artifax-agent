@@ -17,6 +17,7 @@ from hypo_verify.llm.errors import redact_secrets
 from hypo_verify.research.zip_export import ExportBlockedError, scan_archive_for_leaks, write_scanned_zip
 
 from ..docs_writer.reporter import DOSSIER, MANIFEST, PROGRESS_LOG
+from ..docs_writer.tech_spec import TECH_SPEC, TECH_SPEC_META
 from ..schemas.errors import ArtifaxError, ConfigError
 from ..service import ART, DB_NAME, LEDGER_NAME
 from ..service.lineage import verify_lineage
@@ -163,6 +164,11 @@ def build_bundle(
             (f"{ART}/{LEDGER_NAME}", art / LEDGER_NAME),
             (f"{ART}/events.jsonl", art / "events.jsonl"),
         ):
+            if src.is_file() and not src.is_symlink():
+                members[rel] = src
+
+        # Unsealed Flash technology specification + provenance sidecar (never part of the 0x16 seal; leak-scanned below)
+        for rel, src in ((TECH_SPEC, ws / TECH_SPEC), (f"{ART}/{TECH_SPEC_META}", art / TECH_SPEC_META)):
             if src.is_file() and not src.is_symlink():
                 members[rel] = src
 

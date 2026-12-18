@@ -497,6 +497,14 @@ class PlannerService:
         gov = BudgetGovernor(db, BillingLedger(day_dir / "billing_ledger.jsonl"), run_id, limits, self.config.pricing)
         return db, gov, run_id
 
+    def open_daily_governor(self) -> tuple[StateDB, BudgetGovernor, str]:
+        """The daily UTC Flash governor shared by planner and TECH_SPEC on-demand calls (own ledger, own cap)."""
+        return self._open_governor()
+
+    @property
+    def client_factory(self) -> Callable[..., Any] | None:
+        return self._client_factory
+
     def usage_today(self) -> PlannerUsage:
         day_dir = self.store.web_private / "planner" / self._utc_date_fn()
         db_path = day_dir / "workspace_state.sqlite"

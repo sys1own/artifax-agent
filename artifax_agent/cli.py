@@ -43,6 +43,9 @@ from .service.readonly import (
     status_doc,
 )
 
+#: Test seam: a `client_factory(provider=, model=, tier=, budget_hook=)` used for TECH_SPEC.md instead of a live client.
+_TECH_SPEC_CLIENT_FACTORY: Any = None
+
 __all__ = [
     "main",
     "build_parser",
@@ -117,19 +120,34 @@ def _assemble(ws: Path, db: Any, run_row: Any, args: argparse.Namespace, pricing
     )
 
 
-def _emit_outcome(outcome: Any) -> int:
-    _out(
-        {
-            "run_id": outcome.run_id,
-            "verdict": outcome.verdict,
-            "exit_code": outcome.exit_code,
-            "cycles": outcome.cycles,
-            "reason": outcome.reason,
-            "remaining_usd": outcome.remaining_usd,
-            "dossier": "DESIGN_DOSSIER.md",
-            "progress_log": "PROGRESS_LOG.md",
-        }
+def _tech_spec_options(args: argparse.Namespace, pricing: dict[str, ModelPricingRate]) -> Any:
+    """Post-run TECH_SPEC.md settings; `--no-tech-spec` disables the step entirely."""
+    from .service.tech_spec_service import TechSpecOptions
+
+    return TechSpecOptions(
+        enabled=not bool(getattr(args, "no_tech_spec", False)),
+        provider=getattr(args, "provider", None),
+        fast_model=getattr(args, "fast_model", None),
+        pricing=pricing,
+        cargo_target_dir=getattr(args, "cargo_target_dir", None),
+        client_factory=_TECH_SPEC_CLIENT_FACTORY,
     )
+
+
+def _emit_outcome(outcome: Any, ws: Path | None = None) -> int:
+    doc = {
+        "run_id": outcome.run_id,
+        "verdict": outcome.verdict,
+        "exit_code": outcome.exit_code,
+        "cycles": outcome.cycles,
+        "reason": outcome.reason,
+        "remaining_usd": outcome.remaining_usd,
+        "dossier": "DESIGN_DOSSIER.md",
+        "progress_log": "PROGRESS_LOG.md",
+    }
+    if ws is not None and (ws / "TECH_SPEC.md").is_file():
+        doc["tech_spec"] = "TECH_SPEC.md"
+    _out(doc)
     return int(outcome.exit_code)
 
 
@@ -162,8 +180,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         cargo_target_dir=getattr(args, "cargo_target_dir", None),
         assembler=_cli_assembler,
         log=_err,
+        tech_spec=_tech_spec_options(args, pricing),
     )
-    return _emit_outcome(outcome)
+    return _emit_outcome(outcome, ws)
 
 
 def cmd_resume(args: argparse.Namespace) -> int:
@@ -194,8 +213,29 @@ def cmd_resume(args: argparse.Namespace) -> int:
         cargo_target_dir=getattr(args, "cargo_target_dir", None),
         assembler=_cli_assembler,
         log=_err,
+        tech_spec=_tech_spec_options(args, pricing),
     )
-    return _emit_outcome(outcome)
+    return _emit_outcome(outcome, ws)
+
+
+def cmd_spec(args: argparse.Namespace) -> int:
+    """Generate or refresh TECH_SPEC.md on any existing workspace (JSON summary on stdout, progress on stderr)."""
+    from .service.tech_spec_service import generate_for_workspace
+
+    ws = _ws(args)
+    doc = generate_for_workspace(
+        ws,
+        provider=args.provider,
+        fast_model=args.fast_model,
+        pricing=_load_pricing(args.pricing),
+        max_cost_usd=args.max_cost_usd,
+        force=bool(args.force),
+        cargo_target_dir=getattr(args, "cargo_target_dir", None),
+        client_factory=_TECH_SPEC_CLIENT_FACTORY,
+        progress=_err,
+    )
+    _out({k: v for k, v in doc.items() if k != "meta"} | {"meta": doc.get("meta")})
+    return 0
 
 
 # ----------------------------------------------------------------------------------------- read-only commands
@@ -374,13 +414,25 @@ def build_parser() -> argparse.ArgumentParser:
         "or auto-frontier (standard first, escalates to SHBT only on certified 0x17 infeasibility)",
     )
     _budget_flags(r)
+    r.add_argument("--no-tech-spec", action="store_true",
+                   help="skip the post-run Flash-synthesized TECH_SPEC.md (DESIGN_DOSSIER.md is unaffected)")
     r.set_defaults(func=cmd_run)
 
     rs = sub.add_parser("resume", help="resume the workspace's run from its last committed state")
     ws_flag(rs)
     _llm_flags(rs)
     _budget_flags(rs)
+    rs.add_argument("--no-tech-spec", action="store_true",
+                    help="skip the post-run Flash-synthesized TECH_SPEC.md (DESIGN_DOSSIER.md is unaffected)")
     rs.set_defaults(func=cmd_resume)
+
+    sp = sub.add_parser("spec", help="generate or refresh the grounded Flash-synthesized TECH_SPEC.md (never alters the seal)")
+    ws_flag(sp)
+    _llm_flags(sp)
+    sp.add_argument("--force", action="store_true", help="regenerate even if TECH_SPEC.md is current")
+    sp.add_argument("--max-cost-usd", type=float, default=0.05,
+                    help="incremental Flash spend allowance for this command in USD (default: 0.05)")
+    sp.set_defaults(func=cmd_spec)
 
     st = sub.add_parser("status", help="read-only JSON status (safe while a run is active)")
     ws_flag(st)

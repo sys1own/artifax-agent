@@ -108,6 +108,7 @@ tag 0x17), `BUDGET_EXHAUSTED_CHECKPOINTED`, `STALLED_CIRCUIT_BREAKER`, `FATAL_IN
 | `artifax simulate [--point NAME=VALUE ...] [--optimize]` | Probe or optimize the active certified simulator |
 | `artifax export-sim --lang rust\|python\|cpp20 --out DIR` | Standalone simulator source (Rust crate with vendored runtime, Python oracle, C++20) |
 | `artifax audit` | Recompute every seal, hash chain and Vault bundle digest |
+| `artifax spec [--force] [--max-cost-usd 0.05]` | Generate or refresh the grounded Flash-synthesized `TECH_SPEC.md` on any existing workspace (JSON summary on stdout) |
 | `artifax serve --projects-dir DIR` | Launch the local zero-bundler Artifax Web Workspace (requires `[web]` extra) |
 
 All commands take `--workspace DIR` (default: current directory). Standard output carries one JSON document; progress
@@ -122,6 +123,39 @@ goes to standard error.
 | 5 | CLI or configuration error (including unknown model pricing, fail closed) |
 | 6 | Integrity or tamper error |
 | 7 | Sandbox or toolchain error |
+
+### Technology Specification (`TECH_SPEC.md`)
+
+`DESIGN_DOSSIER.md` and `PROGRESS_LOG.md` remain deterministic, zero-LLM records sealed under `0x16`. Alongside them,
+`artifax run` and `artifax resume` write an optional, human-readable **Technology Specification** (`TECH_SPEC.md`) once a
+run reaches a terminal verdict. It explains the technology that was designed: operating principle, recommended baseline
+parameters with SI units and bound status, binding constraints and margins, the governing equations (KaTeX-safe
+`$...$` / `$$...$$`), why the optimum landed where it did, the certified operating envelope and modeling
+limitations, verification provenance, and non-certified next-iteration suggestions. The framing adapts to the verdict:
+certified design, certified infeasibility (0x17 core and the relaxations needed), or a clearly bannered
+Preliminary / Unverified Partial Specification for checkpointed runs.
+
+- **Zero-token evidence packet.** A bounded (about 2,000 to 4,500 tokens) packet is built deterministically from sealed
+  state: locked `TaskSpec`, certified components and their domain boxes, Pareto representatives, the recommended baseline
+  (single optimum or knee point), active-bound classification (`AT_LOWER_BOUND` / `AT_UPPER_BOUND` / `INTERIOR`),
+  constraint margins with a `BINDING` flag, second-order finite-difference elasticities and constraint gradients from the
+  already-compiled simulator (Python-oracle fallback), optimality bounds, infeasibility cores, supersession lineage,
+  refuted dead ends, and length-capped reasoning excerpts tagged `NON_AUTHORITATIVE_DESIGN_RATIONALE`.
+- **One metered FAST-tier (Flash) call.** The prose is authored from that packet only and metered through
+  `BudgetGovernor` (reserve and reconcile). A deterministic gate then checks verdict and scope fidelity (an infeasible or
+  partial run may not claim success; an SHBT run must carry `CONDITIONAL_SHBT_MODEL` framing), sealed numeric anchors and
+  contradicted objective rows, raw HTML and external URLs, and leaks (keys, `.env` fragments, host paths). A failed gate
+  triggers at most one repair call, then a deterministic structured summary (`source: deterministic_fallback`).
+- **Provenance, never authority.** The file starts with a machine-written header naming the `0x10` / `0x11` / `0x16`
+  prefixes and stating that `DESIGN_DOSSIER.md` is the authoritative cryptographic record. A sidecar
+  `.artifax/tech_spec_meta.json` (`artifax.tech_spec_meta.v1`) records the model, source, grounding result, anchor coverage,
+  tokens, cost and the file hash. Adding, regenerating, editing or deleting either file never affects `0x16` or
+  `artifax audit`; a spec written for an earlier manifest (for example after a resume) is reported as `stale`.
+- **Non-blocking.** Auto-generation never changes the run verdict or exit code. It is skipped, with a one-line note, when
+  the remaining run budget cannot cover the worst-case reservation, when no provider or pricing is configured, or on a
+  provider error. `--no-tech-spec` on `artifax run` / `artifax resume` disables it entirely. `artifax spec` charges its
+  own incremental allowance (`--max-cost-usd`, default 0.05) to the run ledger and writes the deterministic summary when
+  no provider is configured.
 
 Budget flags for `run`: `--max-cost-usd`, `--max-cycles`, `--max-wall-clock-s`, `--max-input-tokens`,
 `--max-output-tokens`, `--max-tokens-per-cycle`.
@@ -151,6 +185,8 @@ Workspace layout written by a run:
 ```
 PROGRESS_LOG.md               append-only, fsync per cycle
 DESIGN_DOSSIER.md             7 sections, atomically replaced each cycle
+TECH_SPEC.md                  optional Flash-synthesized specification (not part of the seal)
+.artifax/tech_spec_meta.json  provenance sidecar for TECH_SPEC.md
 .artifax/workspace_state.sqlite
 .artifax/billing_ledger.jsonl hash-chained, fsync per record
 .artifax/run_manifest.json    tag 0x16
@@ -353,9 +389,9 @@ Optional flags: `--reasoning-model`, `--fast-model`, `--cargo-target-dir`, `--ru
 - **Research / Design Directive composer:** Replaces legacy hypothesis framing with structured SI design directives, budget presets (`quick` / `standard` / `deep` / `custom`, capped by `ARTIFAX_WEB_MAX_RUN_USD`, default `$25.00`), physics profile selector (`Standard` / `SHBT` / `Auto-frontier`), and IME-safe submission.
 - **Background subprocess execution and live SSE progress log:** Each run executes in an isolated subprocess (`--runner process`) with cooperative `Pause`, `Stop` (`USER_STOP` checkpoint), and `Force stop` controls. The browser streams durable journal events via `fetch` SSE (`Last-Event-ID` reconnect, 7-step phase stepper, live `$spent / $cap` meter) while keeping raw briefs, JSON payloads, Cargo compiler logs, Z3 internals, and reasoning prose strictly in the background.
 - **Artifax Flash prompt planner (`POST /api/v1/planner/plan`):** FAST-tier-only authoring assistant governed by its own daily UTC `BudgetGovernor` ledger under `<projects_dir>/.artifax-web/planner/`. Produces clarifying question chips and `TaskSpecDraft` proposals dry-run validated against `draft_to_task_spec` before handing off to **Apply to Directive Input** or **Run Directive**.
-- **Collapsible Projects rail and `@project:<id>` tagging:** Starts collapsed at 48 px (`Ctrl+B` or menu toggle expands to 300 px; overlay drawer below 900 px). Clicking a project card tags `@project:<id>` with client-visible `Auto` intent resolution (`Resume` continues in place with budget-only overrides; `Iterate` creates an audit-gated Linked Revision child project leaving the parent sealed and untouched; `Ask` supports zero-token slash commands `/status`, `/audit`, `/dossier`, `/log`, `/pareto`, `/probe`, `/export` and read-only grounded Q&A).
-- **On-demand Project Inspector:** Four tabs — `Design Dossier` (sanitized Markdown + offline KaTeX rendered via CSSOM `katex.render()` under strict CSP), `Progress Log`, `Pareto & Simulate` (inline `<canvas>` scatter + zero-token native point probe), and `Audit & Export` (BLAKE3 integrity badge + lineage verification).
-- **Fail-closed exports:** Project bundle (`bundle.zip`, SQLite online backup snapshot, round-trippable with `artifax audit`) and standalone polyglot simulator (`sim.zip?lang=rust|python|cpp20`, refused unless `*_CERTIFIED` and `audit` passes, with `allow_unverified=true` overriding verdict only). Both stream through `hypo_verify.research.zip_export.write_scanned_zip` and fail closed with `409 EXPORT_BLOCKED` on any secret or host-path leak.
+- **Collapsible Projects rail and `@project:<id>` tagging:** Starts collapsed at 48 px (`Ctrl+B` or menu toggle expands to 300 px; overlay drawer below 900 px). Clicking a project card tags `@project:<id>` with client-visible `Auto` intent resolution (`Resume` continues in place with budget-only overrides; `Iterate` creates an audit-gated Linked Revision child project leaving the parent sealed and untouched; `Ask` supports zero-token slash commands `/status`, `/audit`, `/dossier`, `/spec`, `/log`, `/pareto`, `/probe`, `/export` and read-only grounded Q&A).
+- **On-demand Project Inspector:** Five tabs — `Design Dossier` (sanitized Markdown + offline KaTeX rendered via CSSOM `katex.render()` under strict CSP), `Tech Spec` (the same sanitized renderer for `TECH_SPEC.md`, a provenance pill `Flash · Grounded` / `Fallback` / `Stale`, and a `Generate / Refresh Spec` button backed by `GET` / `POST /api/v1/projects/{id}/spec`; generation is metered on the daily Flash governor and `/spec refresh` does the same from chat; a finished run offers a `Tech Spec` quick action), `Progress Log`, `Pareto & Simulate` (inline `<canvas>` scatter + zero-token native point probe), and `Audit & Export` (BLAKE3 integrity badge + lineage verification).
+- **Fail-closed exports:** Project bundle (`bundle.zip`, SQLite online backup snapshot, round-trippable with `artifax audit`; includes `TECH_SPEC.md` and `.artifax/tech_spec_meta.json` when present) and standalone polyglot simulator (`sim.zip?lang=rust|python|cpp20`, refused unless `*_CERTIFIED` and `audit` passes, with `allow_unverified=true` overriding verdict only). Both stream through `hypo_verify.research.zip_export.write_scanned_zip` and fail closed with `409 EXPORT_BLOCKED` on any secret or host-path leak.
 
 ### Security model and CLI interoperability
 
@@ -365,8 +401,9 @@ Optional flags: `--reasoning-model`, `--fast-model`, `--cargo-target-dir`, `--ru
 
 ### Web Workspace verification results (measured in this session)
 
-- **Offline unit, security, legacy-purge, and Playwright browser suite (`tests/artifax/web/`):** 40 passed (0 console errors, 0 CSP violations, 0 external network requests, 0 legacy UI terms across static assets and Python string literals, exact 30-route inventory, `node --check` + `node --test` pure JS suite green, wheel packaging verified with all 30 files under `artifax_agent/static/**`).
+- **Offline unit, security, legacy-purge, and Playwright browser suite (`tests/artifax/web/`):** 40 passed (0 console errors, 0 CSP violations, 0 external network requests, 0 legacy UI terms across static assets and Python string literals, exact 32-route inventory, `node --check` + `node --test` pure JS suite green, wheel packaging verified with all 30 files under `artifax_agent/static/**`).
 - **Full repository offline gates (`PYTHONUTF8` unset):** `cargo test --workspace --release` 94 passed; `ruff check --select F821,PLW1514` clean; parallel lane `pytest -m "not live and not serial" -n 4` 1911 passed, 1 skipped; serial lane `pytest -m "serial and not live" -n 0` 144 passed; `tests/test_import_dag.py` + `tests/test_frozen_core.py` 87 passed with empty diff on `hypo_verify/` and `tests/frozen_core_manifest.json`.
+- **Technology Specification (`TECH_SPEC.md`) verification:** offline gates with `PYTHONUTF8` unset: `cargo test --workspace --release` 94 passed; `ruff check --select F821,PLW1514` clean; parallel lane 2062 passed, 2 skipped; serial lane 144 passed; `tests/test_import_dag.py` + `tests/test_frozen_core.py` 87 passed with an empty diff on `hypo_verify/` and `tests/frozen_core_manifest.json`; `tests/artifax/web/` 55 passed (including the offline-KaTeX Tech Spec tab test). Live on DeepSeek with a hollow-spar-style cantilever bending benchmark (`F_tip = 800 N`, `L_beam = 2 m`, `b` in `[0.03, 0.10] m`, `h` in `[0.04, 0.14] m`): `PARETO_CONVERGED_CERTIFIED` at `b = 0.03 m` (lower bound), `h = 0.0427618 m`, `m = 4.10513 kg` with the 175 MPa stress constraint binding; the post-run Flash `TECH_SPEC.md` cost `$0.0040` (1 call, grounding gate passed, sealed-number coverage 100 percent), `artifax audit` 9/9 (exit `0`) with exact SQLite/JSONL parity; the Web Inspector `Tech Spec` tab rendered 81 `.katex` spans with 0 console, CSP and external-request errors, `POST /spec` and `/spec` worked on the daily Flash governor, and the `bundle.zip` restore audited 9/9. All live runs together cost under `$0.05`.
 - **Live end-to-end DeepSeek Web UI verification (`artifax serve --runner process`, `deepseek-v4-pro` / `deepseek-flash`, Playwright):**
 
 | Check | Measured result |
@@ -393,7 +430,7 @@ artifax_agent/
   governance/   layer 3          BudgetGovernor, refutation ledger
   consistency/  layer 3          Level 1-4 gates, pipeline, infeasibility prover
   control/      layer 4          bottlenecks, cycle brief, two-stage LLM agent, termination, FSM
-  docs_writer/  layer 5          PROGRESS_LOG.md, DESIGN_DOSSIER.md, reporter
+  docs_writer/  layer 5          PROGRESS_LOG.md, DESIGN_DOSSIER.md, reporter, TECH_SPEC.md evidence packet and gate
   service/      layer 5          headless lifecycle, locking, pricing, readonly queries, lineage (shared by CLI & Web)
   web/          layer 5          FastAPI server, project store, subprocess run manager, SSE bridge, Flash planner, exports
   static/       packaged data    zero-bundler offline SPA (index.html, app.js, styles.css, logo, vendored marked + KaTeX)

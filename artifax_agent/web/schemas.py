@@ -342,6 +342,22 @@ class TextDocOut(StrictModel):
     bytes: int
 
 
+class SpecRequest(StrictModel):
+    """POST /spec body: regenerate on demand (the daily Flash governor still caps spend)."""
+    force: bool = True
+
+
+class TechSpecOut(StrictModel):
+    project_id: str
+    exists: bool
+    stale: bool = False
+    modified: bool = False
+    markdown: str = ""
+    meta: dict[str, Any] | None = None
+    day_spent_usd: float | None = None
+    day_cap_usd: float | None = None
+
+
 class ParetoOut(StrictModel):
     model_blake3: str | None = None
     has_model: bool = False

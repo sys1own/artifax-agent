@@ -255,6 +255,20 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
             ]
         return []
 
+    if kind == "TECH_SPEC_PROGRESS":
+        phase = str(line_obj.get("phase") or "")
+        if phase == "start":
+            return [_log_frame(ts, "Writing technology specification…", level="info", phase="finalize", cycle=cycle,
+                               tag="tech_spec")]
+        if phase == "ready":
+            return [_log_frame(ts, "Technology specification ready", level="ok", phase="finalize", cycle=cycle,
+                               tag="tech_spec")]
+        if phase == "skipped":
+            reason = sanitize_log_text(str(line_obj.get("reason") or ""), max_len=120)
+            return [_log_frame(ts, "Technology specification skipped" + (f" ({reason})" if reason else ""),
+                               level="warn", phase="finalize", cycle=cycle, tag="tech_spec")]
+        return []
+
     if kind == "WEB_RECOVERED":
         promoted = int(line_obj.get("promoted") or 0)
         if promoted > 0:
@@ -329,6 +343,7 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
                     "spent_usd": float(line_obj.get("spent_usd") or 0.0),
                     "scope": ctx.scope,
                     "audit": line_obj.get("audit"),
+                    "tech_spec": bool(line_obj.get("tech_spec")),
                     "next": list(line_obj.get("next") or []),
                 },
             ),

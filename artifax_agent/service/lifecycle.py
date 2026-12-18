@@ -144,6 +144,18 @@ def _build_outcome(fsm: Any, verdict: str) -> RunOutcome:
     )
 
 
+def _post_run_tech_spec(ws: Path, db: Any, opts: Any, log: Callable[[str], None]) -> None:
+    """Layer-5 post-run hook (after `fsm.run()` returned a terminal verdict): never raises, never alters the outcome."""
+    if opts is None or not getattr(opts, "enabled", False):
+        return
+    try:
+        from .tech_spec_service import run_post_run_tech_spec
+
+        run_post_run_tech_spec(ws, db, latest_run(db), opts, log=log)
+    except Exception:  # noqa: BLE001 - strictly non-blocking
+        pass
+
+
 def _revise_lock(ws: Path, db: Any, run_id: str, agent: Any, goal: str, parent_spec: Mapping[str, Any],
                  profile: str, epistemic_scope: str, shbt_pack_digest: Any) -> Any:
     """P0-3: Linked Revision lock = parent's sealed TaskSpec + a structured delta (never a re-translation)."""
@@ -204,8 +216,11 @@ def start_run(
     assembler: Callable[..., tuple[Any, Any, Any]] = assemble_fsm,
     emit_web_phases: bool = False,
     log: Callable[[str], None] | None = None,
+    tech_spec: Any = None,
 ) -> RunOutcome:
-    """Start a new run or re-enter a provisional INIT_LOCK row (G3)."""
+    """Start a new run or re-enter a provisional INIT_LOCK row (G3).
+
+    `tech_spec` (a `TechSpecOptions`, default None = off) enables the strictly non-blocking post-run TECH_SPEC.md step."""
     from ..control.fsm import TERMINAL_STATES
     from ..control.llm_agent import OuterLLMAgent, resolve_tier_config
     from ..docs_writer.reporter import refresh_documents
@@ -367,6 +382,8 @@ def start_run(
             verdict = fsm.run()
             if verdict not in TERMINAL_STATES:
                 refresh_documents(ws, db, run_id)
+            else:
+                _post_run_tech_spec(ws, db, tech_spec, _log)
             return _build_outcome(fsm, verdict)
         finally:
             db.close()
@@ -386,8 +403,9 @@ def resume_run(
     assembler: Callable[..., tuple[Any, Any, Any]] = assemble_fsm,
     emit_web_phases: bool = False,
     log: Callable[[str], None] | None = None,
+    tech_spec: Any = None,
 ) -> RunOutcome:
-    """Resume an existing run from its last committed SQLite state."""
+    """Resume an existing run from its last committed SQLite state (`tech_spec`: see `start_run`)."""
     from ..control.fsm import TERMINAL_STATES
     from ..docs_writer.reporter import refresh_documents
     from ..storage.state_db import utc_now
@@ -448,6 +466,8 @@ def resume_run(
             verdict = fsm.run()
             if verdict not in TERMINAL_STATES:
                 refresh_documents(ws, db, row["run_id"])
+            else:
+                _post_run_tech_spec(ws, db, tech_spec, _log)
             return _build_outcome(fsm, verdict)
         finally:
             db.close()
