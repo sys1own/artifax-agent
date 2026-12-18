@@ -73,11 +73,10 @@ def test_case_only_identifier_collisions_are_rejected_at_lock_time(a, b):
     assert "W_base" in ei.value.message  # the diagnostic tells Call 2 how to disambiguate
 
 
-def test_fractional_si_exponents_fail_with_a_guided_error_not_a_downstream_crash():
+def test_fractional_si_exponents_lock_as_exact_rationals_without_downstream_crash():
     d = _draft(global_constants=(ConstantDraft(name="c", value=1.0, unit_expr="kg^0.5*m^-1"),))
-    with pytest.raises(ConfigError) as ei:
-        draft_to_task_spec(d, "goal")
-    assert ei.value.code == "TASK_UNIT_FRACTIONAL_DIMENSION" and "integer" in ei.value.message.lower()
+    task = draft_to_task_spec(d, "goal")
+    assert task.global_constants["c"][2] == ((1, 2), -1, 0, 0, 0, 0, 0)
 
 
 def test_init_lock_failure_prints_structured_json_and_exits_5_not_silent_4(tmp_path, monkeypatch, capsys):

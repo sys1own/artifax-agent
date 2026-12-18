@@ -302,21 +302,27 @@ class OuterLLMAgent:
     def init_lock(self, goal_text: str, inventory: Mapping[str, Any], *, cycle_id: int = 0,
                   validate: Callable[[TaskSpecDraft], str | None] | None = None) -> TaskSpecDraft:
         brief = ("## Goal (verbatim)\n" + goal_text.strip() + "\n\n## Task\nState the design variables with SI units and "
-                 "bounds, the objectives (direction, reference point), the hard constraints, the locked physical "
-                 "constants and the required subsystems. A hard constraint compares a metric against EITHER a numeric "
-                 "threshold OR, when the goal states a relation between quantities (for example pi_d >= 1 - 0.075*(M_0 - "
-                 "1)^1.35 or eta <= 1 - T_C/T_H), a symbolic right-hand side over the locked design variables and "
-                 "constants with the same SI unit as the metric. LOCK RULES: (1) copy every number of the goal EXACTLY "
-                 "(a fraction such as 100/1089 is the value 0.09183, never rewritten); invent no number, bound or "
-                 "constraint the goal does not state; (2) every dimensional literal inside a symbolic right-hand side "
-                 "(for example the 0.005 m in R >= 0.005 m + 0.002 m*(M-5)^1.5) must be declared as a locked constant and "
-                 "referenced by name, because bare literals are dimensionless; (3) identifiers must differ by more than "
-                 "letter case (W and w, T_w and t_w collide: use W_base and w_ch); (4) unit exponents must be integers: "
-                 "fold a constant with a fractional exponent into a grouped constant with an integer-dimension unit; "
-                 "(5) a quantity the goal leaves to be determined by a balance is not a constant or a design variable "
-                 "unless the goal bounds it; (6) every free physical input the goal bounds or limits (for example an "
-                 "operating temperature held below a cap) is declared as a design variable with its physical range, so a "
-                 "model can bind to it, and its limit is a constraint on that variable. Use prose only.")
+                 "bounds, the objectives (direction, reference point, and exact definition_expr if the goal defines one), "
+                 "the hard constraints, any explicit governing_equations, the locked physical constants and the required "
+                 "subsystems. A hard constraint compares a metric against EITHER a numeric threshold OR, when the goal "
+                 "states a relation between quantities (for example pi_d >= 1 - 0.075*(M_0 - 1)^1.35 or eta <= 1 - "
+                 "T_C/T_H), a symbolic right-hand side over the locked design variables and constants with the same SI "
+                 "unit as the metric. LOCK RULES: (1) copy every number of the goal EXACTLY (a fraction such as "
+                 "100/1089 is the value 0.09183, never rewritten); invent no number, bound or constraint the goal does "
+                 "not state; (2) every dimensional literal inside a symbolic right-hand side, definition_expr, or "
+                 "governing equation (for example the 0.005 m in R >= 0.005 m + 0.002 m*(M-5)^1.5) must be declared as a "
+                 "locked constant and referenced by name, because bare literals are dimensionless; (3) identifiers must "
+                 "differ by more than letter case (W and w, T_w and t_w collide: use W_base and w_ch); (4) exact "
+                 "rational SI unit exponents (such as kg^(1/2)/m for Sutton-Graves) are supported—write them cleanly in "
+                 "unit_expr; (5) a dependent state variable or unknown determined by a governing equation or balance (such as "
+                 "equilibrium wall temperature T_wall in q_aero = eps*sigma*T_wall^4 + ...) is NEVER a design variable or "
+                 "constant—it is an output produced by a component; (6) every independent free physical input the goal gives "
+                 "a search range for (or limits without a governing equation determining it) is declared as a design variable "
+                 "with its physical range, so a model can bind to it, and its limit is a constraint on that variable; (7) whenever the "
+                 "goal explicitly defines a formula for an objective or constraint metric (for example D_proxy = M^2 * "
+                 "R_n or R_th = (T_base - T_in) / Q), lock that exact infix formula in definition_expr, and whenever "
+                 "the goal states an explicit physical equality balance that must hold identically (for example "
+                 "q_aero = eps * sigma * T_w^4 + (k_w / t_w) * (T_w - T_c)), lock it in governing_equations. Use prose only.")
         return self.two_stage("INIT_LOCK", brief, TaskSpecDraft, inventory, cycle_id=cycle_id, validate=validate,
                               max_attempts=INIT_LOCK_TRANSLATION_ATTEMPTS)[0]
 
@@ -327,10 +333,11 @@ class OuterLLMAgent:
         brief = ("## Parent locked specification (JSON, authoritative, do NOT restate it)\n" + parent_spec_json
                  + "\n\n## Refinement directive (verbatim)\n" + directive.strip()
                  + "\n\n## Task\nList ONLY the changes this directive asks for, in prose: which constraint, bound, "
-                 "constant, objective or variable is tightened, relaxed, added or removed, with its exact new number and "
-                 "SI unit, and the id of the parent entry it replaces. Everything the directive does not mention stays "
-                 "exactly as in the parent: say nothing about it. Copy every number of the directive exactly. A new "
-                 "dimensional literal needed inside a symbolic right-hand side must be a new locked constant. Use prose only.")
+                 "constant, objective, governing equation or variable is tightened, relaxed, added or removed, with its "
+                 "exact new number and SI unit, and the id of the parent entry it replaces. Everything the directive "
+                 "does not mention stays exactly as in the parent: say nothing about it. Copy every number of the "
+                 "directive exactly. A new dimensional literal needed inside a symbolic right-hand side must be a new "
+                 "locked constant. Use prose only.")
         return self.two_stage("INIT_LOCK", brief, TaskSpecDelta, inventory, cycle_id=cycle_id, validate=validate,
                               max_attempts=INIT_LOCK_TRANSLATION_ATTEMPTS)[0]
 

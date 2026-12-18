@@ -23,13 +23,15 @@ from ..schemas.errors import ConfigError
 from ..schemas.system_ir import (
     DESIGN_VAR, GLOBAL_CONST, CertifiedComponent, SystemModelIR,
 )
-from ..schemas.task_spec import SystemConstraintSpec, TaskSpec
+from ..schemas.task_spec import GoverningEquationSpec, SystemConstraintSpec, TaskSpec, q7_to_fractions
 from ..sim.lowering import INTRINSICS
 from .metric_sources import _metric_sources
 from .slot_roles import is_producing_port
 
 __all__ = [
-    "RhsError", "parse_rhs", "rhs_ast", "rhs_symbols", "rhs_dimension", "check_rhs_against_constraint",
+    "RhsError", "parse_rhs", "rhs_ast", "rhs_symbols", "rhs_dimension", "eval_rhs_ast",
+    "check_rhs_against_constraint", "check_definition_expr", "check_governing_equation",
+    "validate_definitions_for_task",
     "resolve_rhs_sources", "rhs_variable_name", "constraint_slack_sign", "constraint_rhs_expression",
     "symbol_units_from_task", "validate_rhs_for_task", "MAX_RHS_LENGTH", "RHS_FUNCTIONS",
 ]
@@ -210,10 +212,91 @@ def rhs_dimension(node: Mapping[str, Any], symbol_units: Mapping[str, tuple[Dim,
         raise RhsError("RHS_UNSUPPORTED_NODE", f"AST node {k!r}")
 
     dim, scale = go(node)
-    for x in dim:
-        if x.denominator != 1:
-            raise RhsError("L1_UNIT_DIMENSION_MISMATCH", f"result has a fractional SI exponent {_fmt(dim)}")
     return dim, scale
+
+
+def eval_rhs_ast(node: Mapping[str, Any], env: Mapping[str, float]) -> float:
+    """Pure, deterministic evaluation of a validated invar.expr.v1 AST (zero eval/exec/sympify)."""
+    k = node.get("kind")
+    if k == "const":
+        return float(int(str(node["num"]))) / float(int(str(node.get("den", "1"))))
+    if k == "sym":
+        name = str(node["name"])
+        if name not in env:
+            return math.nan
+        return float(env[name])
+    if k == "unary":
+        v = eval_rhs_ast(node["arg"], env)
+        return -v if node.get("op") == "neg" else math.nan
+    if k == "binary":
+        a, b = eval_rhs_ast(node["lhs"], env), eval_rhs_ast(node["rhs"], env)
+        if not (math.isfinite(a) and math.isfinite(b)):
+            return math.nan
+        op = node["op"]
+        if op == "add":
+            return a + b
+        if op == "sub":
+            return a - b
+        if op == "mul":
+            return a * b
+        if op == "div":
+            return a / b if b != 0.0 else math.nan
+        if op == "pow":
+            try:
+                if a < 0.0 and not float(b).is_integer():
+                    return math.nan
+                return float(a ** b)
+            except (ValueError, OverflowError, ZeroDivisionError):
+                return math.nan
+    if k == "call":
+        fn = str(node.get("fn"))
+        args = [eval_rhs_ast(a, env) for a in node.get("args") or ()]
+        if not all(math.isfinite(x) for x in args):
+            return math.nan
+        try:
+            if fn == "abs":
+                return abs(args[0])
+            if fn == "sqrt":
+                return math.sqrt(args[0]) if args[0] >= 0.0 else math.nan
+            if fn == "pow":
+                return float(args[0] ** args[1]) if (args[0] >= 0.0 or float(args[1]).is_integer()) else math.nan
+            if fn == "min":
+                return min(args)
+            if fn == "max":
+                return max(args)
+            if fn == "clamp":
+                return max(args[1], min(args[2], args[0]))
+            if fn in ("ln", "log"):
+                return math.log(args[0]) if args[0] > 0.0 else math.nan
+            if fn == "log10":
+                return math.log10(args[0]) if args[0] > 0.0 else math.nan
+            if fn == "exp":
+                return math.exp(args[0])
+            if fn == "sin":
+                return math.sin(args[0])
+            if fn == "cos":
+                return math.cos(args[0])
+            if fn == "tan":
+                return math.tan(args[0])
+            if fn == "sinh":
+                return math.sinh(args[0])
+            if fn == "cosh":
+                return math.cosh(args[0])
+            if fn == "tanh":
+                return math.tanh(args[0])
+            if fn == "erf":
+                return math.erf(args[0])
+            if fn == "erfc":
+                return math.erfc(args[0])
+            if fn in ("norm_cdf", "normal_cdf"):
+                return 0.5 * (1.0 + math.erf(args[0] / math.sqrt(2.0)))
+            if fn == "logistic_sigmoid":
+                return 1.0 / (1.0 + math.exp(-args[0])) if args[0] >= -700 else 0.0
+            if fn == "step":
+                return 1.0 if args[0] >= 0.0 else 0.0
+        except (ValueError, OverflowError, ZeroDivisionError):
+            return math.nan
+    return math.nan
 
 
 def _fmt(dim: Sequence[Fraction]) -> str:
@@ -226,7 +309,7 @@ def check_rhs_against_constraint(k: SystemConstraintSpec, symbol_units: Mapping[
     expr = parse_rhs(k.rhs_expr).model_dump(mode="json")
     dim, scale = rhs_dimension(expr, symbol_units)
     want_dim, want_scale = _unit(k.unit_expr)
-    if tuple(int(x) for x in dim) != tuple(int(x) for x in k.si_dim_q7) or dim != want_dim:
+    if dim != q7_to_fractions(k.si_dim_q7) or dim != want_dim:
         raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
                        f"constraint {k.constraint_id}: rhs_expr has dimension {_fmt(dim)} but the constraint is "
                        f"{_fmt(want_dim)} ({k.unit_expr})")
@@ -234,6 +317,43 @@ def check_rhs_against_constraint(k: SystemConstraintSpec, symbol_units: Mapping[
         raise RhsError("L1_UNIT_SCALE_MISMATCH",
                        f"constraint {k.constraint_id}: rhs_expr evaluates in a unit of scale {scale} but the "
                        f"constraint is stated in {k.unit_expr} (scale {want_scale}); convert explicitly")
+
+
+def check_definition_expr(label: str, expr_text: str, unit_expr: str,
+                          symbol_units: Mapping[str, tuple[Dim, Any]]) -> None:
+    """Validate that a locked definition_expr parses and matches unit_expr in exact Q^7 dimension and scale."""
+    expr = parse_rhs(expr_text).model_dump(mode="json")
+    dim, scale = rhs_dimension(expr, symbol_units)
+    want_dim, want_scale = _unit(unit_expr)
+    if dim != want_dim:
+        raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
+                       f"{label}: definition_expr {expr_text!r} has dimension {_fmt(dim)} but declared unit is "
+                       f"{_fmt(want_dim)} ({unit_expr})")
+    if not _same_scale(scale, want_scale):
+        raise RhsError("L1_UNIT_SCALE_MISMATCH",
+                       f"{label}: definition_expr {expr_text!r} evaluates in scale {scale} but declared unit is "
+                       f"{unit_expr} (scale {want_scale})")
+
+
+def check_governing_equation(eq: GoverningEquationSpec, symbol_units: Mapping[str, tuple[Dim, Any]]) -> None:
+    """Validate that lhs_expr and rhs_expr of a locked governing equation match eq.unit_expr (when symbols are known)."""
+    want_dim, want_scale = _unit(eq.unit_expr)
+    if want_dim != q7_to_fractions(eq.si_dim_q7):
+        raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
+                       f"governing equation {eq.equation_id}: unit {eq.unit_expr!r} disagrees with si_dim_q7")
+    for side_name, text in (("lhs_expr", eq.lhs_expr), ("rhs_expr", eq.rhs_expr)):
+        ast = parse_rhs(text).model_dump(mode="json")
+        free = rhs_symbols(text)
+        if all(s in symbol_units for s in free):
+            dim, scale = rhs_dimension(ast, symbol_units)
+            if dim != want_dim:
+                raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
+                               f"governing equation {eq.equation_id} ({side_name}): has dimension {_fmt(dim)} but "
+                               f"declared unit is {_fmt(want_dim)} ({eq.unit_expr})")
+            if not _same_scale(scale, want_scale):
+                raise RhsError("L1_UNIT_SCALE_MISMATCH",
+                               f"governing equation {eq.equation_id} ({side_name}): scale {scale} != {want_scale} "
+                               f"({eq.unit_expr})")
 
 
 def symbol_units_from_task(task_like: TaskSpec | SystemModelIR,
@@ -253,6 +373,25 @@ def symbol_units_from_task(task_like: TaskSpec | SystemModelIR,
     for d in task_like.design_variables:
         units[d.name] = _unit(d.unit_expr)
     return units
+
+
+def validate_definitions_for_task(task: TaskSpec, components: Sequence[CertifiedComponent] = ()) -> None:
+    """Lock-time and gate-time validation of locked definition_exprs and governing_equations."""
+    units = symbol_units_from_task(task, components)
+    for o in task.objectives:
+        if not o.definition_expr:
+            continue
+        free = rhs_symbols(o.definition_expr)
+        if all(s in units for s in free):
+            check_definition_expr(f"objective {o.objective_id}", o.definition_expr, o.unit_expr, units)
+    for k in task.constraints:
+        if not k.definition_expr:
+            continue
+        free = rhs_symbols(k.definition_expr)
+        if all(s in units for s in free):
+            check_definition_expr(f"constraint {k.constraint_id}", k.definition_expr, k.unit_expr, units)
+    for eq in getattr(task, "governing_equations", ()) or ():
+        check_governing_equation(eq, units)
 
 
 def validate_rhs_for_task(task: TaskSpec, components: Sequence[CertifiedComponent] = ()) -> list[str]:

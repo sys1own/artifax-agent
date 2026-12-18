@@ -41,6 +41,7 @@ class BudgetGovernor:
         self._wall_clock_base_s = float(wall_clock_base_s)
         self._lock = threading.RLock()
         self._falsum_invocation: str | None = None
+        self._falsum_max_tokens: int | None = None
         self._consecutive_errors = 0
         self.current_cycle = 0
         self.denied_axis: str | None = None
@@ -137,8 +138,11 @@ class BudgetGovernor:
                 self._assert_axis("tokens_per_cycle", totals.cycle_tok + prompt_tokens_est + max_output_tokens,
                                   self.limits.max_tokens_per_cycle)
                 if scope != "OUTER_AGENT":
+                    falsum_cap = self.limits.max_tokens_per_falsum_run
+                    if self._falsum_max_tokens is not None:
+                        falsum_cap = min(falsum_cap, self._falsum_max_tokens)
                     self._assert_axis("tokens_per_falsum_run", totals.falsum_tok + prompt_tokens_est + max_output_tokens,
-                                      self.limits.max_tokens_per_falsum_run)
+                                      falsum_cap)
                 self._assert_axis("cost_usd", totals.total_cost + est_cost, self.limits.max_cost_usd)
                 res_id = "res_" + uuid.uuid4().hex
                 cur.execute(
@@ -208,14 +212,17 @@ class BudgetGovernor:
                 return len(rows)
 
     @contextlib.contextmanager
-    def falsum_invocation(self) -> Iterator[str]:
+    def falsum_invocation(self, *, max_tokens: int | None = None) -> Iterator[str]:
         """Scope the per-Falsum-run token axis to one embedded Falsum invocation."""
         previous = self._falsum_invocation
+        previous_cap = self._falsum_max_tokens
         self._falsum_invocation = "fal_" + uuid.uuid4().hex
+        self._falsum_max_tokens = int(max_tokens) if max_tokens is not None else None
         try:
             yield self._falsum_invocation
         finally:
             self._falsum_invocation = previous
+            self._falsum_max_tokens = previous_cap
 
     def usage(self, cycle_id: int | None = None) -> BudgetUsage:
         cur = self.db._conn().cursor()

@@ -283,7 +283,166 @@ class ArtifaxFSM:
             return "EVALUATE_TERMINATION"
         if bns[0].intent == "TEST_GLOBAL_INFEASIBILITY":
             return self._feasibility_assessment(ir, bns)
+        det = self._try_deterministic_proposal(ir, bns)
+        if det is not None:
+            return self._stage_proposal(det)
         return "PROPOSE_HYPOTHESIS"
+
+    def _stage_proposal(self, proposal: HypothesisProposal) -> str:
+        """Persist a proposal and advance to RUN_FALSUM."""
+        fp = proposal_fingerprint(proposal)
+        self.ctx["fingerprints"].append(fp)
+        with self.db.begin_immediate() as cur:
+            cur.execute("INSERT OR IGNORE INTO proposal_fingerprints (run_id, cycle_id, fingerprint, outcome) "
+                        "VALUES (?,?,?,?)", (self.run_id, self.cycle_id, fp, "SUBMITTED"))
+            cur.execute("UPDATE cycles SET proposal_hash=?, proposal_json=? WHERE run_id=? AND cycle_id=?",
+                        (fp, proposal.model_dump_json(), self.run_id, self.cycle_id))
+        self.ctx["proposal"] = proposal.model_dump(mode="json")
+        self.record.proposal = {"mode": proposal.falsum_mode, "intent": proposal.hypothesis_intent,
+                                "target_id": proposal.falsum_target_id, "component": proposal.candidate_component_id,
+                                "subsystem": proposal.target_subsystem, "bottleneck": proposal.addresses_bottleneck_id}
+        return "RUN_FALSUM"
+
+    def _try_deterministic_proposal(self, ir: SystemModelIR | None,
+                                    bns: list[Bottleneck]) -> HypothesisProposal | None:
+        """Zero-LLM deterministic Mode B proposals: (A) parent-component re-certification on Linked Revisions (I6),
+        and (B) direct-formula binding for locked objective/constraint `definition_expr` over design vars/constants."""
+        active_ids = {c.component_id for c in (ir.components if ir else ())}
+        # (A) Zero-LLM parent-component re-certification on Linked Revisions (child re-proves via own Vault Manifest v2)
+        reusable = getattr(self.inherited, "reusable_forms", None) or []
+        if reusable:
+            tried = list(self.ctx.get("recertified_parents") or [])
+            dvs = {d.name: d for d in self.task.design_variables}
+            consts = self.task.global_constants
+            active_outputs = {p.name for c in (ir.components if ir else ()) for p in c.ports if is_producing_port(p.role)}
+            for item in reusable:
+                cid = str(item.get("component_id") or "")
+                if not cid or cid in tried or cid in active_ids:
+                    continue
+                tried.append(cid)
+                self.ctx["recertified_parents"] = tried
+                raw_form = item.get("structured_target_form")
+                target_id = str(item.get("falsum_target_id") or "PARAM_SWEEP_UNIVERSAL")
+                if not isinstance(raw_form, dict):
+                    continue
+                # Check compatibility: every parameter matching a locked child constant must match value;
+                # every searched input must exist as a child design variable or active component output.
+                compatible = True
+                for param in raw_form.get("parameters") or ():
+                    pname = str(param.get("name") or "")
+                    if pname in consts:
+                        try:
+                            pv = float(param.get("value"))
+                            cv = float(consts[pname][0])
+                            if abs(pv - cv) > 1e-6 * max(abs(cv), 1e-12):
+                                compatible = False
+                                break
+                        except (ValueError, TypeError):
+                            compatible = False
+                            break
+                if not compatible:
+                    continue
+                for s_item in raw_form.get("searched") or ():
+                    sname = str(s_item.get("name") or "")
+                    if sname not in dvs and sname not in active_outputs:
+                        compatible = False
+                        break
+                if not compatible:
+                    continue
+                form = json.loads(json.dumps(raw_form))
+                if preflight_form(form, target_id=target_id, deep=True) is None:
+                    self.diagnostic("PARENT_COMPONENT_RECERTIFICATION", {
+                        "component_id": cid, "target_id": target_id,
+                        "subsystem": item.get("subsystem_tag", "inherited"),
+                    })
+                    return HypothesisProposal(
+                        target_subsystem=str(item.get("subsystem_tag") or (self.task.required_subsystems[0] if self.task.required_subsystems else "core")),
+                        candidate_component_id=cid,
+                        hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+                        falsum_mode="MODE_B_STRUCTURED",
+                        falsum_target_id=target_id,
+                        fidelity_tier=int(item.get("fidelity_tier") or 2),
+                        structured_target_form=form,
+                        addresses_bottleneck_id=bns[0].bottleneck_id,
+                        engineering_rationale=f"Deterministic zero-LLM re-certification of compatible parent component {cid} in child workspace (Invariant I6).",
+                    )
+        # (B) Zero-LLM direct-formula binding for locked definition_expr over locked design vars & global constants
+        direct_tried = list(self.ctx.get("direct_def_attempted") or [])
+        dvs = {d.name: d for d in self.task.design_variables}
+        consts = self.task.global_constants
+        for b in bns:
+            if not b.bottleneck_id.startswith("B1:"):
+                continue
+            mid = b.bottleneck_id.split(":", 1)[1]
+            if mid in direct_tried:
+                continue
+            spec = next((o for o in self.task.objectives if o.objective_id == mid and o.definition_expr), None)
+            if spec is None:
+                spec = next((k for k in self.task.constraints if k.constraint_id == mid and k.definition_expr), None)
+            if spec is None or not spec.definition_expr:
+                continue
+            from ..composition.rhs_expr import eval_rhs_ast, rhs_ast, rhs_symbols
+            syms = rhs_symbols(spec.definition_expr)
+            if not syms or not all(s in dvs or s in consts for s in syms):
+                continue
+            searched_names = sorted(s for s in syms if s in dvs)
+            if not searched_names:
+                continue
+            direct_tried.append(mid)
+            self.ctx["direct_def_attempted"] = direct_tried
+            ast = rhs_ast(spec.definition_expr)
+            base_env = {n: float(consts[n][0]) for n in syms if n in consts}
+            # Sample corners + midpoints to get a safe upper bound on the locked box
+            import itertools
+            grid_axes = [[dvs[n].lo, 0.5 * (dvs[n].lo + dvs[n].hi), dvs[n].hi] for n in searched_names]
+            vals: list[float] = []
+            for combo in itertools.islice(itertools.product(*grid_axes), 729):
+                env = {**base_env, **dict(zip(searched_names, combo))}
+                v = eval_rhs_ast(ast, env)
+                if v == v and abs(v) < 1e300:
+                    vals.append(v)
+            if not vals:
+                continue
+            hi_val = max(vals)
+            bound = hi_val * 1.25 + 1e-3 if hi_val >= 0.0 else hi_val + max(abs(hi_val) * 0.25, 1e-3)
+            bound_str = f"{bound:.6g}"
+            if float(bound_str) < hi_val:
+                bound_str = f"{bound * 1.05 + 1e-3:.6g}"
+            range_desc = ", ".join(f"{n} in [{dvs[n].lo:.6g}, {dvs[n].hi:.6g}] {dvs[n].unit_expr}" for n in searched_names)
+            form = {
+                "schema_version": "invar.form.sweep.v1",
+                "scientific_domain": "PHYSICS_THERMO",
+                "problem_summary": f"Locked metric definition for {spec.metric_port}",
+                "quantifier": "forall_domain",
+                "parameters": [{"name": n, "unit": consts[n][1], "value": f"{consts[n][0]:.12g}"}
+                               for n in sorted(syms) if n in consts],
+                "searched": [{"name": n, "unit": dvs[n].unit_expr, "low": f"{dvs[n].lo:.12g}", "high": f"{dvs[n].hi:.12g}"}
+                             for n in searched_names],
+                "formulas": [{"name": spec.metric_port, "unit": spec.unit_expr, "expr": spec.definition_expr}],
+                "extrema": [],
+                "conditions": [{"lhs": spec.metric_port, "op": "<=", "rhs": bound_str}],
+                "claim_unit": spec.unit_expr,
+                "source_quote": f"For every {range_desc}, {spec.metric_port} <= {bound_str} {spec.unit_expr}",
+            }
+            cid = f"def_{mid}"[:48]
+            if cid in active_ids:
+                continue
+            if preflight_form(form, target_id="PARAM_SWEEP_UNIVERSAL", deep=True) is None:
+                self.diagnostic("DIRECT_DEFINITION_BINDING", {
+                    "metric_id": mid, "component_id": cid, "definition_expr": spec.definition_expr,
+                })
+                return HypothesisProposal(
+                    target_subsystem=(self.task.required_subsystems[0] if self.task.required_subsystems else "core"),
+                    candidate_component_id=cid,
+                    hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+                    falsum_mode="MODE_B_STRUCTURED",
+                    falsum_target_id="PARAM_SWEEP_UNIVERSAL",
+                    fidelity_tier=2,
+                    structured_target_form=form,
+                    addresses_bottleneck_id=b.bottleneck_id,
+                    engineering_rationale=f"Zero-LLM deterministic certification of locked metric definition {spec.metric_port} := {spec.definition_expr}.",
+                )
+        return None
 
     def _feasibility_assessment(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> str:
         brief = self._brief(ir, bns, "TEST_INFEASIBILITY",
@@ -424,6 +583,11 @@ class ArtifaxFSM:
                      "Use CERTIFY_PHYSICAL_UPPER_BOUND only when a B5 bottleneck is listed. If the locked hard constraints "
                      "look jointly contradictory under established physics choose TEST_GLOBAL_INFEASIBILITY (no verifier run "
                      "is spent; a deterministic prover checks them against every law admitted so far).")
+        if getattr(self.task, "governing_equations", ()):
+            directive += (" LOCKED GOVERNING EQUALITIES: when computing a quantity governed by a locked equality in "
+                          "Block A, you MUST satisfy it identically (use falsum_target_id FIXED_POINT_STABILITY for "
+                          "implicit unknowns such as wall temperature T_w); loose conservative envelopes will be "
+                          "rejected by Level 3 (L3_GOVERNING_EQUATION_MISMATCH).")
         if self.ctx.get("recent_inconclusive"):
             directive += " PRIOR INCONCLUSIVE ATTEMPTS (change formulation/component): " + " | ".join(
                 self.ctx["recent_inconclusive"][-4:]
@@ -694,7 +858,8 @@ class ArtifaxFSM:
                 continue
             if q7 is None:
                 try:
-                    q7 = tuple(int(d) for d in parse_unit(unit).dim)
+                    from ..schemas.task_spec import normalize_q7
+                    q7 = normalize_q7(parse_unit(unit).dim)
                 except (UnitError, ValueError):
                     continue
             # a dimensionless output matches every ratio-valued metric by dimension alone: never guess for those

@@ -35,15 +35,15 @@ DEFAULT_ODE_STEPS = 200
 _SUPPORTED_REDUCTIONS = (None, "TRAJECTORY_FINAL")
 
 
-def q7_of(dimension: Mapping[str, Any] | None) -> tuple[int, int, int, int, int, int, int]:
+def q7_of(dimension: Mapping[str, Any] | None) -> Any:
+    from ..schemas.task_spec import normalize_q7
     exps = (dimension or {}).get("exponents") or [[0, 1]] * 7
-    out = []
-    for num, den in exps:
-        if int(num) % int(den):
-            raise VaultAdmissionError("VAULT_SCIIR_FRACTIONAL_DIMENSION",
-                                      "fractional SI exponent is not representable in an integer port signature")
-        out.append(int(num) // int(den))
-    return tuple(out)  # type: ignore[return-value]
+    if len(exps) != 7:
+        raise VaultAdmissionError("VAULT_SCIIR_INVALID", f"expected 7 SI exponents, got {len(exps)}")
+    try:
+        return normalize_q7([(int(num), int(den)) for num, den in exps])
+    except (ValueError, TypeError) as exc:
+        raise VaultAdmissionError("VAULT_SCIIR_INVALID", f"invalid SI dimension: {exc}") from exc
 
 
 def expr_of(node: Mapping[str, Any]) -> Expr:

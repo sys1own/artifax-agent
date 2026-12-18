@@ -5,7 +5,7 @@ proposes physical laws, has every law certified (or refuted) by an embedded, fro
 composes certified components into a typed system model, compiles that model into a precompiled Rust simulator,
 optimizes it, and stops only on a sealed, auditable verdict.
 
-Status: `CONDITIONALLY_OPERATIONAL` (v1.2). The four `P0` blockers of the first operational audit (false `0x17` certification, unusable `bundle.zip`, linked revisions locking a different problem, worker losing proxy variables) are fixed and verified live on DeepSeek (`deepseek-v4-pro` / `deepseek-flash`) through the CLI and the Web Workspace. Two architectural gaps remain open and are documented, not hidden: objective definitions are prose rather than locked, and fractional SI exponents cannot be locked. See `docs/audit/operational_status_audit_v2.md` for the verdict, evidence and checklist (and `docs/audit/live_qa_v1_1_report.md` and `docs/audit/live_qa_v1_report.md` for the earlier campaigns).
+Status: `OPERATIONAL` (v1.3). All Section 5 architectural gaps from the v1.2 audit are closed and verified live on DeepSeek (`deepseek-v4-pro` / `deepseek-flash`) across CLI and Web Workspace (`artifax serve --runner process` + Playwright) without modifying any frozen-core file: objective/constraint `definition_expr` and `governing_equations` are machine-locked in `0x10` and enforced fail-closed at Level 3, fractional SI exponents (`Q^7`) lock and certify end-to-end, live coupled implicit balances (`DEUFLHARD_NEWTON_ANDERSON` + 32/32 differential parity) are proven, linked revisions re-certify compatible parent components at zero LLM tokens, and `DESIGN_DOSSIER.md` renders live KaTeX math. See `docs/audit/operational_status_audit_v3.md` for the verdict, evidence, and progression table (earlier audits: `operational_status_audit_v2.md`, `operational_status_audit_v1.md`, `live_qa_v1_1_report.md`, `live_qa_v1_report.md`).
 
 ## Design principles
 
@@ -192,11 +192,11 @@ Linux x86_64, Python 3.13, Rust 1.97, `PYTHONUTF8` unset.
 | `cargo test --workspace --release` | 94 passed (75 Falsum native, 19 `artifax_sim_runtime`) |
 | `maturin develop --release` | built and installed |
 | `ruff check hypo_verify artifax_agent tests --select F821,PLW1514` | clean |
-| `pytest -m "not live and not serial" -n 4` / `pytest -m "serial and not live"` | 1977 passed, 1 skipped / 144 passed (v1.2 tree) |
+| `pytest -m "not live and not serial" -n 4` / `pytest -m "serial and not live"` | 1989 passed, 1 skipped / 144 passed (v1.3 tree) |
 | `tests/test_import_dag.py` + `tests/test_frozen_core.py` (six-layer DAG, zero `exec`/`eval`, frozen core checksums) | 87 passed |
 | `tests/artifax/test_two_stage_llm_separation.py` | 4 passed |
 | `tests/artifax/test_e2e_ramjet.py` (6-cycle offline ramjet campaign) | 1 passed, `PARETO_CONVERGED_CERTIFIED`, exit 0 |
-| `tests/artifax/` (all artifax tests) | 182 passed |
+| `tests/artifax/` (all artifax tests, incl. SHBT, web, v1.2, v1.3) | 384 passed |
 
 Adversarial gates:
 
@@ -265,6 +265,36 @@ workspace passing `artifax audit` (9/9, or 10/10 with `shbt_pack_0x18`):
 - Open gaps (see the v2 audit, section 5): objective and constraint definitions are not machine-locked, so a certified component
   is proved true as stated but not proved to be the formula the goal named; fractional SI exponents fail with a guided error; the
   implicit-balance (Newton) path is proven offline only.
+
+### Operational graduation and live verification (v1.3)
+
+v1.3 closes all remaining Section 5 architectural gaps from `operational_status_audit_v2.md` with universal fixes, zero edits to
+the frozen epistemic core (`hypo_verify/**` and `tests/frozen_core_manifest.json` unchanged), and 12 new offline regression tests.
+Verified live on the DeepSeek API (`deepseek-v4-pro` / `deepseek-flash`; pricing `$1.32/$3.96` and `$0.30/$1.20` per 1M input/output
+tokens), with every final workspace passing `artifax audit` 9/9 checks (exit `0`):
+
+| Scenario | Surface | Exit | Verdict | Key proof | USD |
+|---|---|---:|---|---|---:|
+| `V1` (`L-A3d` `M^2 * R_n`) | CLI | 0 | `GOAL_ACHIEVED_CERTIFIED` | `definition_expr="M^2 * R_n"` locked in `0x10`; zero-LLM `DIRECT_DEFINITION_BINDING`; exact optimum `0.25 m` | `$0.0163` |
+| `V2` (radiative-conductive wall) | CLI | 0 | `GOAL_ACHIEVED_CERTIFIED` | `governing_equations` locked; `IMPLICIT_RESIDUAL` -> Rust `DEUFLHARD_NEWTON_ANDERSON`; 32/32 parity (`0.00e+00`); exact `T_wall = 524.091 K` | `$0.0287` |
+| `V3` (`L-A3d` raw Sutton-Graves) | CLI | 0 | `GOAL_ACHIEVED_CERTIFIED` | Raw `k_sg = 1.7415e-4 kg^(1/2)/m` locked as rational `Q^7` `[[1,2],-1,0,0,0,0,0]`; exact `741,405.62 W/m^2` | `$0.0074` |
+| `V4a` (`L-A1` cold plate) | Web (`--runner process`) | 0 | `PARETO_CONVERGED_CERTIFIED` | Both `definition_expr`s locked; Mode A cap fired cleanly (`FALSUM_CYCLE_TOKEN_CAP`); Playwright 13 live `.katex` spans (0 console/CSP/external errors); `bundle.zip` `200` + 9/9 restore audit; certified `sim.zip` `200` + standalone probe | `$0.1767` |
+| `V4b` (`L-A2` `@project:L-A1` `Iterate`) | Web (`--runner process`) | 0 | `PARETO_CONVERGED_CERTIFIED` | Exact 2-constraint delta (`355 K`, `25000 Pa`); 4/4 zero-LLM `PARENT_COMPONENT_RECERTIFICATION`; 0% `PROPOSAL_UNTRANSLATABLE`; parent hash unchanged | `$0.0491` |
+
+- Total live campaign spend including 3 Flash Planner calls (`$0.0089`) and pre-fix diagnostic runs (`$0.0409`): **`$0.3281`**
+  against the `$1.25` cap. Across 21 final live cycles, `67%` (14/21) committed a component and only `9.5%` (2/21) ended
+  `PROPOSAL_UNTRANSLATABLE` (down from 71% in v1 and 30-39% in v1.2). All 5 final scenarios reached `*_CERTIFIED` (exit `0`).
+- Offline gates on the v1.3 tree (`PYTHONUTF8` unset): `cargo test --workspace --release` 94 passed; `ruff check --select F821,PLW1514`
+  clean; `pytest -m "not live and not serial" -n 4` 1989 passed, 1 skipped; `pytest -m "serial and not live" -n 0` 144 passed;
+  `tests/test_import_dag.py` + `tests/test_frozen_core.py` + `tests/artifax/web/` 127 passed; `hypo_verify/` and
+  `tests/frozen_core_manifest.json` unchanged.
+- New in v1.3: machine-locked `ObjectiveSpec.definition_expr`, `SystemConstraintSpec.definition_expr`, and `TaskSpec.governing_equations`
+  (omitted from canonical JCS when unset for 100% historical `0x10`/`0x11` digest compatibility) with fail-closed Level 3 enforcement
+  (`L3_METRIC_DEFINITION_MISMATCH`, `L3_GOVERNING_EQUATION_MISMATCH`) and zero-LLM `DIRECT_DEFINITION_BINDING`; exact rational `Q^7`
+  SI exponents end-to-end (Case A, zero frozen-core edits); zero-LLM `PARENT_COMPONENT_RECERTIFICATION` on Linked Revisions (preserving
+  Invariant I6 and parent immutability); per-invocation Mode A fallback token cap (`MODE_A_FALLBACK_MAX_TOKENS = 22_000`); calibrated
+  planner `budget_fit` estimates (`P2-3`); and inline KaTeX math rendering in `DESIGN_DOSSIER.md` (`P2-11`). See
+  `docs/audit/operational_status_audit_v3.md`.
 
 ## Supported targets
 

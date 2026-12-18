@@ -25,6 +25,7 @@ from ..schemas.llm_io import (
     ConstantDraft,
     ConstraintDraft,
     DesignVariableDraft,
+    GoverningEquationDraft,
     ObjectiveDraft,
     TaskSpecDraft,
 )
@@ -69,11 +70,11 @@ _FAILURE_TEXT_RE = re.compile(
 )
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]+")
 
-# Conservative per-cycle token profiles for heuristic budget fit (§5.5)
-HEURISTIC_REASONING_IN = 9_000
-HEURISTIC_REASONING_OUT = 3_000
-HEURISTIC_FAST_IN = 6_000
-HEURISTIC_FAST_OUT = 2_000
+# Calibrated per-cycle token profiles for heuristic budget fit (P2-3, grounded in v1.2 DeepSeek telemetry)
+HEURISTIC_REASONING_IN = 4_800
+HEURISTIC_REASONING_OUT = 1_300
+HEURISTIC_FAST_IN = 6_500
+HEURISTIC_FAST_OUT = 1_600
 
 PLANNER_SYSTEM_PROMPT = """You are the Artifax Design Directive planner. You help an engineer turn a rough idea into a precise, machine-checkable
 DESIGN DIRECTIVE for Artifax, a verified engineering-design agent. You do NOT design the system and you do NOT run
@@ -83,14 +84,18 @@ WHAT ARTIFAX NEEDS (all of it, in SI units):
 - required_subsystems: the physical subsystems the design is made of (3-8 short names).
 - design_variables: each with a name (identifier), a unit expression, and lower/upper bounds (lo < hi).
 - objectives: each names ONE port or design-variable identifier (never an expression such as a+b; if you need a derived
-  quantity, name it, e.g. m_total), a direction (MAXIMIZE or MINIMIZE), a unit, and optionally a target value.
-- constraints: each names ONE metric identifier, a comparator (<=, >=, <, >), and EITHER a scalar threshold OR a symbolic
+  quantity, name it, e.g. m_total), a direction (MAXIMIZE or MINIMIZE), a unit, optionally a target value, and
+  optionally definition_expr when the user explicitly defines the formula (e.g. 'M^2 * R_n' or '(T_base - T_in) / Q').
+- constraints: each names ONE metric identifier, a comparator (<=, >=, <, >), EITHER a scalar threshold OR a symbolic
   right-hand side rhs_expr written over design-variable names, locked-constant names and component output names (it must
-  have exactly the constraint's own unit). Never give both.
+  have exactly the constraint's own unit), and optionally definition_expr when explicitly defined. Never give both threshold and rhs_expr.
+- governing_equations: optional list of explicit user-stated physical equalities (lhs_expr = rhs_expr with unit_expr)
+  that must hold identically (for example radiative-convective wall equilibrium).
 - locked_constants: fixed physical or requirement values (name, value, unit). Every dimensional literal used inside an
-  rhs_expr (for example the 0.005 m in 0.005 m + 0.002 m*x) must be declared here and referenced by name; bare numbers
-  are dimensionless. Copy every number of the user's text exactly. Identifiers must differ by more than letter case
-  (W and w collide; use W_base and w_ch). Unit exponents must be integers.
+  rhs_expr, definition_expr, or governing equation (for example the 0.005 m in 0.005 m + 0.002 m*x) must be declared
+  here and referenced by name; bare numbers are dimensionless. Copy every number of the user's text exactly. Identifiers
+  must differ by more than letter case (W and w collide; use W_base and w_ch). Exact rational SI unit exponents
+  (such as kg^(1/2)/m) are supported.
 - physics profile: "standard" unless the user explicitly needs an extended regime ("shbt": results would be
   labelled CONDITIONAL on an extended model) or asks for frontier exploration ("auto-frontier"). Never choose a
   non-standard profile on your own; recommend it only with a one-sentence reason.
@@ -163,6 +168,7 @@ class PlannerDirectiveLLM(BaseModel):
     design_variables: list[DesignVariableDraft] = Field(..., min_length=1)
     constraints: list[ConstraintDraft] = Field(default_factory=list)
     constants: list[ConstantDraft] = Field(default_factory=list)
+    governing_equations: list[GoverningEquationDraft] = Field(default_factory=list)
     recommended_physics_profile: Literal["standard", "shbt", "auto-frontier"] = "standard"
     profile_rationale: str = Field("", max_length=300)
     assumptions: list[str] = Field(default_factory=list, max_length=8)
@@ -698,6 +704,7 @@ class PlannerService:
                             objectives=tuple(cand.objectives),
                             constraints=tuple(cand.constraints),
                             global_constants=tuple(cand.constants),
+                            governing_equations=tuple(cand.governing_equations),
                         )
                         draft_to_task_spec(tsd, clean_prompt_text(cand.directive_text))
                         return tsd.model_dump(mode="json"), errs

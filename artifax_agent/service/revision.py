@@ -12,7 +12,8 @@ from typing import Any
 
 from ..schemas.errors import ConfigError
 from ..schemas.llm_io import (
-    ConstantDraft, ConstraintDraft, DesignVariableDraft, ObjectiveDraft, TaskSpecDelta, TaskSpecDraft,
+    ConstantDraft, ConstraintDraft, DesignVariableDraft, GoverningEquationDraft, ObjectiveDraft, TaskSpecDelta,
+    TaskSpecDraft,
 )
 from ..schemas.task_spec import TaskSpec
 
@@ -27,12 +28,17 @@ def task_to_draft(task: TaskSpec) -> TaskSpecDraft:
                                for d in task.design_variables),
         objectives=tuple(ObjectiveDraft(objective_id=o.objective_id, metric_port=o.metric_port, direction=o.direction,
                                         unit_expr=o.unit_expr, hypervolume_ref=o.hypervolume_ref,
-                                        target_value=o.target_value) for o in task.objectives),
+                                        target_value=o.target_value, definition_expr=o.definition_expr)
+                         for o in task.objectives),
         constraints=tuple(ConstraintDraft(constraint_id=k.constraint_id, description=k.description,
                                           metric_port=k.metric_port, comparator=k.comparator, threshold=k.threshold,
-                                          unit_expr=k.unit_expr, rhs_expr=k.rhs_expr) for k in task.constraints),
+                                          unit_expr=k.unit_expr, rhs_expr=k.rhs_expr,
+                                          definition_expr=k.definition_expr) for k in task.constraints),
         global_constants=tuple(ConstantDraft(name=n, value=v[0], unit_expr=v[1])
-                               for n, v in task.global_constants.items()))
+                               for n, v in task.global_constants.items()),
+        governing_equations=tuple(GoverningEquationDraft(
+            equation_id=eq.equation_id, description=eq.description, lhs_expr=eq.lhs_expr, rhs_expr=eq.rhs_expr,
+            unit_expr=eq.unit_expr, rel_tolerance=eq.rel_tolerance) for eq in task.governing_equations))
 
 
 def _merge(old: tuple[Any, ...], key: str, removes: tuple[str, ...], sets: tuple[Any, ...], kind: str) -> tuple[Any, ...]:
@@ -60,7 +66,9 @@ def apply_delta(parent: TaskSpecDraft, delta: TaskSpecDelta) -> TaskSpecDraft:
         constraints=_merge(parent.constraints, "constraint_id", delta.remove_constraints, delta.set_constraints,
                            "constraint"),
         global_constants=_merge(parent.global_constants, "name", delta.remove_constants, delta.set_constants,
-                                "constant"))
+                                "constant"),
+        governing_equations=_merge(parent.governing_equations, "equation_id", delta.remove_governing_equations,
+                                   delta.set_governing_equations, "governing equation"))
 
 
 def _index(items: tuple[Any, ...], key: str) -> dict[str, dict[str, Any]]:
@@ -73,7 +81,8 @@ def changes_vs_parent(parent: TaskSpecDraft, child: TaskSpecDraft) -> list[dict[
     for kind, key, a, b in (("constant", "name", parent.global_constants, child.global_constants),
                             ("design_variable", "name", parent.design_variables, child.design_variables),
                             ("objective", "objective_id", parent.objectives, child.objectives),
-                            ("constraint", "constraint_id", parent.constraints, child.constraints)):
+                            ("constraint", "constraint_id", parent.constraints, child.constraints),
+                            ("governing_equation", "equation_id", parent.governing_equations, child.governing_equations)):
         ia, ib = _index(a, key), _index(b, key)
         for k in sorted(ia.keys() - ib.keys()):
             out.append({"change": "removed", "kind": kind, "id": k, "before": ia[k]})

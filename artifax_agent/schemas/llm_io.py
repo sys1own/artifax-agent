@@ -147,6 +147,10 @@ class ObjectiveDraft(BaseModel):
     unit_expr: str = "1"
     hypervolume_ref: float = 0.0
     target_value: float | None = None
+    definition_expr: str | None = Field(
+        default=None, max_length=400,
+        description=("Optional exact formula defining this objective metric when the goal states one explicitly "
+                     "(e.g. 'M^2 * R_n' or '(T_base - T_in) / Q_heat'). Must have exactly this objective's unit_expr."))
 
 
 class ConstraintDraft(BaseModel):
@@ -168,12 +172,29 @@ class ConstraintDraft(BaseModel):
         description=("Symbolic right-hand side instead of a constant: an infix expression over the design variable "
                      "names, locked constant names and component output names, e.g. '1 - 0.075*(M_0 - 1)^1.35'. It must "
                      "have exactly the constraint's own unit_expr."))
+    definition_expr: str | None = Field(
+        default=None, max_length=400,
+        description=("Optional exact formula defining metric_port when the goal states one explicitly. Must have "
+                     "exactly this constraint's unit_expr."))
 
     @model_validator(mode="after")
     def _exactly_one_rhs(self) -> "ConstraintDraft":
         if (self.threshold is None) == (self.rhs_expr is None):
             raise ValueError("give exactly one of threshold or rhs_expr")
         return self
+
+
+class GoverningEquationDraft(BaseModel):
+    """An explicit user-stated physical equality `lhs_expr = rhs_expr` to lock into TaskSpec."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    equation_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,47}$")
+
+    _norm_equation_id = field_validator("equation_id", mode="before")(normalize_label_id)
+    description: str = Field(default="", max_length=400)
+    lhs_expr: str = Field(..., max_length=400)
+    rhs_expr: str = Field(..., max_length=400)
+    unit_expr: str = "1"
+    rel_tolerance: float = Field(default=1e-4, gt=0.0, le=0.05)
 
 
 class ConstantDraft(BaseModel):
@@ -194,6 +215,7 @@ class TaskSpecDraft(BaseModel):
     objectives: tuple[ObjectiveDraft, ...] = Field(..., min_length=1)
     constraints: tuple[ConstraintDraft, ...] = ()
     global_constants: tuple[ConstantDraft, ...] = ()
+    governing_equations: tuple[GoverningEquationDraft, ...] = ()
 
 
 class TaskSpecDelta(BaseModel):
@@ -213,4 +235,6 @@ class TaskSpecDelta(BaseModel):
     remove_objectives: tuple[str, ...] = ()
     set_constraints: tuple[ConstraintDraft, ...] = ()
     remove_constraints: tuple[str, ...] = ()
+    set_governing_equations: tuple[GoverningEquationDraft, ...] = ()
+    remove_governing_equations: tuple[str, ...] = ()
     rationale: str = Field(default="", max_length=600)

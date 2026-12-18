@@ -11,31 +11,29 @@ __all__ = ["q7", "draft_to_task_spec", "validate_symbolic_constraints", "case_co
            "FRACTIONAL_DIMENSION_HINT"]
 
 FRACTIONAL_DIMENSION_HINT = (
-    "the lock represents SI dimensions as INTEGER exponents; a constant with a fractional exponent (for example "
-    "kg^0.5*m^-1) cannot be locked as written. Fold it into the expression where it is used: declare one locked constant "
-    "that already contains the root (for example k_ref = k*sqrt(rho_ref/1 m), with an integer-dimension unit) and use "
-    "that product instead of the bare constant")
+    "exact rational SI exponents (for example kg^(1/2)*m^(-1)) are supported; write fractional powers in unit labels "
+    "with explicit rational exponents such as kg^(1/2)/m")
 
 
-def q7(unit: str) -> tuple[int, int, int, int, int, int, int]:
-    """Parse an SI unit string into an integer Q^7 dimension exponent tuple."""
+def q7(unit: str) -> Any:
+    """Parse an SI unit string into a normalized Q^7 dimension tuple (int for integers, (num, den) for rationals)."""
     from hypo_verify.ir.units import UnitError, parse_unit
+    from ..schemas.task_spec import normalize_q7
 
     try:
         dim = parse_unit(unit).dim
     except (UnitError, ValueError) as exc:
         raise ConfigError("TASK_UNIT_UNPARSEABLE", f"{unit!r}: {exc}") from exc
-    if any(getattr(d, "denominator", 1) != 1 for d in dim):
-        raise ConfigError("TASK_UNIT_FRACTIONAL_DIMENSION", f"{unit}: {FRACTIONAL_DIMENSION_HINT}")
-    return tuple(int(d) for d in dim)  # type: ignore[return-value]
+    return normalize_q7(dim)
 
 
 def validate_symbolic_constraints(task: Any) -> None:
-    """Fail-closed lock-time check of every symbolic `rhs_expr`."""
-    from ..composition.rhs_expr import RhsError, validate_rhs_for_task
+    """Fail-closed lock-time check of every symbolic `rhs_expr`, `definition_expr`, and `governing_equations` entry."""
+    from ..composition.rhs_expr import RhsError, validate_definitions_for_task, validate_rhs_for_task
 
     try:
         validate_rhs_for_task(task)
+        validate_definitions_for_task(task)
     except RhsError as exc:
         raise ConfigError(exc.code, exc.message) from exc
 
@@ -78,13 +76,18 @@ def _draft_numbers(draft: Any) -> list[float]:
     vals += [c.value for c in draft.global_constants]
     for o in draft.objectives:
         vals += [v for v in (o.target_value, o.hypervolume_ref) if v is not None]
+        for m in re.finditer(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", getattr(o, "definition_expr", None) or ""):
+            vals.append(float(m.group(0)))
     for k in draft.constraints:
         if k.threshold is not None:
             vals.append(k.threshold)
-        for m in re.finditer(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", k.rhs_expr or ""):
-            vals.append(float(m.group(0)))
-        for m in re.finditer(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", k.description or ""):
-            vals.append(float(m.group(0)))
+        for text in (k.rhs_expr or "", k.description or "", getattr(k, "definition_expr", None) or ""):
+            for m in re.finditer(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", text):
+                vals.append(float(m.group(0)))
+    for eq in getattr(draft, "governing_equations", ()) or ():
+        for text in (eq.lhs_expr or "", eq.rhs_expr or "", eq.description or ""):
+            for m in re.finditer(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", text):
+                vals.append(float(m.group(0)))
     return [abs(float(v)) for v in vals if v is not None and math.isfinite(float(v))]
 
 
@@ -127,6 +130,10 @@ def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
     problems: list[str] = []
     consumed: list[tuple[int, int]] = []
     for m in _FRACTION_RE.finditer(text):
+        prefix = text[max(0, m.start() - 3):m.start()]
+        if "^(" in prefix or "^" in prefix[-1:]:
+            consumed.append(m.span())
+            continue
         a, b = float(m.group(1)), float(m.group(2))
         consumed.append(m.span())
         if b != 0 and not preserved(a / b, None):
@@ -155,12 +162,24 @@ def draft_to_task_spec(
 ) -> Any:
     """Deterministically lock a TaskSpecDraft: exact SI signatures via unit algebra, sealed under 0x10."""
     from ..composition.system_ir import lock_task_spec
-    from ..schemas.task_spec import DesignVariableSpec, ObjectiveSpec, SystemConstraintSpec
+    from ..schemas.task_spec import DesignVariableSpec, GoverningEquationSpec, ObjectiveSpec, SystemConstraintSpec
 
     _check_case_uniqueness(draft)
     for dv in draft.design_variables:
         if not (math.isfinite(dv.lo) and math.isfinite(dv.hi) and dv.lo < dv.hi):
             raise ConfigError("TASK_DESIGN_BOX_INVALID", dv.name)
+    gov_eqs = tuple(
+        GoverningEquationSpec(
+            equation_id=eq.equation_id,
+            description=eq.description,
+            lhs_expr=eq.lhs_expr.strip(),
+            rhs_expr=eq.rhs_expr.strip(),
+            unit_expr=eq.unit_expr,
+            si_dim_q7=q7(eq.unit_expr),
+            rel_tolerance=eq.rel_tolerance,
+        )
+        for eq in (getattr(draft, "governing_equations", ()) or ())
+    )
     task = lock_task_spec(
         task_id=draft.task_id,
         raw_goal_text=goal_text[:4000],
@@ -179,6 +198,7 @@ def draft_to_task_spec(
                 unit_expr=o.unit_expr,
                 target_value=o.target_value,
                 hypervolume_ref=o.hypervolume_ref,
+                definition_expr=(o.definition_expr.strip() if getattr(o, "definition_expr", None) else None),
             )
             for o in draft.objectives
         ),
@@ -190,11 +210,13 @@ def draft_to_task_spec(
                 comparator=k.comparator,
                 threshold=k.threshold,
                 rhs_expr=(k.rhs_expr.strip() if k.rhs_expr else None),
+                definition_expr=(k.definition_expr.strip() if getattr(k, "definition_expr", None) else None),
                 unit_expr=k.unit_expr,
                 si_dim_q7=q7(k.unit_expr),
             )
             for k in draft.constraints
         ),
+        governing_equations=gov_eqs,
         physics_profile=physics_profile,
         epistemic_scope=epistemic_scope,
         shbt_pack_blake3=shbt_pack_blake3,

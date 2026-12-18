@@ -18,7 +18,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
-from ..schemas.system_ir import SlotRole, SystemModelIR
+from ..composition.rhs_expr import eval_rhs_ast, rhs_ast, rhs_symbols
+from ..composition.slot_roles import is_producing_port
+from ..schemas.system_ir import CONSTRAINT, OBJECTIVE, SlotRole, SystemModelIR
 from ..schemas.task_spec import ConservationLawCheck, TaskSpec
 from ..sim.cargo_driver import build_simulator, run_simulator
 from ..sim.differential import DifferentialReport, SplitMix64, differential_check
@@ -26,10 +28,12 @@ from ..sim.py_oracle import write_oracle
 from .gate_l1_static import LevelResult
 
 __all__ = ["L3Outcome", "check_l3", "lhs_points", "probe", "observable_discrepancy", "conservation_residuals",
-           "monotonicity_violations", "DISCREPANCY_TOL", "MASS_BALANCE_TOL", "N_PROBES"]
+           "monotonicity_violations", "metric_definition_mismatches", "governing_equation_mismatches",
+           "DISCREPANCY_TOL", "DEFINITION_EQUIV_TOL", "MASS_BALANCE_TOL", "N_PROBES"]
 
 N_PROBES = 64
 DISCREPANCY_TOL = 0.02
+DEFINITION_EQUIV_TOL = 1e-3
 MASS_BALANCE_TOL = 1e-9
 _FD_REL_STEP = 1e-6
 
@@ -73,6 +77,108 @@ def _value(res: dict[str, Any], ref: str) -> float:
 
 def _design_dict(ir: SystemModelIR, pt: Sequence[float]) -> dict[str, float]:
     return {d.name: float(x) for d, x in zip(ir.design_variables, pt)}
+
+
+def _probe_env(ir: SystemModelIR, pt: Sequence[float], r: dict[str, Any]) -> dict[str, float]:
+    """Build symbol -> float environment for one converged probe point (constants, design vars, unique outputs)."""
+    env: dict[str, float] = {n: float(v[0]) for n, v in ir.global_constants.items()}
+    env.update(_design_dict(ir, pt))
+    port_counts: dict[str, int] = {}
+    port_vals: dict[str, float] = {}
+    for c in ir.components:
+        for p in c.ports:
+            if is_producing_port(p.role):
+                ref = f"{c.component_id}.{p.name}"
+                val = _value(r, ref)
+                if math.isfinite(val):
+                    env[ref] = val
+                    port_counts[p.name] = port_counts.get(p.name, 0) + 1
+                    port_vals[p.name] = val
+    for pname, count in port_counts.items():
+        if count == 1 and pname not in env:
+            env[pname] = port_vals[pname]
+    return env
+
+
+def metric_definition_mismatches(task: TaskSpec, ir: SystemModelIR, points, results,
+                                 *, tol: float = DEFINITION_EQUIV_TOL) -> list[dict[str, Any]]:
+    """Verify every bound objective/constraint carrying a locked definition_expr matches it across the LHS probes."""
+    wire_to_obj = {w.dst_port: w for w in ir.wires if w.dst_component == OBJECTIVE}
+    wire_to_con = {w.dst_port: w for w in ir.wires if w.dst_component == CONSTRAINT}
+    checks: list[tuple[str, str, str, Any]] = []
+    for o in task.objectives:
+        if o.definition_expr and o.objective_id in wire_to_obj:
+            checks.append(("objective", o.objective_id, o.definition_expr, wire_to_obj[o.objective_id]))
+    for k in task.constraints:
+        if k.definition_expr and k.constraint_id in wire_to_con:
+            checks.append(("constraint", k.constraint_id, k.definition_expr, wire_to_con[k.constraint_id]))
+    if not checks:
+        return []
+    failures: list[dict[str, Any]] = []
+    for kind, mid, expr_text, wire in checks:
+        ast = rhs_ast(expr_text)
+        syms = rhs_symbols(expr_text)
+        worst_rel, worst_wit, worst_pair = 0.0, None, None
+        for pt, r in zip(points, results):
+            if r.get("status") not in (None, "CertifiedInDomain", "UnverifiedExtrapolation", "OK"):
+                continue
+            env = _probe_env(ir, pt, r)
+            if not all(s in env for s in syms):
+                continue
+            expected = eval_rhs_ast(ast, env)
+            if kind == "objective":
+                actual = _value(r, mid)
+            else:
+                src_ref = f"{wire.src_component}.{wire.src_port}" if not wire.src_component.startswith("$") else wire.src_port
+                raw_actual = env.get(src_ref, _value(r, src_ref))
+                actual = wire.unit_scale * raw_actual + wire.unit_offset if math.isfinite(raw_actual) else math.nan
+            if not (math.isfinite(actual) and math.isfinite(expected)):
+                continue
+            rel = abs(actual - expected) / max(abs(expected), 1e-12)
+            if rel > worst_rel:
+                worst_rel = rel
+                worst_pair = (actual, expected)
+                worst_wit = {**_design_dict(ir, pt), f"actual_{mid}": actual, f"expected_{mid}": expected}
+        if worst_rel > tol and worst_pair is not None:
+            failures.append({
+                "kind": kind, "metric_id": mid, "definition_expr": expr_text,
+                "actual": worst_pair[0], "expected": worst_pair[1],
+                "max_rel_discrepancy": worst_rel, "tolerance": tol, "witness": worst_wit,
+            })
+    return failures
+
+
+def governing_equation_mismatches(task: TaskSpec, ir: SystemModelIR, points, results) -> list[dict[str, Any]]:
+    """Verify every locked governing_equations equality lhs_expr == rhs_expr on converged LHS probe states."""
+    eqs = getattr(task, "governing_equations", ()) or ()
+    if not eqs:
+        return []
+    failures: list[dict[str, Any]] = []
+    for eq in eqs:
+        lhs_ast, rhs_node = rhs_ast(eq.lhs_expr), rhs_ast(eq.rhs_expr)
+        syms = rhs_symbols(eq.lhs_expr) | rhs_symbols(eq.rhs_expr)
+        worst_rel, worst_wit, worst_pair = 0.0, None, None
+        for pt, r in zip(points, results):
+            if r.get("status") not in (None, "CertifiedInDomain", "UnverifiedExtrapolation", "OK"):
+                continue
+            env = _probe_env(ir, pt, r)
+            if not all(s in env for s in syms):
+                continue
+            lv, rv = eval_rhs_ast(lhs_ast, env), eval_rhs_ast(rhs_node, env)
+            if not (math.isfinite(lv) and math.isfinite(rv)):
+                continue
+            rel = abs(lv - rv) / max(abs(lv), abs(rv), 1e-12)
+            if rel > worst_rel:
+                worst_rel = rel
+                worst_pair = (lv, rv)
+                worst_wit = {**_design_dict(ir, pt), "lhs": lv, "rhs": rv}
+        if worst_rel > eq.rel_tolerance and worst_pair is not None:
+            failures.append({
+                "equation_id": eq.equation_id, "lhs_expr": eq.lhs_expr, "rhs_expr": eq.rhs_expr,
+                "lhs": worst_pair[0], "rhs": worst_pair[1],
+                "max_rel_residual": worst_rel, "tolerance": eq.rel_tolerance, "witness": worst_wit,
+            })
+    return failures
 
 
 def _overlaps(ir: SystemModelIR, candidate_id: str) -> list[tuple[str, str, str]]:
@@ -202,6 +308,29 @@ def check_l3(ir: SystemModelIR, candidate_id: str, task: TaskSpec, *, build_dir:
                                  f"{worst['candidate']} vs {worst['active']}: {a - b:+.6g} ({disc:+.2%}) at "
                                  + ", ".join(f"{k}={v:.6g}" for k, v in wit.items() if "." not in k),
                                  {"profile": profile, "absolute_discrepancy": a - b})
+        return out
+    def_fail = metric_definition_mismatches(task, ir, points, results)
+    if def_fail:
+        worst = max(def_fail, key=lambda f: f["max_rel_discrepancy"])
+        out.worst_witness = worst["witness"]
+        out.result = LevelResult(
+            False, "L3_METRIC_DEFINITION_MISMATCH",
+            f"{worst['kind']} {worst['metric_id']} computed {worst['actual']:.6g} vs locked definition "
+            f"'{worst['definition_expr']}' = {worst['expected']:.6g} (rel err {worst['max_rel_discrepancy']:.2%})",
+            {"failures": def_fail[:8], "witness": worst["witness"]},
+        )
+        return out
+    gov_fail = governing_equation_mismatches(task, ir, points, results)
+    if gov_fail:
+        worst = max(gov_fail, key=lambda f: f["max_rel_residual"])
+        out.worst_witness = worst["witness"]
+        out.result = LevelResult(
+            False, "L3_GOVERNING_EQUATION_MISMATCH",
+            f"governing equation {worst['equation_id']} ('{worst['lhs_expr']} = {worst['rhs_expr']}') residual "
+            f"{worst['max_rel_residual']:.3g} > {worst['tolerance']:.3g} (lhs={worst['lhs']:.6g}, rhs={worst['rhs']:.6g}); "
+            "solve the exact equality (e.g. FIXED_POINT_STABILITY) rather than a loose envelope",
+            {"failures": gov_fail[:8], "witness": worst["witness"]},
+        )
         return out
     if cons_fail:
         worst = max(cons_fail, key=lambda f: f["residual"] - f["tolerance"])

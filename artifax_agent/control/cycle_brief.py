@@ -76,10 +76,17 @@ def block_a(task: TaskSpec) -> str:
                                                    for d in task.design_variables))
     lines.append("Objectives: " + "; ".join(
         f"{o.objective_id}: {o.direction} {o.metric_port} [{o.unit_expr}]"
+        + (f" := {o.definition_expr}" if o.definition_expr else "")
         + (f", target {o.target_value:.6g}" if o.target_value is not None else "") for o in task.objectives))
     if task.constraints:
-        lines.append("Hard constraints: " + "; ".join(f"{k.constraint_id}: {k.metric_port} {k.comparator} "
-                                                      f"{k.rhs_label()} {k.unit_expr}" for k in task.constraints))
+        lines.append("Hard constraints: " + "; ".join(
+            f"{k.constraint_id}: {k.metric_port}"
+            + (f" (:= {k.definition_expr})" if k.definition_expr else "")
+            + f" {k.comparator} {k.rhs_label()} {k.unit_expr}" for k in task.constraints))
+    if getattr(task, "governing_equations", ()):
+        lines.append("Locked governing equalities (MUST be satisfied identically, e.g. via FIXED_POINT_STABILITY): "
+                     + "; ".join(f"{eq.equation_id}: {eq.lhs_expr} = {eq.rhs_expr} [{eq.unit_expr}]"
+                                 for eq in task.governing_equations))
     if task.global_constants:
         lines.append("Locked constants: " + "; ".join(f"{n} = {v[0]:.10g} {v[1]}"
                                                       for n, v in sorted(task.global_constants.items())))

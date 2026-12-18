@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import blake3
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from ..storage.sealing import canonical_json
 from . import ART
@@ -50,6 +50,14 @@ class InheritedContext(BaseModel):
     vault_receipts: list[dict[str, Any]] = Field(default_factory=list)
     design_hints: dict[str, float] = Field(default_factory=dict)
     parent_task_spec: dict[str, Any] | None = None  # the parent's sealed TaskSpec: the base of a structured revision delta
+    reusable_forms: list[dict[str, Any]] = Field(default_factory=list)  # parent Mode B forms for zero-LLM child re-certification
+
+    @model_serializer(mode="wrap")
+    def _canonical(self, handler: Any) -> dict[str, Any]:
+        out = handler(self)
+        if not out.get("reusable_forms"):
+            out.pop("reusable_forms", None)
+        return out
 
 
 class LineageVerification(BaseModel):
@@ -230,6 +238,43 @@ def build_inherited_context(
                     }
                 )
 
+        reusable_forms: list[dict[str, Any]] = []
+        if include_model and ir is not None and ir.components:
+            active_comp_map = {c.component_id: c for c in ir.components}
+            try:
+                prows = db.query(
+                    "SELECT proposal_json FROM cycles WHERE run_id=? AND committed_digest IS NOT NULL "
+                    "AND proposal_json IS NOT NULL ORDER BY cycle_id ASC",
+                    (rid,),
+                )
+            except Exception:
+                prows = []
+            seen_ids: set[str] = set()
+            for pr in prows:
+                try:
+                    p = json.loads(pr["proposal_json"])
+                except (ValueError, TypeError):
+                    continue
+                cid = str(p.get("candidate_component_id") or "")
+                form = p.get("structured_target_form")
+                if (
+                    cid in active_comp_map
+                    and cid not in seen_ids
+                    and p.get("falsum_mode") == "MODE_B_STRUCTURED"
+                    and isinstance(form, dict)
+                    and isinstance(form.get("schema_version"), str)
+                    and ".form." in form["schema_version"]
+                ):
+                    seen_ids.add(cid)
+                    comp = active_comp_map[cid]
+                    reusable_forms.append({
+                        "component_id": cid,
+                        "subsystem_tag": comp.subsystem_tag,
+                        "fidelity_tier": int(comp.fidelity_tier),
+                        "falsum_target_id": str(p.get("falsum_target_id") or "PARAM_SWEEP_UNIVERSAL"),
+                        "structured_target_form": form,
+                    })
+
         ctx = InheritedContext(
             parent_header=header,
             dossier_digest=dossier_digest,
@@ -239,6 +284,7 @@ def build_inherited_context(
             vault_receipts=vault_receipts,
             design_hints=design_hints,
             parent_task_spec=task.model_dump(mode="json"),
+            reusable_forms=reusable_forms,
         )
         return ctx, inherited_context_digest(ctx)
     finally:

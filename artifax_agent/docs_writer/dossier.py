@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -43,6 +44,56 @@ def _f(v: Any) -> str:
         return "n/a" if v is None else str(v)
 
 
+def _ident_to_latex(name: str) -> str:
+    """Format an ASCII identifier for KaTeX: `T_base` -> `T_{\\mathrm{base}}`, `q_aero` -> `q_{\\mathrm{aero}}`."""
+    if "_" not in name:
+        return name
+    head, tail = name.split("_", 1)
+    safe_tail = tail.replace("_", r"\_")
+    return f"{head}_{{\\mathrm{{{safe_tail}}}}}"
+
+
+def _expr_to_latex(expr: str) -> str:
+    """Deterministic ASCII-infix -> valid KaTeX LaTeX (zero eval, safe against pipe/dollar injection)."""
+    s = str(expr or "").strip().replace("$", "").replace("|", r"\vert ").replace("**", "^")
+    # Convert identifiers containing underscores into clean KaTeX subscripts
+    s = re.sub(r"\b([A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)\b", lambda m: _ident_to_latex(m.group(1)), s)
+    s = re.sub(r"\bsqrt\s*\(", r"\\sqrt(", s)
+    s = s.replace("<=", r"\le ").replace(">=", r"\ge ").replace("*", r" \cdot ")
+    # Convert \sqrt(...) with balanced parens to \sqrt{...} when simple
+    out = []
+    i = 0
+    while i < len(s):
+        if s.startswith(r"\sqrt(", i):
+            depth, j = 1, i + 6
+            while j < len(s) and depth > 0:
+                if s[j] == "(":
+                    depth += 1
+                elif s[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth == 0:
+                out.append(r"\sqrt{" + s[i + 6:j - 1] + "}")
+                i = j
+                continue
+        out.append(s[i])
+        i += 1
+    s = "".join(out)
+    # Wrap multi-char exponents like ^1.35 or ^(-1) in braces for KaTeX
+    s = re.sub(r"\^([0-9]+(?:\.[0-9]+)?)", r"^{\1}", s)
+    return s
+
+
+def _ast_to_infix(node: Mapping[str, Any]) -> str:
+    """Render an invar.expr.v1 dict AST to readable ASCII infix for the dossier."""
+    from hypo_verify.ir.expr_ast import render_expr
+    from ..composition.system_ir import expr_of
+    try:
+        return render_expr(expr_of(node))
+    except Exception:
+        return ""
+
+
 def render_dossier(d: DossierData) -> str:
     t = d.task
     certified = bool(d.verdict and d.verdict.endswith("_CERTIFIED"))
@@ -75,10 +126,16 @@ def render_dossier(d: DossierData) -> str:
     for dv in t.design_variables:
         out.append(f"| design variable | {dv.name} | [{_f(dv.lo)}, {_f(dv.hi)}] {dv.unit_expr} |")
     for o in t.objectives:
-        out.append(f"| objective | {o.objective_id} | {o.direction} {o.metric_port} [{o.unit_expr}] |")
+        def_part = f" (${_expr_to_latex(o.metric_port)} = {_expr_to_latex(o.definition_expr)}$)" if o.definition_expr else ""
+        out.append(f"| objective | {o.objective_id} | {o.direction} {o.metric_port} [{o.unit_expr}]{def_part} |")
     for k in t.constraints:
-        out.append(f"| hard constraint | {k.constraint_id} | {k.metric_port} {k.comparator} {k.rhs_label()} "
+        def_part = f" (${_expr_to_latex(k.metric_port)} = {_expr_to_latex(k.definition_expr)}$)" if k.definition_expr else ""
+        rhs_part = f"${_expr_to_latex(k.rhs_expr)}$" if k.rhs_expr is not None else k.rhs_label()
+        out.append(f"| hard constraint | {k.constraint_id} | {k.metric_port}{def_part} {k.comparator} {rhs_part} "
                    f"{k.unit_expr} |")
+    for eq in getattr(t, "governing_equations", ()) or ():
+        out.append(f"| governing equation | {eq.equation_id} | "
+                   f"${_expr_to_latex(eq.lhs_expr)} = {_expr_to_latex(eq.rhs_expr)}$ [{eq.unit_expr}] |")
     for n, v in sorted(t.global_constants.items()):
         out.append(f"| locked constant | {n} | {_f(v[0])} {v[1]} |")
     out += ["", "## 3. Active Verified Subsystem Graph and Vault Receipts", ""]
@@ -94,6 +151,28 @@ def render_dossier(d: DossierData) -> str:
             run, man = d.vault_receipts.get(c.component_id, (c.provenance.vault_run_id, c.provenance.vault_manifest_blake3))
             out.append(f"| {c.component_id} | {c.subsystem_tag} | {int(c.fidelity_tier)} | {c.program_kind.value} | "
                        f"{ins or '-'} | {outs or '-'} | `{run}` | `{man[:16]}` |")
+        eq_lines: list[str] = []
+        for c in d.ir.components:
+            for eq in c.equations:
+                kind = eq.get("kind")
+                if kind == "assign" and eq.get("expr"):
+                    rhs = _ast_to_infix(eq["expr"])
+                    if rhs:
+                        eq_lines.append(f"- `{c.component_id}`: ${_expr_to_latex(str(eq.get('target', '')))} = {_expr_to_latex(rhs)}$")
+                elif kind == "residual" and eq.get("expr"):
+                    body = _ast_to_infix(eq["expr"])
+                    if body:
+                        eq_lines.append(f"- `{c.component_id}` (implicit `{eq.get('unknown', '')}`): $0 = {_expr_to_latex(body)}$")
+                elif kind == "ode" and eq.get("rate"):
+                    rate = _ast_to_infix(eq["rate"])
+                    if rate:
+                        st = _expr_to_latex(str(eq.get("state", "")))
+                        ts = _expr_to_latex(str(eq.get("time_symbol", "t")))
+                        eq_lines.append(f"- `{c.component_id}` (ODE): $\\frac{{d{st}}}{{d{ts}}} = {_expr_to_latex(rate)}$")
+        if eq_lines:
+            out.append("")
+            out.append("Certified laws:")
+            out.extend(eq_lines)
         out.append("")
         out.append("Wiring: " + "; ".join(f"{w.src_component}.{w.src_port} -> {w.dst_component}.{w.dst_port}"
                                           + (f" (x{_f(w.unit_scale)} +{_f(w.unit_offset)})"

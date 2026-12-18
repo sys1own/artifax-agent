@@ -4,9 +4,9 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .task_spec import Q7, DesignVariableSpec, ObjectiveSpec, SystemConstraintSpec
+from .task_spec import Q7, DesignVariableSpec, ObjectiveSpec, SystemConstraintSpec, normalize_q7
 
 __all__ = [
     "SlotRole", "ProgramKind", "FidelityTier", "PortSpec", "ComponentProvenance", "CertifiedComponent", "PortWire",
@@ -50,6 +50,11 @@ class PortSpec(BaseModel):
     domain_lo: float | None = None
     domain_hi: float | None = None
     default_value: float | None = None
+
+    @field_validator("si_dim_q7", mode="before")
+    @classmethod
+    def _norm_q7(cls, v: Any) -> Q7:
+        return normalize_q7(v)
 
 
 class ComponentProvenance(BaseModel):
@@ -137,6 +142,13 @@ class SystemModelIR(BaseModel):
     constraints: tuple[SystemConstraintSpec, ...]
     execution_plan: tuple[SccExecutionBlock, ...] = ()
     model_blake3: str = Field(..., pattern=r"^[0-9a-f]{64}$")  # Tag 0x11
+
+    @field_validator("global_constants", mode="before")
+    @classmethod
+    def _norm_gc_q7(cls, v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: (float(val[0]), str(val[1]), normalize_q7(val[2])) for k, val in v.items()}
+        return v
 
     def get_component(self, component_id: str) -> CertifiedComponent | None:
         return next((c for c in self.components if c.component_id == component_id), None)

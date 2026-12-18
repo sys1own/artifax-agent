@@ -53,15 +53,17 @@ _PER_FORM = {
         "= 'there is a point'. Leave `extrema` empty unless the claim is a global maximum/minimum."),
     "invar.form.fixed_point.v1": (
         "FixedPointStabilityForm (existence of a STABLE equilibrium of an implicit algebraic balance): `unknowns` = the "
-        "solved quantity {name, unit, low, high} with a physically sound bracket; `balances` = one per unknown "
-        "{unknown, kind, expr}. 'zero_balance' reads 0 = expr with expr the NET RATE of the unknown (inflow minus outflow, "
-        "so d expr/d unknown < 0 at a stable root) and expr MUST carry exactly the unknown's own unit: divide a power or "
-        "force balance by the coefficient that converts it to that unit (e.g. Q/(h*A) - (T_s - T_a) - eps*sigma*(T_s^4 - "
-        "T_a^4)/h for a temperature in K). 'fixed_point_map' reads unknown = expr in the unknown's unit. Every other "
-        "quantity is a `parameters` entry with a fixed value, except a design input the claim sweeps, which goes in "
-        "`searched` {name, unit, low, high}. `conditions` = ONE comparison on the unknown against a plain number; "
-        "`source_quote` = 'For every <input> in [lo, hi] <unit> there is a stable equilibrium <u> in [lo, hi] <unit> with "
-        "<u> <op> <bound>' (drop the 'For every' clause when nothing is searched)."),
+        "solved quantity {name, unit, low, high} with a physically sound bracket (strictly wider than the claim bound so "
+        "the claim is non-tautological); `balances` = one per unknown {unknown, kind, expr}. 'zero_balance' reads 0 = "
+        "expr with expr the NET RATE of the unknown (inflow minus outflow, so d expr/d unknown < 0 at a stable root) and "
+        "expr MUST carry exactly the unknown's own unit: divide a power or flux balance by the linear conductance/"
+        "coefficient that converts it to that unit, and when the unknown's magnitude exceeds ~100 (e.g. temperature in K "
+        "or pressure in Pa), multiply the balance by a dimensionless scale such as 0.001 so float64 residual reaches "
+        "1e-13 (e.g. 0.001 * ((q_aero - eps*sigma*T_wall^4)*thick_w/k_w - (T_wall - T_c))). 'fixed_point_map' reads "
+        "unknown = expr in the unknown's unit. Every other quantity is a `parameters` entry with a fixed value, except a "
+        "design input the claim sweeps, which goes in `searched` {name, unit, low, high}. `conditions` = ONE comparison "
+        "on the unknown against a plain number; `source_quote` = 'For every <input> in [lo, hi] <unit> there is a stable "
+        "equilibrium <u> in [lo, hi] <unit> with <u> <op> <bound>' (drop the 'For every' clause when nothing is searched)."),
     "invar.form.boundary.v1": (
         "BoundaryClaimForm: `swept` = the one parameter whose critical value is located {name, unit, low, high}; "
         "`requirement` = the single condition {lhs, op, rhs} whose threshold crossing is sought; `report` lists "
@@ -204,7 +206,19 @@ def _fastpath_dry_run(form: dict[str, Any], *, refutation_ok: bool = False) -> s
                     "move every other quantity to `parameters` with its fixed value, and make the claim a comparison on "
                     "one formula that uses every searched input")
         detail = _planning_detail(raw)
-        if "exact rational exponent" in f"{why} {detail}":
+        combined = f"{why} {detail}"
+        if "DERIVED_DOMAIN_UNBOUNDED" in combined:
+            return ("the verifier could not bound an intermediate formula (DERIVED_DOMAIN_UNBOUNDED): keep every "
+                    "denominator strictly positive on the searched box (avoid subtracting quantities that can cancel to 0), "
+                    "keep expressions simple over the searched inputs, and verify every searched box bound is finite and positive")
+        if "E_DIMENSIONAL_MISMATCH" in combined:
+            return (f"dimensional mismatch ({detail or why}): check that every formula's declared `unit` matches the "
+                    "exact SI dimension of its expression and that added/subtracted/compared terms share the same unit")
+        if "NEWTON_CENTER_NOT_CONVERGED" in combined:
+            return ("the fixed-point Newton solver hit the float64 residual floor (NEWTON_CENTER_NOT_CONVERGED): multiply "
+                    "the zero_balance expression by a small dimensionless factor (for example 0.001 * (...)) so the "
+                    "residual magnitude is O(1) and converges below 1e-13 while keeping the exact same root and SI unit")
+        if "exact rational exponent" in combined:
             return ("the verifier could not certify this form (dimensional power requires an exact rational exponent): "
                     "write the exponent as a literal decimal number inside the expression (x^1.35), not a named parameter "
                     "or an expression, and make sure the base of the power is dimensionless unit '1'")

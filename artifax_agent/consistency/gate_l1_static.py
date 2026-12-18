@@ -48,7 +48,7 @@ def exact_unit_conversion(src_unit: str, dst_unit: str) -> tuple[Fraction, Fract
     return Fraction(s.scale) / Fraction(d.scale), (s_off - d_off) / Fraction(d.scale)
 
 
-def _endpoint_unit(ir: SystemModelIR, comp: str, port: str) -> tuple[str, tuple[int, ...]] | None:
+def _endpoint_unit(ir: SystemModelIR, comp: str, port: str) -> tuple[str, tuple[Any, ...]] | None:
     if comp == DESIGN_VAR:
         dv = next((d for d in ir.design_variables if d.name == port), None)
         return (dv.unit_expr, tuple(dv.si_dim_q7)) if dv else None
@@ -131,7 +131,9 @@ def check_l1(ir: SystemModelIR, candidate_id: str, *, supersedes: str | None = N
         return LevelResult(False, "L1_UNBOUND_PINNED_PARAMETER", pinned[0].message(),
                            {"parameters": [f"{i.component_id}.{i.name}" for i in pinned]})
     symbolic = [k for k in ir.constraints if k.rhs_expr is not None]
-    if symbolic:
+    has_defs = any(o.definition_expr for o in ir.objectives) or any(k.definition_expr for k in ir.constraints)
+    if symbolic or has_defs:
+        from ..composition.rhs_expr import check_definition_expr
         units = symbol_units_from_task(ir, ir.components)
         for k in symbolic:
             try:
@@ -140,6 +142,22 @@ def check_l1(ir: SystemModelIR, candidate_id: str, *, supersedes: str | None = N
             except RhsError as exc:
                 return LevelResult(False, exc.code if exc.code.startswith("L1_") else "L1_UNIT_DIMENSION_MISMATCH",
                                    exc.message, {"constraint": k.constraint_id})
+        for o in ir.objectives:
+            if o.definition_expr:
+                try:
+                    if all(sym in units for sym in rhs_symbols(o.definition_expr)):
+                        check_definition_expr(f"objective {o.objective_id}", o.definition_expr, o.unit_expr, units)
+                except RhsError as exc:
+                    return LevelResult(False, exc.code if exc.code.startswith("L1_") else "L1_UNIT_DIMENSION_MISMATCH",
+                                       exc.message, {"objective": o.objective_id})
+        for k in ir.constraints:
+            if k.definition_expr:
+                try:
+                    if all(sym in units for sym in rhs_symbols(k.definition_expr)):
+                        check_definition_expr(f"constraint {k.constraint_id}", k.definition_expr, k.unit_expr, units)
+                except RhsError as exc:
+                    return LevelResult(False, exc.code if exc.code.startswith("L1_") else "L1_UNIT_DIMENSION_MISMATCH",
+                                       exc.message, {"constraint": k.constraint_id})
     if ir.physics_profile != "STANDARD" and (
         ir.physics_profile == "SHBT_EXTENDED" or ir.epistemic_scope == "CONDITIONAL_SHBT_MODEL"
     ):
