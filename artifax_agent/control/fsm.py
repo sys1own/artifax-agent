@@ -31,7 +31,7 @@ from ..schemas.llm_io import (
     AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, WiringIntent,
 )
 from ..schemas.system_ir import (
-    DESIGN_VAR, GLOBAL_CONST, OBJECTIVE, CertifiedComponent, FidelityTier, PortWire, SystemModelIR,
+    CONSTRAINT, DESIGN_VAR, GLOBAL_CONST, OBJECTIVE, CertifiedComponent, FidelityTier, PortWire, SystemModelIR,
 )
 from ..schemas.task_spec import TaskSpec
 from ..sim.cargo_driver import build_simulator, run_simulator
@@ -100,6 +100,7 @@ class ArtifaxFSM:
         for k, v in (("hv_history", []), ("fingerprints", []), ("duplicate_cycles", []), ("certified_bounds", {}),
                      ("examined_upgrades", []), ("empty_streak", 0), ("no_progress", 0), ("contradictions", 0),
                      ("last_opt", None), ("last_sens", []), ("vault_runs", []), ("l3_notes", []),
+                     ("recent_inconclusive", []),
                      ("terminal_reason", ""), ("shbt_frontier_active", False),
                      ("epistemic_scope", task.epistemic_scope), ("shbt_pack_blake3", task.shbt_pack_blake3),
                      ("standard_infeasibility_cert", None)):
@@ -288,9 +289,16 @@ class ArtifaxFSM:
         def check(p: HypothesisProposal) -> str | None:
             if p.addresses_bottleneck_id not in ids:
                 return f"addresses_bottleneck_id must be one of {sorted(ids)}"
-            if p.falsum_mode == "MODE_B_STRUCTURED" and not p.structured_target_form \
-                    and p.hypothesis_intent != "CERTIFY_PHYSICAL_UPPER_BOUND":
-                return "MODE_B_STRUCTURED requires structured_target_form"
+            if p.hypothesis_intent == "CERTIFY_PHYSICAL_UPPER_BOUND" and not any(
+                b.intent == "CERTIFY_PHYSICAL_UPPER_BOUND" for b in bns
+            ):
+                return ("CERTIFY_PHYSICAL_UPPER_BOUND is only valid when a B5 upper-bound bottleneck is present; "
+                        "use NEW_SUBSYSTEM_MODEL")
+            if p.falsum_mode == "MODE_B_STRUCTURED" and p.hypothesis_intent != "CERTIFY_PHYSICAL_UPPER_BOUND":
+                form = p.structured_target_form
+                if not (isinstance(form, dict) and str(form.get("schema_version", "")).startswith("invar.form.")):
+                    return ("MODE_B_STRUCTURED requires structured_target_form with schema_version 'invar.form.*.v1'; "
+                            "use falsum_mode='MODE_A_NL' with a self-contained nl_hypothesis_brief instead")
             if p.falsum_mode == "MODE_A_NL" and not p.nl_hypothesis_brief:
                 return "MODE_A_NL requires nl_hypothesis_brief"
             if p.supersedes_component_id and p.supersedes_component_id not in active:
@@ -305,10 +313,17 @@ class ArtifaxFSM:
         bns = [Bottleneck(**b) for b in self.ctx["bottlenecks"]]
         top = bns[0]
         directive = (f"Address bottleneck {top.bottleneck_id} ({top.intent}). Decide one hypothesis: the target "
-                     "subsystem, a new component id, the exact physical law with every parameter value and SI unit, "
-                     "the input ranges it must hold over, and the claim the verifier should certify (a structured "
-                     "sweep claim for a closed-form law, or a natural-language claim otherwise). Explain why it is "
-                     "physically sound and how it avoids the refuted claims.")
+                     "subsystem, a new component id, the exact physical law written explicitly as output = f(inputs, "
+                     "constants) directly over the locked design variables (no dummy reparameterizations) with every "
+                     "parameter value and SI unit, the input ranges it must hold over, and a self-contained "
+                     "natural-language claim for Mode A verification (MODE_A_NL, unless certifying an upper bound) "
+                     "stating ONE clear inequality (<= or >= against a plain numeric scalar bound, not a chained "
+                     "a <= x <= b) over the input box so the verifier certifies a discovery rather than compute-only. "
+                     "Explain why it is physically sound and how it avoids the refuted claims.")
+        if self.ctx.get("recent_inconclusive"):
+            directive += " PRIOR INCONCLUSIVE ATTEMPTS (change formulation/component): " + " | ".join(
+                self.ctx["recent_inconclusive"][-4:]
+            )
         if self.ctx["exclusion_cards"]:
             directive += " EXCLUDED (already tried or refuted): " + " | ".join(self.ctx["exclusion_cards"])
         brief = self._brief(ir, bns, self.record.phase, directive)
@@ -416,6 +431,12 @@ class ArtifaxFSM:
         self.record.outcome = f"FALSUM_{env.verdict.value}"
         if env.reason_code:
             self.record.notes.append(f"reason {env.reason_code}")
+        if env.verdict == FalsumVerdict.INCONCLUSIVE_UNVERIFIED:
+            why = (env.reason_code or "inconclusive")[:160]
+            self.ctx.setdefault("recent_inconclusive", []).append(
+                f"c{self.cycle_id}:{p.candidate_component_id}:{why}"[:220]
+            )
+            self.ctx["recent_inconclusive"] = self.ctx["recent_inconclusive"][-4:]
         return "EVALUATE_TERMINATION"
 
     def _envelope(self) -> FalsumOutcomeEnvelope:
@@ -487,6 +508,35 @@ class ArtifaxFSM:
                             target_dir=self.target_dir, parent_binary=self._active_binary(ir) if parent_complete else None)
             return self._after_gate(out, cand)
         wires, unresolved = extend_wiring(self.task, ir.components if ir else (), ir.wires if ir else (), cand)
+        # If this candidate specifically addresses an open B1 metric whose symbol name differs (e.g. d_sum vs d_tot)
+        # and the candidate has a unique producing port with the exact Q7 dimension, bind it deterministically.
+        if p.addresses_bottleneck_id.startswith("B1:"):
+            target_mid = p.addresses_bottleneck_id.split(":", 1)[1]
+            wired_m = {(w.dst_component, w.dst_port) for w in wires if w.dst_component in (OBJECTIVE, CONSTRAINT)}
+            for dst_kind, mid, q7 in (
+                [(OBJECTIVE, o.objective_id, None) for o in self.task.objectives]
+                + [(CONSTRAINT, k.constraint_id, tuple(k.si_dim_q7)) for k in self.task.constraints]
+            ):
+                if mid != target_mid or (dst_kind, mid) in wired_m:
+                    continue
+                if q7 is None:
+                    from hypo_verify.ir.units import UnitError, parse_unit
+                    obj = next(o for o in self.task.objectives if o.objective_id == mid)
+                    try:
+                        q7 = tuple(int(d) for d in parse_unit(obj.unit_expr).dim)
+                    except (UnitError, ValueError):
+                        continue
+                matching = [q.name for q in cand.ports if q.role.value in ("OUTPUT_PORT", "OBSERVABLE", "STATE")
+                            and tuple(q.si_dim_q7) == q7]
+                if len(matching) == 1:
+                    wires = tuple(sorted(
+                        list(wires) + [PortWire(
+                            wire_id=f"w_{cand.component_id}_{matching[0]}__{dst_kind.strip('$').lower()}_{mid}",
+                            src_component=cand.component_id, src_port=matching[0],
+                            dst_component=dst_kind, dst_port=mid,
+                        )],
+                        key=lambda w: w.wire_id,
+                    ))
         if unresolved:
             self.diagnostic("WIRING_AMBIGUOUS", {"unresolved": unresolved})
             inv = {"unresolved_ports": unresolved, "candidate_component_id": cand.component_id,

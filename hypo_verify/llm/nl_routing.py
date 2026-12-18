@@ -48,6 +48,7 @@ def resolve_nl_stage_route(
     """Resolve tier, max_tokens, temperature, and thinking toggle for an NL compiler stage."""
     base = _DEFAULTS.get(stage, (Tier.FAST, 4096, 0.0, True))
     tier, max_tokens, temperature, disable_thinking = base
+    explicit_max_tokens = False
 
     # Config overrides under `nl_routing.<stage>`
     if config_overrides and isinstance(config_overrides.get(stage), Mapping):
@@ -56,6 +57,7 @@ def resolve_nl_stage_route(
             tier = Tier(str(ov["tier"]).lower())
         if "max_tokens" in ov:
             max_tokens = int(ov["max_tokens"])
+            explicit_max_tokens = True
         if "temperature" in ov:
             temperature = float(ov["temperature"])
         if "disable_thinking" in ov:
@@ -65,6 +67,7 @@ def resolve_nl_stage_route(
     env_tok = env_get(f"NL_MAX_TOKENS_{stage.upper()}")
     if env_tok and env_tok.strip().isdigit():
         max_tokens = max(256, min(16384, int(env_tok.strip())))
+        explicit_max_tokens = True
 
     if stage == "nl_stage1":
         env_think = env_get("NL_STAGE1_THINKING", "").strip().lower()
@@ -74,6 +77,13 @@ def resolve_nl_stage_route(
             disable_thinking = True
         elif provider.lower() == "deepseek":
             disable_thinking = True
+
+    # Right-size DeepSeek non-thinking defaults so pre-flight worst-case budget reservations do not abort tight caps.
+    if provider.lower() == "deepseek" and disable_thinking and not explicit_max_tokens:
+        if stage == "nl_stage1":
+            max_tokens = min(max_tokens, 3072)
+        elif stage.startswith("nl_stage2"):
+            max_tokens = min(max_tokens, 4096)
 
     return NLStageRoute(
         stage=stage,

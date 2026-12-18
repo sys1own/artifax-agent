@@ -243,7 +243,21 @@ def cmd_run(args: argparse.Namespace) -> int:
                 cur.execute("INSERT INTO runs (run_id, task_lock_digest, task_spec_json, budget_limits_json, fsm_state,"
                             " started_at_utc, updated_at_utc) VALUES (?,?,?,?,?,?,?)",
                             (run_id, "0" * 64, "{}", limits.model_dump_json(), "INIT_LOCK", utc_now(), utc_now()))
-            draft = init_agent.init_lock(goal, {"instructions": "ids lowercase snake_case; SI or derived unit labels"})
+            def _validate_draft(d: Any) -> str | None:
+                try:
+                    draft_to_task_spec(d, goal, physics_profile=profile, epistemic_scope=epistemic_scope,
+                                       shbt_pack_blake3=shbt_pack_digest)
+                except ConfigError as exc:
+                    return f"{exc.code}: {exc.message}"
+                except ValueError as exc:
+                    return str(exc)[:300]
+                return None
+
+            draft = init_agent.init_lock(
+                goal,
+                {"instructions": "ids lowercase snake_case; SI or derived unit labels like 'm', 'm^2', 'K', 'W', 'W/(m^2*K)', '1'"},
+                validate=_validate_draft,
+            )
             task = draft_to_task_spec(draft, goal, physics_profile=profile, epistemic_scope=epistemic_scope,
                                       shbt_pack_blake3=shbt_pack_digest)
         with db.begin_immediate() as cur:
@@ -292,7 +306,26 @@ def _verify_resume_integrity(ws: Path, db: Any, row: Any) -> None:
         raise IntegrityError("DOSSIER_EDITED_OUT_OF_BAND", "DESIGN_DOSSIER.md differs from its sealed digest")
 
 
+def _merge_resume_limits(existing_json: str, args: argparse.Namespace) -> tuple[BudgetLimits, bool]:
+    base = BudgetLimits.model_validate_json(existing_json).model_dump()
+    changed = False
+    for flag, field_name in (("max_cost_usd", "max_cost_usd"), ("max_cycles", "max_cycles"),
+                             ("max_wall_clock_s", "max_wall_clock_s"), ("max_input_tokens", "max_total_input_tokens"),
+                             ("max_output_tokens", "max_total_output_tokens"),
+                             ("max_tokens_per_cycle", "max_tokens_per_cycle")):
+        v = getattr(args, flag, None)
+        if v is not None:
+            base[field_name] = v
+            changed = True
+    try:
+        return BudgetLimits(**base), changed
+    except ValueError as exc:
+        raise ConfigError("BUDGET_LIMITS_INVALID", str(exc)[:200]) from exc
+
+
 def cmd_resume(args: argparse.Namespace) -> int:
+    from .storage.state_db import utc_now
+
     ws = _ws(args)
     art = ws / ART
     pricing = _load_pricing(args.pricing)
@@ -302,6 +335,25 @@ def cmd_resume(args: argparse.Namespace) -> int:
         db = _open_db(ws, read_only=False)
         row = _latest_run(db)
         _verify_resume_integrity(ws, db, row)
+        merged_limits, limits_changed = _merge_resume_limits(row["budget_limits_json"], args)
+        reopen_checkpoint = row["fsm_state"] == "BUDGET_EXHAUSTED_CHECKPOINTED"
+        if limits_changed or reopen_checkpoint:
+            ctx = json.loads(row["fsm_context_json"] or "{}")
+            next_state = row["fsm_state"]
+            term = row["terminal_verdict"]
+            if reopen_checkpoint:
+                next_state = "INIT" if int(row["current_cycle"] or 0) == 0 else "DIAGNOSE_SIM_BOTTLENECK"
+                term = None
+                ctx.pop("pending_verdict", None)
+                ctx["terminal_reason"] = ""
+            with db.begin_immediate() as cur:
+                cur.execute(
+                    "UPDATE runs SET budget_limits_json=?, fsm_state=?, fsm_context_json=?, "
+                    "terminal_verdict=?, updated_at_utc=? WHERE run_id=?",
+                    (merged_limits.model_dump_json(), next_state, json.dumps(ctx, sort_keys=True, default=str),
+                     term, utc_now(), row["run_id"]),
+                )
+            row = _latest_run(db)
         fsm, _, gov = _assemble(ws, db, row, args, pricing)
         promoted = gov.recover_orphaned_reservations()
         if promoted:
@@ -348,14 +400,15 @@ def cmd_simulate(args: argparse.Namespace) -> int:
     ir = _active_ir(db, _latest_run(db))
     db.close()
     point = {d.name: 0.5 * (d.lo + d.hi) for d in ir.design_variables}
-    for kv in args.point or ():
-        k, _, v = kv.partition("=")
-        if k not in point:
-            raise ConfigError("UNKNOWN_DESIGN_VARIABLE", k)
-        try:
-            point[k] = float(v)
-        except ValueError as exc:
-            raise ConfigError("BAD_POINT_VALUE", kv) from exc
+    for raw_kv in args.point or ():
+        for kv in (item.strip() for item in raw_kv.split(",") if item.strip()):
+            k, _, v = kv.partition("=")
+            if k not in point:
+                raise ConfigError("UNKNOWN_DESIGN_VARIABLE", k)
+            try:
+                point[k] = float(v)
+            except ValueError as exc:
+                raise ConfigError("BAD_POINT_VALUE", kv) from exc
     target = Path(args.cargo_target_dir).resolve() if args.cargo_target_dir else None
     binary = build_simulator(ir, ws / ART / "sim_workspace" / "cli", target_dir=target).binary
     if args.optimize:
@@ -498,6 +551,15 @@ def _llm_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--cargo-target-dir", help="shared CARGO_TARGET_DIR for simulator builds")
 
 
+def _budget_flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--max-cost-usd", type=float)
+    p.add_argument("--max-cycles", type=int)
+    p.add_argument("--max-wall-clock-s", type=float)
+    p.add_argument("--max-input-tokens", type=int)
+    p.add_argument("--max-output-tokens", type=int)
+    p.add_argument("--max-tokens-per-cycle", type=int)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = _Parser(prog="artifax", description="Closed-loop, budget-governed engineering design agent")
     sub = ap.add_subparsers(dest="command", required=True, parser_class=_Parser)
@@ -515,26 +577,24 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--physics-profile", choices=("standard", "shbt", "auto-frontier"), default="standard",
                    help="physics profile: standard (default, zero SHBT), shbt (opt-in sealed shbt_pack.v1), "
                         "or auto-frontier (standard first, escalates to SHBT only on certified 0x17 infeasibility)")
-    r.add_argument("--max-cost-usd", type=float)
-    r.add_argument("--max-cycles", type=int)
-    r.add_argument("--max-wall-clock-s", type=float)
-    r.add_argument("--max-input-tokens", type=int)
-    r.add_argument("--max-output-tokens", type=int)
-    r.add_argument("--max-tokens-per-cycle", type=int)
+    _budget_flags(r)
     r.set_defaults(func=cmd_run)
 
     rs = sub.add_parser("resume", help="resume the workspace's run from its last committed state")
     ws_flag(rs)
     _llm_flags(rs)
+    _budget_flags(rs)
     rs.set_defaults(func=cmd_resume)
 
     st = sub.add_parser("status", help="read-only JSON status (safe while a run is active)")
     ws_flag(st)
+    st.add_argument("--json", action="store_true", help="emit machine-readable JSON (always enabled)")
     st.set_defaults(func=cmd_status)
 
     sm = sub.add_parser("simulate", help="probe or optimize the active certified simulator")
     ws_flag(sm)
-    sm.add_argument("--point", action="append", metavar="NAME=VALUE", help="design variable value (repeatable)")
+    sm.add_argument("--point", "--params", dest="point", action="append", metavar="NAME=VALUE",
+                    help="design variable value (repeatable or comma-separated)")
     sm.add_argument("--optimize", action="store_true", help="run the multi-objective optimizer instead of a probe")
     sm.add_argument("--seed", type=int, default=20260101)
     sm.add_argument("--cargo-target-dir")
@@ -553,6 +613,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from .control.llm_agent import TranslationFailed
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
@@ -562,6 +623,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BudgetExceededAbort as exc:  # only reachable before the FSM exists (INIT_LOCK); the FSM checkpoints itself
         _err(f"budget cap reached on axis {exc.axis} before the TaskSpec was locked")
         return int(ExitCode.EXIT_BUDGET_EXHAUSTED)
+    except TranslationFailed as exc:
+        _err(f"translation failed at {exc.step}: {exc.error[:300]}")
+        return int(ExitCode.EXIT_STALLED_CIRCUIT_BREAKER)
     except (OSError, ValueError) as exc:
         _err(f"configuration error: {type(exc).__name__}: {str(exc)[:300]}")
         return int(ExitCode.EXIT_CLI_OR_CONFIG_ERROR)

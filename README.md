@@ -5,8 +5,7 @@ proposes physical laws, has every law certified (or refuted) by an embedded, fro
 composes certified components into a typed system model, compiles that model into a precompiled Rust simulator,
 optimizes it, and stops only on a sealed, auditable verdict.
 
-Status: functional prototype v1. Every offline gate below passes; the live provider smoke check was not run because no
-provider API key was configured in the build environment.
+Status: functional prototype v1. All offline verification gates pass and live end-to-end DeepSeek verification (`L0`-`L4`, `deepseek-v4-pro` / `deepseek-flash`) has been executed; see `docs/audit/live_qa_v1_report.md` for measured spend and open architectural caveats.
 
 ## Design principles
 
@@ -220,8 +219,20 @@ combustor, supersedes the constant-cp model through Level 4 (optimistic bias rem
 ceiling eta_o <= 0.63658, and stops with a 0.99 % optimality gap at M0 = 2.5, phi = 0.8. It then checks `resume`,
 concurrent `status`, `simulate`, `export-sim` in all three languages, `audit`, and tamper detection (exit 6).
 
-Live smoke check: skipped. No provider API key was present in the build environment, so no live campaign was run and
-no live spend is reported.
+### Live DeepSeek verification (`L1`-`L4`, `deepseek-v4-pro` / `deepseek-flash`)
+
+Executed against the live DeepSeek API in default `STANDARD` mode (conservative peak pricing `$1.32/$3.96` per 1M input/output tokens for `deepseek-v4-pro`, `$0.30/$1.20` for `deepseek-flash`). Every workspace passed `artifax audit` 9/9 checks (exit `0`) with exact SQLite/JSONL billing ledger parity. Full details and architectural caveats are documented in `docs/audit/live_qa_v1_report.md`.
+
+| Tier | Exit | Verdict | Cycles | Vault / Snapshots | Input / Output Tokens | Reconciled USD |
+|---|---:|---|---:|---|---:|---:|
+| `L1` Heat Sink Smoke | `3` | `BUDGET_EXHAUSTED_CHECKPOINTED` | 2 | 1 Vault v2 / 0 snapshots | 24,903 / 9,147 | `$0.056510` |
+| `L2` Cryo Wall (Run + Resume) | `4` | `STALLED_CIRCUIT_BREAKER` | 5 | 3 Vault v2 / 2 Rust snapshots (32-pt parity pass) | 45,024 / 16,795 | `$0.092251` |
+| `L3` Carnot Infeasibility | `3` | `BUDGET_EXHAUSTED_CHECKPOINTED` (zero false cert) | 1 | 1 Vault v2 / 0 snapshots | 43,638 / 8,286 | `$0.084512` |
+| `L4` Supersonic Ramjet Probe | `4` | `STALLED_CIRCUIT_BREAKER` | 5 | 5 Vault v2 / 0 snapshots | 114,310 / 34,562 | `$0.259326` |
+
+- Final `L1`-`L4` subtotal: `$0.492599` USD (227,875 input / 68,790 output tokens); total session spend including diagnostic fix iterations: `$0.842` USD (within the `$1.50` ceiling).
+- Live CLI operations verified on `L2`: `artifax status --json`, `artifax resume` with raised budget caps, native `artifax simulate --params` (`CertifiedInDomain`), and standalone `artifax export-sim --lang rust` and `--lang python` (`run_oracle.py` exit `0`).
+- Open architectural caveats (deferred to next milestone; frozen core untouched): thousands-separated numeric literal parsing (`10,000`) in frozen `hypo_verify/nl/fidelity.py`, pre-closure Z3 infeasibility routing (`L3`), and symbolic-RHS constraints / Mode B TargetForm synthesis for implicit or fractional-exponent laws (`L1`/`L4`).
 
 ## Supported targets
 

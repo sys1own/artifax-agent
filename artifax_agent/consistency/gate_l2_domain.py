@@ -104,6 +104,8 @@ def _input_expression(ir: SystemModelIR, comp_id: str, port: str, depth: int = 0
 def output_expression(ir: SystemModelIR, comp_id: str, port: str, depth: int = 0) -> dict | None:
     """invar.expr.v1 of comp_id.port composed through upstream algebraic components down to design variables and
     locked constants; None when any upstream value is implicit, dynamic or inside a feedback loop."""
+    if comp_id == DESIGN_VAR:
+        return {"kind": "sym", "name": port}
     if depth > 64:
         return None
     src = ir.get_component(comp_id)

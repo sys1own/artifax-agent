@@ -185,13 +185,62 @@ class WiringAmbiguity(ValueError):
         self.unresolved = unresolved
 
 
-def _metric_sources(metric: str, components: Sequence[CertifiedComponent]) -> list[tuple[str, str]]:
+def _canon_name(name: str) -> str:
+    return name.replace("_", "").lower()
+
+
+def _metric_sources(metric: str, components: Sequence[CertifiedComponent],
+                    dvs: Mapping[str, Any] | None = None) -> list[tuple[str, str]]:
     if "." in metric:
         cid, port = metric.split(".", 1)
+        if cid == DESIGN_VAR and dvs and port in dvs:
+            return [(DESIGN_VAR, port)]
         comp = next((c for c in components if c.component_id == cid), None)
         p = comp.port(port) if comp else None
         return [(cid, port)] if p is not None and is_producing_port(p.role) else []
-    return [(c.component_id, p.name) for c in components for p in c.ports if p.name == metric and is_producing_port(p.role)]
+    comp_srcs = [(c.component_id, p.name) for c in components for p in c.ports
+                 if p.name == metric and is_producing_port(p.role)]
+    if comp_srcs:
+        return comp_srcs
+    if dvs and metric in dvs:
+        return [(DESIGN_VAR, metric)]
+    # Secondary canonical match (e.g. d_tot <-> dtot) when exact match finds nothing
+    cm = _canon_name(metric)
+    canon_srcs = [(c.component_id, p.name) for c in components for p in c.ports
+                  if _canon_name(p.name) == cm and is_producing_port(p.role)]
+    if len(canon_srcs) == 1:
+        return canon_srcs
+    if dvs:
+        dv_canon = [(DESIGN_VAR, k) for k in dvs if _canon_name(k) == cm]
+        if len(dv_canon) == 1:
+            return dv_canon
+    return []
+
+
+def _match_input_candidates(p: PortSpec, comp_id: str, producers: Sequence[tuple[str, PortSpec]],
+                            dvs: Mapping[str, Any], consts: Mapping[str, tuple[float, str, Any]]) -> list[tuple[str, str]]:
+    cands: list[tuple[str, str]] = []
+    q7 = tuple(p.si_dim_q7)
+    if p.role == SlotRole.INPUT_PORT:
+        cands += [(src, q.name) for src, q in producers if src != comp_id and q.name == p.name and tuple(q.si_dim_q7) == q7]
+        if p.name in dvs and tuple(dvs[p.name].si_dim_q7) == q7:
+            cands.append((DESIGN_VAR, p.name))
+    if p.name in consts and tuple(consts[p.name][2]) == q7:
+        cands.append((GLOBAL_CONST, p.name))
+    if cands:
+        return cands
+    # Secondary deterministic canonical-name match (e.g. d_2 <-> d2, P_01 <-> P01) with exact Q7
+    cp = _canon_name(p.name)
+    canon: list[tuple[str, str]] = []
+    if p.role == SlotRole.INPUT_PORT:
+        canon += [(src, q.name) for src, q in producers if src != comp_id and _canon_name(q.name) == cp and tuple(q.si_dim_q7) == q7]
+        for dn, dv in dvs.items():
+            if _canon_name(dn) == cp and tuple(dv.si_dim_q7) == q7:
+                canon.append((DESIGN_VAR, dn))
+    for cn, cv in consts.items():
+        if _canon_name(cn) == cp and tuple(cv[2]) == q7:
+            canon.append((GLOBAL_CONST, cn))
+    return canon if len(canon) == 1 else []
 
 
 def auto_wire(task: TaskSpec, components: Sequence[CertifiedComponent],
@@ -200,11 +249,7 @@ def auto_wire(task: TaskSpec, components: Sequence[CertifiedComponent],
     Q7 signature. Raises WiringAmbiguity listing every port left with zero or several candidates."""
     consts = dict(task.global_constants if global_constants is None else global_constants)
     dvs = {d.name: d for d in task.design_variables}
-    producers: dict[str, list[tuple[str, PortSpec]]] = {}
-    for c in components:
-        for p in c.ports:
-            if is_producing_port(p.role):
-                producers.setdefault(p.name, []).append((c.component_id, p))
+    all_producers = [(c.component_id, p) for c in components for p in c.ports if is_producing_port(p.role)]
     wires: list[PortWire] = []
     unresolved: dict[str, list[str]] = {}
     for c in sorted(components, key=lambda c: c.component_id):
@@ -212,14 +257,7 @@ def auto_wire(task: TaskSpec, components: Sequence[CertifiedComponent],
             if not is_wireable_input(p.role):
                 continue
             key = f"{c.component_id}.{p.name}"
-            cands: list[tuple[str, str]] = []
-            if p.role == SlotRole.INPUT_PORT:
-                cands += [(src, p.name) for src, q in producers.get(p.name, ()) if src != c.component_id
-                          and tuple(q.si_dim_q7) == tuple(p.si_dim_q7)]
-                if p.name in dvs and tuple(dvs[p.name].si_dim_q7) == tuple(p.si_dim_q7):
-                    cands.append((DESIGN_VAR, p.name))
-            if p.name in consts and tuple(consts[p.name][2]) == tuple(p.si_dim_q7):
-                cands.append((GLOBAL_CONST, p.name))
+            cands = _match_input_candidates(p, c.component_id, all_producers, dvs, consts)
             if p.role == SlotRole.READ_ONLY_PARAMETER and not cands:
                 continue  # keeps its own certified constant value
             if len(cands) != 1:
@@ -230,11 +268,11 @@ def auto_wire(task: TaskSpec, components: Sequence[CertifiedComponent],
                                   src_component=src, src_port=sport, dst_component=c.component_id, dst_port=p.name))
     for metric_id, metric, dst in ([(o.objective_id, o.metric_port, OBJECTIVE) for o in task.objectives]
                                    + [(k.constraint_id, k.metric_port, CONSTRAINT) for k in task.constraints]):
-        srcs = _metric_sources(metric, components)
+        srcs = _metric_sources(metric, components, dvs)
         if len(srcs) != 1:
             unresolved[f"{dst}.{metric_id}"] = [f"{a}.{b}" for a, b in srcs]
             continue
-        wires.append(PortWire(wire_id=f"w_{srcs[0][0]}_{srcs[0][1]}__{dst.strip('$').lower()}_{metric_id}",
+        wires.append(PortWire(wire_id=f"w_{srcs[0][0].strip('$').lower()}_{srcs[0][1]}__{dst.strip('$').lower()}_{metric_id}",
                               src_component=srcs[0][0], src_port=srcs[0][1], dst_component=dst, dst_port=metric_id))
     if unresolved:
         raise WiringAmbiguity(unresolved)
@@ -306,18 +344,12 @@ def extend_wiring(task: TaskSpec, active: Sequence[CertifiedComponent], active_w
     wires = list(active_wires)
     driven = {(w.dst_component, w.dst_port) for w in wires}
     unresolved: dict[str, list[str]] = {}
+    active_producers = [(c.component_id, q) for c in active if c.component_id != candidate.component_id
+                        for q in c.ports if is_producing_port(q.role)]
     for p in candidate.ports:
         if not is_wireable_input(p.role):
             continue
-        cands: list[tuple[str, str]] = []
-        if p.role == SlotRole.INPUT_PORT:
-            cands += [(c.component_id, p.name) for c in active if c.component_id != candidate.component_id
-                      for q in c.ports if q.name == p.name and is_producing_port(q.role)
-                      and tuple(q.si_dim_q7) == tuple(p.si_dim_q7)]
-            if p.name in dvs and tuple(dvs[p.name].si_dim_q7) == tuple(p.si_dim_q7):
-                cands.append((DESIGN_VAR, p.name))
-        if p.name in consts and tuple(consts[p.name][2]) == tuple(p.si_dim_q7):
-            cands.append((GLOBAL_CONST, p.name))
+        cands = _match_input_candidates(p, candidate.component_id, active_producers, dvs, consts)
         if p.role == SlotRole.READ_ONLY_PARAMETER and not cands:
             continue
         if len(cands) != 1:
@@ -337,7 +369,7 @@ def extend_wiring(task: TaskSpec, active: Sequence[CertifiedComponent], active_w
                                    + [(k.constraint_id, k.metric_port, CONSTRAINT) for k in task.constraints]):
         if (dst, metric_id) in wired_metrics:
             continue
-        srcs = _metric_sources(metric, comps)
+        srcs = _metric_sources(metric, comps, dvs)
         if len(srcs) == 1:
             wires.append(_wire(srcs[0][0], srcs[0][1], dst, metric_id))
     return tuple(sorted(wires, key=lambda w: w.wire_id)), unresolved

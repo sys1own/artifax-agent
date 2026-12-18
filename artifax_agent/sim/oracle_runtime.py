@@ -645,10 +645,12 @@ class System:
                 if m < 0.0:
                     violations.append({"component_id": cid, "port_name": name, "observed": v[var],
                                        "certified_lo": lo, "certified_hi": hi, "signed_margin": m})
-        objectives = {o["id"]: ports.get(f"{o['src_c']}.{o['src_p']}", NAN) for o in self.spec["objectives"]}
+        def _get(c, p):
+            return x.get(p, NAN) if c == "$DESIGN_VAR" else ports.get(f"{c}.{p}", NAN)
+        objectives = {o["id"]: _get(o["src_c"], o["src_p"]) for o in self.spec["objectives"]}
         constraints, slacks = {}, {}
         for c in self.spec["constraints"]:
-            val = ports.get(f"{c['src_c']}.{c['src_p']}", NAN)
+            val = _get(c["src_c"], c["src_p"])
             constraints[c["id"]] = val
             slacks[c["id"]] = c["threshold"] - val if c["comparator"].startswith("<") else val - c["threshold"]
         if any(not math.isfinite(v) for v in list(objectives.values()) + list(constraints.values())):

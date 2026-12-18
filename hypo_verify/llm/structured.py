@@ -140,6 +140,33 @@ def _make_client(
     )
 
 
+def _supports_deepseek_kwargs(client: Any) -> bool:
+    """True when `client.generate` accepts DeepSeekChatClient's `thinking`/`json_object` kwargs."""
+    import inspect
+    gen = getattr(client, "generate", None)
+    if gen is None:
+        return False
+    try:
+        sig = inspect.signature(gen)
+    except (TypeError, ValueError):
+        return False
+    params = sig.parameters
+    return "thinking" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _normalize_extra_for_client(extra: dict[str, Any], is_deepseek_sdk: bool) -> dict[str, Any] | None:
+    if not extra:
+        return None
+    if is_deepseek_sdk:
+        return extra
+    # Plain HTTP ChatLLMClient merges extra_payload directly into the JSON body; flatten OpenAI-SDK's extra_body.
+    out = dict(extra)
+    eb = out.pop("extra_body", None)
+    if isinstance(eb, Mapping):
+        out.update(eb)
+    return out or None
+
+
 def call_structured_llm(
     *,
     stage: str,
@@ -197,7 +224,8 @@ def call_structured_llm(
         for attempt in (1, 2):
             wire_attempts += 1
             with llm_call_context(phase=stage, tier=route.tier.value, attempt=attempt):
-                if provider == "deepseek" and hasattr(client, "generate"):
+                use_ds_kwargs = provider == "deepseek" and _supports_deepseek_kwargs(client)
+                if use_ds_kwargs:
                     text = client.generate(
                         messages,
                         temperature=route.temperature,
@@ -210,7 +238,7 @@ def call_structured_llm(
                         messages,
                         temperature=route.temperature,
                         max_tokens=budget,
-                        extra_payload=extra_s1 or None,
+                        extra_payload=_normalize_extra_for_client(extra_s1, is_deepseek_sdk=False),
                     )
             resp: LLMResponse | None = getattr(client, "_last_response", None)
             if resp is not None:
@@ -290,7 +318,8 @@ def call_structured_llm(
             wire_attempts += 1
             try:
                 with llm_call_context(phase=stage, tier=route.tier.value, attempt=attempt):
-                    if provider == "deepseek" and hasattr(client, "generate"):
+                    use_ds_kwargs = provider == "deepseek" and _supports_deepseek_kwargs(client)
+                    if use_ds_kwargs:
                         text = client.generate(
                             tier_msgs,
                             temperature=route.temperature,
@@ -304,7 +333,7 @@ def call_structured_llm(
                             tier_msgs,
                             temperature=route.temperature,
                             max_tokens=budget,
-                            extra_payload=tier_extra or None,
+                            extra_payload=_normalize_extra_for_client(tier_extra, is_deepseek_sdk=False),
                         )
             except LLMProviderError as exc:
                 last_error = str(exc)

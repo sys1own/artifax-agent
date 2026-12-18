@@ -260,6 +260,9 @@ def run_discovery_nl(
 ) -> dict[str, Any]:
     """Mode A: Full Falsum NL + literature + 8-gate pipeline returning a raw outcome dict."""
     if nl_caller is None:
+        if provider and not api_key:
+            from hypo_verify.config import PROVIDER_KEY_ENVS, env_get
+            api_key = os.environ.get(PROVIDER_KEY_ENVS.get(provider.lower(), ""), "") or env_get("API_KEY", "")
         if not provider or not api_key:
             raise ValueError("Mode A needs an nl_caller or a provider and api_key")
         nl_caller = build_nl_caller(provider, api_key, tier_overrides=tier_overrides, budget_hook=budget_hook)

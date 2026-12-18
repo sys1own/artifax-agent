@@ -96,8 +96,10 @@ def rank_bottlenecks(task: TaskSpec, ir: SystemModelIR | None, *, opt: Mapping[s
     open_ids = open_metrics(ir, task)
     metric_of = {o.objective_id: o.metric_port for o in task.objectives}
     metric_of.update({k.constraint_id: k.metric_port for k in task.constraints})
+    dv_names = {d.name for d in task.design_variables}
     for mid in open_ids:
-        out.append(Bottleneck(f"B1:{mid}", 1, 100.0, "NEW_SUBSYSTEM_MODEL",
+        score = 99.0 if metric_of[mid] in dv_names else 100.0
+        out.append(Bottleneck(f"B1:{mid}", 1, score, "NEW_SUBSYSTEM_MODEL",
                               f"no certified component produces {metric_of[mid]} (needed by {mid})",
                               {"metric_id": mid, "metric_port": metric_of[mid]}))
     produced = {f"{c.component_id}.{p.name}" for c in (ir.components if ir else ()) for p in c.ports} | \

@@ -29,7 +29,9 @@ from pydantic import BaseModel, ValidationError
 from hypo_verify.config import Tier, env_get, resolve_tier_model
 from hypo_verify.llm.budget import estimate_prompt_tokens
 from hypo_verify.llm.clients import ChatLLMClient
+from hypo_verify.llm.deepseek import DeepSeekChatClient
 from hypo_verify.llm.structured import call_structured_llm
+from hypo_verify.llm.telemetry import llm_call_context
 
 from ..schemas.errors import ConfigError
 from ..schemas.llm_io import (
@@ -55,7 +57,8 @@ REASONING_SYSTEM = (
 TRANSLATOR_SYSTEM = (
     "You translate an engineer's written conclusion into one JSON object that matches the given schema exactly. Copy "
     "decisions, identifiers, bounds and formulas from the conclusion; never invent new physics, numbers or "
-    "identifiers. Every identifier must come from the VALID INVENTORY. Return only the JSON object.")
+    "identifiers. Every identifier must come from the VALID INVENTORY. Respect every schema maxLength and pattern "
+    "strictly and keep prose rationale fields concise. Return only the JSON object.")
 
 
 class TranslationFailed(Exception):
@@ -136,10 +139,14 @@ class OuterLLMAgent:
     calls: list[CallRecord] = field(default_factory=list)
 
     # --------------------------------------------------------------------------------------------------- clients
-    def _client(self, model: str, tier: Tier, role: str, cycle_id: int) -> ChatLLMClient:
+    def _client(self, model: str, tier: Tier, role: str, cycle_id: int) -> Any:
+        hook = _RoleHook(self.governor, role, cycle_id)
+        if self.tiers.provider == "deepseek" and self.tiers.transport is None:
+            return DeepSeekChatClient(tier=tier, api_key=self.tiers.api_key, model=model,
+                                      base_url=self.tiers.base_url, budget_hook=hook)
         return ChatLLMClient(provider=self.tiers.provider, model=model, api_key=self.tiers.api_key,
                              base_url=self.tiers.base_url, tier=tier, transport=self.tiers.transport,
-                             budget_hook=_RoleHook(self.governor, role, cycle_id))
+                             budget_hook=hook)
 
     def _emit(self, kind: str, payload: dict[str, Any]) -> None:
         if self.diagnostics is not None:
@@ -152,7 +159,12 @@ class OuterLLMAgent:
         if est > MAX_BRIEF_TOKENS:
             raise ConfigError("CYCLE_BRIEF_OVER_CAP", f"brief estimate {est} > {MAX_BRIEF_TOKENS} tokens")
         client = self._client(self.tiers.reasoning_model, Tier.REASONING, "reasoning", cycle_id)
-        text = client.generate(messages, temperature=0.2, max_tokens=REASONING_MAX_OUTPUT_TOKENS)  # raw NL mode
+        with llm_call_context(phase=f"artifax_{step.lower()}", tier="reasoning", attempt=1):
+            if isinstance(client, DeepSeekChatClient):
+                text = client.generate(messages, temperature=0.2, max_tokens=REASONING_MAX_OUTPUT_TOKENS,
+                                       thinking=False)  # raw NL mode; disable hidden CoT burn on bounded budget
+            else:
+                text = client.generate(messages, temperature=0.2, max_tokens=REASONING_MAX_OUTPUT_TOKENS)  # raw NL mode
         resp = client._last_response
         tin, tout = (resp.input_tokens, resp.output_tokens) if resp is not None else (est, 0)
         res_id = client.budget_hook.reservations[-1] if client.budget_hook.reservations else ""
@@ -205,11 +217,12 @@ class OuterLLMAgent:
         return self.translate(step, art.text, model, inventory, cycle_id=cycle_id, validate=validate), art
 
     # ------------------------------------------------------------------------------------------- the four steps
-    def init_lock(self, goal_text: str, inventory: Mapping[str, Any], *, cycle_id: int = 0) -> TaskSpecDraft:
+    def init_lock(self, goal_text: str, inventory: Mapping[str, Any], *, cycle_id: int = 0,
+                  validate: Callable[[TaskSpecDraft], str | None] | None = None) -> TaskSpecDraft:
         brief = ("## Goal (verbatim)\n" + goal_text.strip() + "\n\n## Task\nState the design variables with SI units and "
                  "bounds, the objectives (direction, reference point), the hard constraints with thresholds, the "
                  "locked physical constants and the required subsystems. Use prose only.")
-        return self.two_stage("INIT_LOCK", brief, TaskSpecDraft, inventory, cycle_id=cycle_id)[0]
+        return self.two_stage("INIT_LOCK", brief, TaskSpecDraft, inventory, cycle_id=cycle_id, validate=validate)[0]
 
     def propose_hypothesis(self, brief: str, inventory: Mapping[str, Any], *, cycle_id: int,
                            validate: Callable[[HypothesisProposal], str | None] | None = None) -> HypothesisProposal:

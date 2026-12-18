@@ -30,7 +30,7 @@ class HypothesisProposal(BaseModel):
     structured_target_form: dict[str, Any] | None = None
     supersedes_component_id: str | None = None
     addresses_bottleneck_id: str
-    engineering_rationale: str = Field(..., max_length=400)
+    engineering_rationale: str = Field(..., max_length=1200)
 
 
 class PortWireMapping(BaseModel):
@@ -53,7 +53,7 @@ class AssumptionReconciliation(BaseModel):
     action: Literal["SUPERSEDE_OLD", "SPLIT_REGIME_DOMAIN", "REJECT_CANDIDATE"]
     conflicting_old_component_id: str
     regime_split_predicate: str | None = None
-    physical_justification: str = Field(..., max_length=400)
+    physical_justification: str = Field(..., max_length=1200)
 
 
 class FeasibilityAssessment(BaseModel):
@@ -62,7 +62,7 @@ class FeasibilityAssessment(BaseModel):
     suspected_infeasible: bool
     conflicting_constraint_ids: tuple[str, ...]
     proposed_infeasibility_target_form: dict[str, Any] | None = None
-    rationale: str = Field(..., max_length=400)
+    rationale: str = Field(..., max_length=1200)
 
 
 class ReasoningArtifact(BaseModel):
@@ -98,7 +98,7 @@ class ObjectiveDraft(BaseModel):
 class ConstraintDraft(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     constraint_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,47}$")
-    description: str = Field(..., max_length=200)
+    description: str = Field(..., max_length=400)
     metric_port: str
     comparator: Literal["<=", ">=", "<", ">"]
     threshold: float
@@ -117,7 +117,7 @@ class TaskSpecDraft(BaseModel):
     are computed deterministically (Falsum's exact unit algebra) before sealing under tag 0x10."""
     model_config = ConfigDict(frozen=True, extra="forbid")
     task_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{1,47}$")
-    physical_regime: str = Field(..., max_length=400)
+    physical_regime: str = Field(..., max_length=1200)
     required_subsystems: tuple[str, ...]
     design_variables: tuple[DesignVariableDraft, ...] = Field(..., min_length=1)
     objectives: tuple[ObjectiveDraft, ...] = Field(..., min_length=1)

@@ -479,7 +479,13 @@ impl<'a> System<'a> {
                 }
             }
         }
-        let get = |c: &str, p: &str| ports.get(&format!("{c}.{p}")).copied().unwrap_or(f64::NAN);
+        let get = |c: &str, p: &str| {
+            if c == "$DESIGN_VAR" {
+                x.get(p).copied().unwrap_or(f64::NAN)
+            } else {
+                ports.get(&format!("{c}.{p}")).copied().unwrap_or(f64::NAN)
+            }
+        };
         let mut objectives = BTreeMap::new();
         for o in &self.spec.objectives {
             objectives.insert(o.id.clone(), get(&o.src_c, &o.src_p));

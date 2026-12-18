@@ -31,7 +31,7 @@ class DesignVariableSpec(BaseModel):
 class SystemConstraintSpec(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     constraint_id: str = Field(..., pattern=_ID)
-    description: str = Field(..., max_length=200)
+    description: str = Field(..., max_length=400)
     metric_port: str  # "<component_id>.<port>" or a bare observable tag resolved at wiring time
     comparator: Literal["<=", ">=", "<", ">"]
     threshold: float
@@ -81,7 +81,7 @@ class TaskSpec(BaseModel):
     schema_version: Literal["artifax.task_spec.v1"] = "artifax.task_spec.v1"
     task_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{1,47}$")
     raw_goal_text: str = Field(..., max_length=4000)
-    physical_regime: str = Field(..., max_length=400)
+    physical_regime: str = Field(..., max_length=1200)
     required_subsystems: tuple[str, ...]
     global_constants: dict[str, tuple[float, str, Q7]]
     design_variables: tuple[DesignVariableSpec, ...] = Field(..., min_length=1)
