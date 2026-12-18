@@ -1,0 +1,67 @@
+{
+ "authored_compute_only": {
+  "n": 1,
+  "pipeline": 1,
+  "single": 1
+ },
+ "authored_fixed_point_boundary": {
+  "n": 3,
+  "pipeline": 2,
+  "single": 1
+ },
+ "authored_fixed_point_stability": {
+  "n": 3,
+  "pipeline": 2,
+  "single": 1
+ },
+ "authored_fixed_value_claim_check": {
+  "n": 4,
+  "pipeline": 3,
+  "single": 1
+ },
+ "authored_monte_carlo_probability_contrast": {
+  "n": 5,
+  "pipeline": 5,
+  "single": 1
+ },
+ "authored_ode_param_threshold": {
+  "n": 3,
+  "pipeline": 2,
+  "single": 1
+ },
+ "authored_ode_trajectory_claim": {
+  "n": 4,
+  "pipeline": 3,
+  "single": 1
+ },
+ "authored_param_sweep_existence": {
+  "n": 4,
+  "pipeline": 3,
+  "single": 1
+ },
+ "authored_param_sweep_global_extremum": {
+  "n": 3,
+  "pipeline": 2,
+  "single": 1
+ },
+ "authored_param_sweep_universal": {
+  "n": 4,
+  "pipeline": 3,
+  "single": 1
+ },
+ "recorded_mc16_post_example": {
+  "n": 20,
+  "pipeline": 4,
+  "single": 4
+ },
+ "recorded_mc16_pre_example": {
+  "n": 20,
+  "pipeline": 3,
+  "single": 3
+ },
+ "recorded_mc16_target_form": {
+  "n": 10,
+  "pipeline": 9,
+  "single": 9
+ }
+}

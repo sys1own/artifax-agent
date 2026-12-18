@@ -1,0 +1,301 @@
+{
+ "schema": "falsum.audit.draws.v1",
+ "name": "authored_fixed_value_claim_check",
+ "target_id": "FIXED_VALUE_CLAIM_CHECK",
+ "origin": "authored",
+ "prompt": "A voltage divider gives v = 9*R2/(R1 + R2) volts with R1 = 2.0 kohm and R2 = 1.0 kohm. Claim: v is below 3.5 V.",
+ "draws": [
+  {
+   "label": "correct",
+   "payload": {
+    "schema_version": "invar.form.fixed_value.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "divider output",
+    "scientific_domain": "PHYSICS_THERMO",
+    "parameters": [
+     {
+      "name": "R1",
+      "unit": "kohm",
+      "value": "2.0",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "R2",
+      "unit": "kohm",
+      "value": "1.0",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "V_in",
+      "unit": "V",
+      "value": "9",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "v",
+      "unit": "V",
+      "expr": "V_in * R2 / (R1 + R2)",
+      "origin": "user_explicit"
+     }
+    ],
+    "claim": {
+     "lhs": "v",
+     "op": "<",
+     "rhs": "3.5"
+    },
+    "claim_unit": "V",
+    "source_quote": "v is below 3.5 V"
+   }
+  },
+  {
+   "label": "quote-not-verbatim",
+   "payload": {
+    "schema_version": "invar.form.fixed_value.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "divider output",
+    "scientific_domain": "PHYSICS_THERMO",
+    "parameters": [
+     {
+      "name": "R1",
+      "unit": "kohm",
+      "value": "2.0",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "R2",
+      "unit": "kohm",
+      "value": "1.0",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "V_in",
+      "unit": "V",
+      "value": "9",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "v",
+      "unit": "V",
+      "expr": "V_in * R2 / (R1 + R2)",
+      "origin": "user_explicit"
+     }
+    ],
+    "claim": {
+     "lhs": "v",
+     "op": "<",
+     "rhs": "3.5"
+    },
+    "claim_unit": "V",
+    "source_quote": "a paraphrase that is not in the prompt 123"
+   }
+  },
+  {
+   "label": "comparator-dash",
+   "payload": {
+    "schema_version": "invar.form.fixed_value.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "divider output",
+    "scientific_domain": "PHYSICS_THERMO",
+    "parameters": [
+     {
+      "name": "R1",
+      "unit": "kohm",
+      "value": "2.0",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "R2",
+      "unit": "kohm",
+      "value": "1.0",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "V_in",
+      "unit": "V",
+      "value": "9",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "v",
+      "unit": "V",
+      "expr": "V_in * R2 / (R1 + R2)",
+      "origin": "user_explicit"
+     }
+    ],
+    "claim": {
+     "lhs": "v",
+     "op": "-",
+     "rhs": "3.5"
+    },
+    "claim_unit": "V",
+    "source_quote": "v is below 3.5 V"
+   },
+   "reask": {
+    "schema_version": "invar.form.fixed_value.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "divider output",
+    "scientific_domain": "PHYSICS_THERMO",
+    "parameters": [
+     {
+      "name": "R1",
+      "unit": "kohm",
+      "value": "2.0",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "R2",
+      "unit": "kohm",
+      "value": "1.0",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "V_in",
+      "unit": "V",
+      "value": "9",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "v",
+      "unit": "V",
+      "expr": "V_in * R2 / (R1 + R2)",
+      "origin": "user_explicit"
+     }
+    ],
+    "claim": {
+     "lhs": "v",
+     "op": "<",
+     "rhs": "3.5"
+    },
+    "claim_unit": "V",
+    "source_quote": "v is below 3.5 V"
+   }
+  },
+  {
+   "label": "repair-guesses-eq_z_score",
+   "payload": {
+    "schema_version": "invar.form.fixed_value.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "divider output",
+    "scientific_domain": "PHYSICS_THERMO",
+    "parameters": [
+     {
+      "name": "R1",
+      "unit": "kohm",
+      "value": "2.0",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "R2",
+      "unit": "kohm",
+      "value": "1.0",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "V_in",
+      "unit": "V",
+      "value": "9",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "v",
+      "unit": "V",
+      "expr": "V_supply * R2 / (R1 + R2)",
+      "origin": "user_explicit"
+     }
+    ],
+    "claim": {
+     "lhs": "v",
+     "op": "<",
+     "rhs": "3.5"
+    },
+    "claim_unit": "V",
+    "source_quote": "v is below 3.5 V"
+   },
+   "repairs": [
+    {
+     "schema_version": "invar.edit_script.v1",
+     "edits": [
+      {
+       "operation": "RewriteEquation",
+       "target_id": "eq_z_score",
+       "unit": "",
+       "role": "",
+       "value_expr": "",
+       "domain_low": "",
+       "domain_high": "",
+       "new_lhs": "",
+       "new_rhs": "V_in * R2 / (R1 + R2)",
+       "new_guard": "",
+       "functional_op": "",
+       "functional_target": "",
+       "window_low": "",
+       "window_high": "",
+       "form": "",
+       "rationale": "replay"
+      }
+     ],
+     "residual_clarification": []
+    },
+    {
+     "schema_version": "invar.edit_script.v1",
+     "edits": [
+      {
+       "operation": "RewriteEquation",
+       "target_id": "eq_v",
+       "unit": "",
+       "role": "",
+       "value_expr": "",
+       "domain_low": "",
+       "domain_high": "",
+       "new_lhs": "",
+       "new_rhs": "V_in * R2 / (R1 + R2)",
+       "new_guard": "",
+       "functional_op": "",
+       "functional_target": "",
+       "window_low": "",
+       "window_high": "",
+       "form": "",
+       "rationale": "replay"
+      }
+     ],
+     "residual_clarification": []
+    }
+   ]
+  }
+ ]
+}

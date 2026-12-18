@@ -1,0 +1,301 @@
+{
+ "schema": "falsum.audit.fixture.v1",
+ "id": "A_damped_oscillator_claim",
+ "draw": 1,
+ "origin": "live",
+ "prompt_sha256": "98141a89a619aaa7",
+ "stage2_mode": "core",
+ "calls": [
+  {
+   "stage": "nl_stage1",
+   "ok": true,
+   "raw_text": "## 1. Problem Summary\n\nPOLAR (yes/no): test whether the displacement amplitude of a damped mass-spring oscillator, defined as the maximum absolute displacement over the time window \\( t \\in [3,10] \\) s, stays below \\( 0.02 \\) m.\n\n## 2. Quantities, Units and Provenance\n\n| Name | Role | Unit | Value / Initial Condition | Domain Bounds | Provenance |\n|---|---|---|---|---|---|\n| m | parameter | kg | 1.0 | \\( > 0 \\) | user_explicit |\n| k | parameter | N/m | 25 | \\( \\ge 0 \\) | user_explicit |\n| c | parameter | N*s/m | 0.6 | \\( \\ge 0 \\) | user_explicit |\n| t | independent variable | s | — | \\( [0, 10] \\) | user_explicit |\n| x | state | m | 0.10 | — | user_explicit |\n| v | state | m/s | 0 | — | user_explicit |\n| t_start | parameter | s | 3 | \\( \\ge 0 \\) | user_explicit |\n| t_end | parameter | s | 10 | \\( > t_{start} \\) | user_explicit |\n| max_abs_x | derived output | m | — | \\( \\ge 0 \\) | derived |\n| threshold | parameter | m | 0.02 | \\( > 0 \\) | user_explicit |\n| omega_0 | auxiliary parameter | rad/s | — | — | derived |\n| zeta | auxiliary parameter | 1 | — | — | derived |\n| omega_d | auxiliary parameter | rad/s | — | — | derived |\n\n## 3. Governing Equations\n\n- \\( \\omega_0 = \\sqrt{k/m} \\)\n- \\( \\zeta = c / (2 \\sqrt{m k}) \\)\n- \\( \\omega_d = \\omega_0 \\sqrt{1-\\zeta^2} \\)\n- \\( x(t) = e^{-\\zeta \\omega_0 t} \\left[ x_0 \\cos(\\omega_d t) + \\frac{v_0 + \\zeta \\omega_0 x_0}{\\omega_d} \\sin(\\omega_d t) \\right] \\)\n- \\( v(t) = dx/dt \\)\n- \\( \\text{max\\_abs\\_x} = \\max_{t \\in [3,10]} |x(t)| \\)\n\n## 4. Partition of User Statements\n\n| Statement | Bucket | Notes / Quote |\n|---|---|---|\n| \"m = 1.0 kg\" | OPERATING_DOMAIN | Parameter specification. |\n| \"k = 25 N/m\" | OPERATING_DOMAIN | Parameter specification. |\n| \"damping c = 0.6 N*s/m\" | OPERATING_DOMAIN | Parameter specification. |\n| \"released from x(0) = 0.10 m with v(0) = 0\" | OPERATING_DOMAIN | Initial conditions. |\n| \"the displacement amplitude max |x(t)| over the window t in [3, 10] s stays below 0.02 m\" | HYPOTHESIS_CLAIM | Verbatim: \"the displacement amplitude max |x(t)| over the window t in [3, 10] s stays below 0.02 m\" |\n\n## 5. Assumptions Ledger\n\n| Assumption | Scientific Basis |\n|---|---|\n| Linear ideal mass-spring-damper model (Hooke's law, viscous damping linear in velocity) | Standard textbook model; user supplied m, k, c consistent with second-order linear ODE. |\n| No external forcing | User did not specify driving force; undriven free response assumed. |\n| Underdamped regime (\\( 0 \\le \\zeta < 1 \\)) | Damping \\( c=0.6 \\) is small relative to \\( c_{\\text{crit}} = 2\\sqrt{mk} \\); confirmed by direct computation. |\n| Solution valid for all \\( t \\ge 0 \\) | Linear system with constant coefficients. |\n| Threshold \"stays below 0.02 m\" means strict inequality | User wording \"stays below\" interpreted as \\( \\max_{[3,10]} |x(t)| < 0.02 \\) m. |\n\n## 6. Feasibility\n\nOPTIMAL_DIRECT: The model is a standard linear second-order damped oscillator with an exact closed-form solution; all quantities are directly computable by the deterministic compiler.",
+   "parsed": null,
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "FREE_MARKDOWN",
+   "input_tokens": 1270,
+   "output_tokens": 956,
+   "finish_reason": "stop"
+  },
+  {
+   "stage": "nl_stage2_core",
+   "ok": true,
+   "raw_text": "",
+   "parsed": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "POLAR",
+    "scientific_domain": "PHYSICS_THERMO",
+    "problem_summary": "Test if the maximum absolute displacement of a damped mass-spring oscillator over t in [3,10] s is below 0.02 m.",
+    "independent_var": "t",
+    "horizon_low": "0",
+    "horizon_high": "10",
+    "archetype_hint": "ODE_PDE",
+    "quantities": [
+     {
+      "name": "t",
+      "description": "Time",
+      "unit": "s",
+      "role": "independent_var",
+      "value_expr": "0",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "m",
+      "description": "Mass",
+      "unit": "kg",
+      "role": "parameter",
+      "value_expr": "1.0",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "k",
+      "description": "Spring constant",
+      "unit": "N/m",
+      "role": "parameter",
+      "value_expr": "25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "c",
+      "description": "Damping coefficient",
+      "unit": "N*s/m",
+      "role": "parameter",
+      "value_expr": "0.6",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "x",
+      "description": "Displacement",
+      "unit": "m",
+      "role": "state",
+      "value_expr": "0.10",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "v",
+      "description": "Velocity",
+      "unit": "m/s",
+      "role": "state",
+      "value_expr": "0",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "t_start",
+      "description": "Start time of window",
+      "unit": "s",
+      "role": "parameter",
+      "value_expr": "3",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "t_end",
+      "description": "End time of window",
+      "unit": "s",
+      "role": "parameter",
+      "value_expr": "10",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "max_abs_x",
+      "description": "Maximum absolute displacement over the window",
+      "unit": "m",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "threshold",
+      "description": "Displacement amplitude threshold",
+      "unit": "m",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "omega_0",
+      "description": "Natural angular frequency",
+      "unit": "rad/s",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "zeta",
+      "description": "Damping ratio",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "omega_d",
+      "description": "Damped angular frequency",
+      "unit": "rad/s",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "mass_spring_ode1",
+      "form": "ode",
+      "lhs": "d(x)/dt",
+      "rhs": "v",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "mass_spring_ode2",
+      "form": "ode",
+      "lhs": "d(v)/dt",
+      "rhs": "(-(c * v + k * x)) / m",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "omega0_eq",
+      "form": "algebraic_explicit",
+      "lhs": "omega_0",
+      "rhs": "sqrt(k / m)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "zeta_eq",
+      "form": "algebraic_explicit",
+      "lhs": "zeta",
+      "rhs": "c / (2 * sqrt(m * k))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "omega_d_eq",
+      "form": "algebraic_explicit",
+      "lhs": "omega_d",
+      "rhs": "omega_0 * sqrt(1 - zeta^2)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "x_analytic",
+      "form": "algebraic_explicit",
+      "lhs": "x",
+      "rhs": "exp(-zeta * omega_0 * t) * (0.10 * cos(omega_d * t) + ((0 + zeta * omega_0 * 0.10) / omega_d) * sin(omega_d * t))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "max_abs_x",
+      "op": "abs_max",
+      "target": "x",
+      "window_low": "3",
+      "window_high": "10",
+      "box": [],
+      "level": ""
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "max_abs_x",
+      "op": "<",
+      "rhs": "0.02",
+      "quantifier": "forall_domain",
+      "time_scope": "window",
+      "claim_unit": "m",
+      "config_key": "none",
+      "source_quote": "the displacement amplitude max |x(t)| over the window t in [3, 10] s stays below 0.02 m"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   },
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "C_JSON_OBJECT",
+   "input_tokens": 5022,
+   "output_tokens": 1855,
+   "finish_reason": "stop"
+  }
+ ],
+ "recorded": {
+  "ok": true,
+  "outcome": "SEALED",
+  "reason": "",
+  "early": null,
+  "repairs": 0,
+  "claim_lock": "cb7e4722ac0f922ed7b8afd469deeedea9c2d16efe59bf3d5cb1e082849d3895",
+  "blueprint_digest": "35d7e91233b9ebc0ef2dba2d1c52f1b450999a8a2187d22b7cd433d6ba72a15f",
+  "downstream": "VERIFIED_FALSIFICATION",
+  "input_tokens": 6292,
+  "output_tokens": 2811
+ }
+}

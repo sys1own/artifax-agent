@@ -1,0 +1,59 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "artifax-agent"
+version = "0.1.0"
+description = "Closed-loop, crash-resumable, budget-governed engineering design and simulator-synthesis agent on a frozen Falsum epistemic core"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "pydantic>=2.9",
+    "z3-solver>=4.13",
+    "blake3>=1.0",
+    "httpx>=0.27",
+    "openai>=1.40",
+    "pyyaml>=6.0",
+    "numpy>=1.26",
+    "scipy>=1.13",
+    "sympy>=1.13",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "pytest-timeout>=2.3", "pytest-xdist>=3.6", "hypothesis>=6.100", "ruff"]
+
+[project.scripts]
+artifax = "artifax_agent.cli:main"
+
+[tool.maturin]
+python-source = "."
+module-name = "hypo_verify._native"
+manifest-path = "hypo_verify/_native/Cargo.toml"
+# The PyO3 extension-module feature is enabled only for maturin builds, so `cargo test --workspace` links libpython.
+features = ["extension-module"]
+python-packages = ["hypo_verify", "artifax_agent"]
+include = [{ path = "artifax_agent/storage/schema.sql", format = ["sdist", "wheel"] }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+faulthandler_timeout = 240
+addopts = '-m "not live" --timeout=300 --timeout-method=thread --dist loadgroup'
+markers = [
+    "live: live LLM network tests",
+    "live_eval: opt-in multi-model NL compiler live evaluation suite (also marked live)",
+    "serial: load-sensitive timing or solver-budget tests executed in the serial lane (-n 0)",
+    "xdist_group(name): group tests onto the same pytest-xdist worker when using --dist loadgroup",
+    "cargo: tests that compile a synthesized simulator crate with the local Rust toolchain",
+]
+
+[tool.ruff.lint]
+# PLW1514 (unspecified-encoding) is a preview rule; enable preview only for explicitly selected rules
+# so the `unset PYTHONUTF8` CI lane is backed by a real static check.
+preview = true
+explicit-preview-rules = true
+extend-select = ["PLW1514"]

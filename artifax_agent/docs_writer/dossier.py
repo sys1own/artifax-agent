@@ -1,0 +1,142 @@
+"""DESIGN_DOSSIER.md writer (Layer 5, zero LLM): seven fixed sections, atomically replaced every cycle.
+
+The verdict banner reads CERTIFIED strictly iff the absorbing verdict ends in _CERTIFIED.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from ..schemas.system_ir import SlotRole, SystemModelIR
+from ..schemas.task_spec import TaskSpec
+
+__all__ = ["DossierData", "render_dossier", "write_dossier"]
+
+
+@dataclass
+class DossierData:
+    task: TaskSpec
+    ir: SystemModelIR | None
+    verdict: str | None
+    verdict_reason: str
+    cycle_id: int
+    front: Sequence[Mapping[str, Any]] = ()
+    vault_receipts: Mapping[str, tuple[str, str]] = field(default_factory=dict)  # component -> (run id, manifest)
+    supersessions: Sequence[Mapping[str, Any]] = ()
+    refutations: Sequence[Any] = ()
+    bottlenecks: Sequence[Mapping[str, Any]] = ()
+    certified_bounds: Mapping[str, float] = field(default_factory=dict)
+    infeasibility: Mapping[str, Any] | None = None
+    spend_usd: float = 0.0
+
+
+def _f(v: Any) -> str:
+    try:
+        return f"{float(v):.6g}"
+    except (TypeError, ValueError):
+        return "n/a" if v is None else str(v)
+
+
+def render_dossier(d: DossierData) -> str:
+    t = d.task
+    certified = bool(d.verdict and d.verdict.endswith("_CERTIFIED"))
+    banner = (f"CERTIFIED: {d.verdict}" if certified else f"NOT CERTIFIED: {d.verdict or 'IN_PROGRESS'}")
+    out = [f"# DESIGN_DOSSIER: {t.task_id}", "",
+           "Machine-written by deterministic templates from sealed run state; no language model edits this file.", "",
+           "## 1. Verdict", "", f"**{banner}**", "",
+           f"- Cycle: {d.cycle_id}", f"- Reason: {d.verdict_reason or 'n/a'}",
+           f"- TaskSpec lock (0x10): `{t.task_lock_blake3}`",
+           f"- Active SystemModelIR (0x11): `{d.ir.model_blake3 if d.ir else 'none'}`",
+           f"- Total charged spend: ${d.spend_usd:.6f}", "",
+           "## 2. Locked TaskSpec", "", f"Regime: {t.physical_regime}", "",
+           "| Kind | Id | Definition |", "| --- | --- | --- |"]
+    for dv in t.design_variables:
+        out.append(f"| design variable | {dv.name} | [{_f(dv.lo)}, {_f(dv.hi)}] {dv.unit_expr} |")
+    for o in t.objectives:
+        out.append(f"| objective | {o.objective_id} | {o.direction} {o.metric_port} [{o.unit_expr}] |")
+    for k in t.constraints:
+        out.append(f"| hard constraint | {k.constraint_id} | {k.metric_port} {k.comparator} {_f(k.threshold)} "
+                   f"{k.unit_expr} |")
+    for n, v in sorted(t.global_constants.items()):
+        out.append(f"| locked constant | {n} | {_f(v[0])} {v[1]} |")
+    out += ["", "## 3. Active Verified Subsystem Graph and Vault Receipts", ""]
+    if d.ir is None or not d.ir.components:
+        out.append("No certified component is active.")
+    else:
+        out += ["| Component | Subsystem | Tier | Kind | Inputs (certified box) | Outputs | Vault run | Manifest |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+        for c in d.ir.components:
+            ins = "; ".join(f"{p.name} [{_f(p.domain_lo)}, {_f(p.domain_hi)}] {p.unit_expr}"
+                            for p in c.ports_with_role(SlotRole.INPUT_PORT))
+            outs = "; ".join(f"{p.name} {p.unit_expr}" for p in c.ports_with_role(SlotRole.OUTPUT_PORT))
+            run, man = d.vault_receipts.get(c.component_id, (c.provenance.vault_run_id, c.provenance.vault_manifest_blake3))
+            out.append(f"| {c.component_id} | {c.subsystem_tag} | {int(c.fidelity_tier)} | {c.program_kind.value} | "
+                       f"{ins or '-'} | {outs or '-'} | `{run}` | `{man[:16]}` |")
+        out.append("")
+        out.append("Wiring: " + "; ".join(f"{w.src_component}.{w.src_port} -> {w.dst_component}.{w.dst_port}"
+                                          + (f" (x{_f(w.unit_scale)} +{_f(w.unit_offset)})"
+                                             if (w.unit_scale, w.unit_offset) != (1.0, 0.0) else "")
+                                          for w in d.ir.wires))
+        out.append("")
+        out.append("Execution plan: " + "; ".join(f"layer {b.kahn_layer} {list(b.component_ids)} {b.solver_strategy}"
+                                                  for b in d.ir.execution_plan))
+    out += ["", "## 4. Current Best and Certified Pareto Frontier", ""]
+    if d.front:
+        objs = [o.objective_id for o in t.objectives]
+        cons = [k.constraint_id for k in t.constraints]
+        dvs = [dv.name for dv in t.design_variables]
+        out.append("| # | " + " | ".join(dvs + objs + [f"margin {c}" for c in cons]) + " |")
+        out.append("| --- " * (1 + len(dvs) + len(objs) + len(cons)) + "|")
+        for i, p in enumerate(d.front[:20]):
+            row = [_f((p.get("design") or {}).get(n)) for n in dvs] + [_f((p.get("objectives") or {}).get(o)) for o in objs] \
+                  + [_f((p.get("slacks") or {}).get(c)) for c in cons]
+            out.append(f"| {i + 1} | " + " | ".join(row) + " |")
+        for oid, b in d.certified_bounds.items():
+            out.append(f"\nFalsum-certified bound on {oid}: {_f(b)}")
+    else:
+        out.append("No certified feasible design yet.")
+    out += ["", "## 5. Superseded Model Lineage and Bias Corrections", ""]
+    if d.ir is not None and d.ir.superseded_lineage:
+        for old, new, cyc in d.ir.superseded_lineage:
+            out.append(f"- Cycle {cyc}: `{old}` superseded by `{new}`")
+    for s in d.supersessions:
+        out.append(f"- Audit `{str(s.get('audit_blake3', ''))[:16]}` ({s.get('supersedes_component_id')} -> "
+                   f"{s.get('candidate_component_id')}): bias shifts {json.dumps(s.get('l4_bias_shifts') or {}, sort_keys=True)}, "
+                   f"delta hypervolume {_f(s.get('l4_delta_hypervolume'))}")
+    if (d.ir is None or not d.ir.superseded_lineage) and not d.supersessions:
+        out.append("No supersession.")
+    out += ["", "## 6. Refutation Ledger Dead-Ends", ""]
+    if d.refutations:
+        for e in d.refutations:
+            out.append(f"- Cycle {e.cycle_id}, {e.subsystem_tag}: '{e.claim_expression}' refuted by vault run "
+                       f"`{e.vault_run_id}` at {e.witness}" + (f"; MUS {list(e.mus_core)}" if e.mus_core else "")
+                       + f" (entry `{e.entry_blake3[:16]}`)")
+    else:
+        out.append("No refuted claim.")
+    out += ["", "## 7. Open Bottlenecks and Final Proof", ""]
+    if d.infeasibility:
+        inf = d.infeasibility
+        out.append(f"Definitive infeasibility certificate (0x17) `{inf.get('digest', '')}` via {inf.get('method')}:")
+        for lbl, expr in zip(inf.get("mus") or (), inf.get("mus_expressions") or ()):
+            out.append(f"- {lbl}: {expr}")
+    if d.certified_bounds and certified:
+        out.append("Optimality: the best certified design is within the locked gap of a Falsum-certified bound.")
+    if d.bottlenecks and not certified:
+        for b in d.bottlenecks:
+            out.append(f"- {b.get('bottleneck_id')} (tier {b.get('tier')}): {b.get('summary')}")
+    elif not d.infeasibility and not (d.certified_bounds and certified):
+        out.append("None.")
+    return "\n".join(out) + "\n"
+
+
+def write_dossier(path: Path, text: str) -> None:
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)

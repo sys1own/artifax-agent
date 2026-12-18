@@ -1,0 +1,279 @@
+{
+ "schema": "falsum.audit.fixture.v1",
+ "id": "T4_infeasible",
+ "draw": 0,
+ "origin": "authored",
+ "prompt_sha256": "d1d3f6f7332e5894",
+ "stage2_mode": "legacy",
+ "calls": [
+  {
+   "stage": "nl_stage1",
+   "ok": true,
+   "raw_text": "stub derivation",
+   "parsed": null,
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  },
+  {
+   "stage": "nl_stage2",
+   "ok": true,
+   "raw_text": "",
+   "parsed": {
+    "schema_version": "invar.intent.v1",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "POLAR",
+    "scientific_domain": "QUANTUM_STATMECH",
+    "problem_summary": "De Sitter horizon information capacity versus continuum mode counting.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "symbols": [
+     {
+      "name": "Lambda",
+      "role": "constant",
+      "unit": "m^-2",
+      "value_expr": "1.1056e-52",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "user_explicit",
+      "description": "Lambda"
+     },
+     {
+      "name": "c_light",
+      "role": "constant",
+      "unit": "m/s",
+      "value_expr": "299792458",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "literature_standard",
+      "description": "c_light"
+     },
+     {
+      "name": "G_N",
+      "role": "constant",
+      "unit": "m^3/(kg*s^2)",
+      "value_expr": "6.67430e-11",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "literature_standard",
+      "description": "G_N"
+     },
+     {
+      "name": "hbar",
+      "role": "constant",
+      "unit": "J*s",
+      "value_expr": "1.054571817e-34",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "literature_standard",
+      "description": "hbar"
+     },
+     {
+      "name": "R_dS",
+      "role": "output_metric",
+      "unit": "m",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "derived",
+      "description": "R_dS"
+     },
+     {
+      "name": "l_P",
+      "role": "output_metric",
+      "unit": "m",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "derived",
+      "description": "l_P"
+     },
+     {
+      "name": "S_dS",
+      "role": "output_metric",
+      "unit": "1",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "derived",
+      "description": "S_dS"
+     },
+     {
+      "name": "N_bits",
+      "role": "output_metric",
+      "unit": "bits",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "derived",
+      "description": "N_bits"
+     }
+    ],
+    "equations": [
+     {
+      "id": "eq_R",
+      "form": "algebraic_explicit",
+      "lhs": "R_dS",
+      "rhs": "sqrt(3 / Lambda)",
+      "solve_for": "",
+      "regime_condition": "",
+      "provenance": "literature_standard"
+     },
+     {
+      "id": "eq_lP",
+      "form": "algebraic_explicit",
+      "lhs": "l_P",
+      "rhs": "sqrt(hbar * G_N / c_light^3)",
+      "solve_for": "",
+      "regime_condition": "",
+      "provenance": "literature_standard"
+     },
+     {
+      "id": "eq_S",
+      "form": "algebraic_explicit",
+      "lhs": "S_dS",
+      "rhs": "pi * R_dS^2 / l_P^2",
+      "solve_for": "",
+      "regime_condition": "",
+      "provenance": "literature_standard"
+     },
+     {
+      "id": "eq_N",
+      "form": "algebraic_explicit",
+      "lhs": "N_bits",
+      "rhs": "S_dS / ln(2)",
+      "solve_for": "",
+      "regime_condition": "",
+      "provenance": "literature_standard"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "functionals": [],
+    "intent_items": [
+     {
+      "id": "q_bits",
+      "role": "REQUESTED_QUANTITY",
+      "predicate_expr": "N_bits",
+      "quantifier": "none",
+      "time_scope": "none",
+      "unit": "",
+      "config_key": "none",
+      "provenance": "derived_from_user",
+      "source_quote": "finite holographic horizon information capacity"
+     }
+    ],
+    "analyses": [],
+    "assumptions_ledger": [
+     {
+      "id": "asm_c_light",
+      "symbol_or_eq_ref": "c_light",
+      "assumption_text": "CODATA or standard GR relation",
+      "justification": "standard physics"
+     },
+     {
+      "id": "asm_G_N",
+      "symbol_or_eq_ref": "G_N",
+      "assumption_text": "CODATA or standard GR relation",
+      "justification": "standard physics"
+     },
+     {
+      "id": "asm_hbar",
+      "symbol_or_eq_ref": "hbar",
+      "assumption_text": "CODATA or standard GR relation",
+      "justification": "standard physics"
+     },
+     {
+      "id": "asm_R_dS",
+      "symbol_or_eq_ref": "R_dS",
+      "assumption_text": "CODATA or standard GR relation",
+      "justification": "standard physics"
+     },
+     {
+      "id": "asm_l_P",
+      "symbol_or_eq_ref": "l_P",
+      "assumption_text": "CODATA or standard GR relation",
+      "justification": "standard physics"
+     },
+     {
+      "id": "asm_S_dS",
+      "symbol_or_eq_ref": "S_dS",
+      "assumption_text": "CODATA or standard GR relation",
+      "justification": "standard physics"
+     },
+     {
+      "id": "asm_N_bits",
+      "symbol_or_eq_ref": "N_bits",
+      "assumption_text": "CODATA or standard GR relation",
+      "justification": "standard physics"
+     },
+     {
+      "id": "asm_eq_R",
+      "symbol_or_eq_ref": "eq_R",
+      "assumption_text": "CODATA or standard GR relation",
+      "justification": "standard physics"
+     },
+     {
+      "id": "asm_eq_lP",
+      "symbol_or_eq_ref": "eq_lP",
+      "assumption_text": "CODATA or standard GR relation",
+      "justification": "standard physics"
+     },
+     {
+      "id": "asm_eq_S",
+      "symbol_or_eq_ref": "eq_S",
+      "assumption_text": "CODATA or standard GR relation",
+      "justification": "standard physics"
+     },
+     {
+      "id": "asm_eq_N",
+      "symbol_or_eq_ref": "eq_N",
+      "assumption_text": "CODATA or standard GR relation",
+      "justification": "standard physics"
+     }
+    ],
+    "clarification_needed": []
+   },
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  }
+ ],
+ "recorded": {
+  "ok": true,
+  "outcome": "SEALED",
+  "reason": "",
+  "early": null,
+  "repairs": 0,
+  "claim_lock": "f8a84d2eadc71f56ed3a676f08534c2f3efa91c2a11111a2f04a9545a94976cc",
+  "blueprint_digest": "1e959df747d54ed387cf342aa747158d50e8e05d7cd1c39bf5e666d4bb81fc18",
+  "downstream": "COMPUTED_NO_CLAIM",
+  "input_tokens": 0,
+  "output_tokens": 0
+ }
+}

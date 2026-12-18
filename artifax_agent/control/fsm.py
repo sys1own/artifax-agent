@@ -1,0 +1,661 @@
+"""Closed-loop, crash-resumable design FSM (Layer 4).
+
+Only PROPOSE_HYPOTHESIS, PROPOSE_WIRING (when deterministic wiring is ambiguous), RECONCILE_CONTRADICTION and the
+TEST_GLOBAL_INFEASIBILITY feasibility assessment ever reach the outer LLM; every other state is deterministic. The FSM
+state, the cycle counter and a JSON context are persisted to SQLite WAL at every state boundary, so `artifax resume`
+continues from the exact committed state (states after RUN_FALSUM re-enter from the durable Vault receipt).
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping, Protocol
+
+from hypo_verify.ir.expr_ast import render_expr
+
+from ..composition.system_ir import build_system_ir, expr_of, extend_wiring, open_metrics
+from ..composition.tx_store import TxStore
+from ..composition.vault_admission import AdmittedComponent, AdmittedRefutation, admit_bundle
+from ..consistency.gate_l1_static import normalize_wire_units
+from ..consistency.gate_l2_domain import output_expression
+from ..consistency.infeasibility import prove_infeasibility
+from ..consistency.pipeline import GateOutcome, as_gate, integrate, supersede
+from ..falsum_seam.client import FalsumSeamProtocol
+from ..falsum_seam.grounding import build_grounding
+from ..governance.budget_governor import BudgetGovernor
+from ..governance.refutation_ledger import RefutationLedger, claim_family, proposal_fingerprint
+from ..schemas.errors import ConsistencyGateError, IntegrityError, ToolchainError, VaultAdmissionError
+from ..schemas.falsum_envelope import BudgetExceededAbort, FalsumOutcomeEnvelope, FalsumVerdict
+from ..schemas.llm_io import (
+    AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, WiringIntent,
+)
+from ..schemas.system_ir import (
+    DESIGN_VAR, GLOBAL_CONST, OBJECTIVE, CertifiedComponent, FidelityTier, PortWire, SystemModelIR,
+)
+from ..schemas.task_spec import TaskSpec
+from ..sim.cargo_driver import build_simulator, run_simulator
+from ..storage.sealing import canonical_json
+from ..storage.state_db import StateDB, utc_now
+from .bottleneck import Bottleneck, certified_front, phase_for, rank_bottlenecks
+from .cycle_brief import build_brief
+from .llm_agent import TranslationFailed
+from .termination import TerminationState, evaluate_termination
+
+__all__ = ["ArtifaxFSM", "Reporter", "CycleRecord", "TERMINAL_STATES", "POST_FALSUM_STATES"]
+
+TERMINAL_STATES = ("GOAL_ACHIEVED_CERTIFIED", "PARETO_CONVERGED_CERTIFIED", "DEFINITIVE_INFEASIBILITY_CERTIFIED",
+                   "BUDGET_EXHAUSTED_CHECKPOINTED", "STALLED_CIRCUIT_BREAKER", "FATAL_INTEGRITY_HALT",
+                   "FATAL_TOOLCHAIN_HALT")
+POST_FALSUM_STATES = ("UPDATE_REFUTATION_LEDGER", "PROPOSE_WIRING", "INTEGRATION_CONSISTENCY_GATE",
+                      "RECONCILE_CONTRADICTION", "COMPILE_AND_OPTIMIZE_SIM")
+OPT_REQUEST = {"cmd": "optimize", "seed": 20260101, "population": 32, "generations": 25}
+
+
+class Reporter(Protocol):
+    def on_event(self, kind: str, payload: Mapping[str, Any]) -> None: ...
+    def on_cycle(self, record: "CycleRecord", fsm: "ArtifaxFSM") -> None: ...
+    def on_terminal(self, verdict: str, reason: str, fsm: "ArtifaxFSM") -> None: ...
+
+
+@dataclass
+class CycleRecord:
+    cycle_id: int
+    started_utc: str
+    top_bottleneck: str | None = None
+    phase: str = ""
+    proposal: dict[str, Any] | None = None
+    falsum_verdict: str | None = None
+    vault_run_id: str | None = None
+    vault_manifest: str | None = None
+    consistency: dict[str, Any] | None = None
+    committed_digest: str | None = None
+    outcome: str = ""
+    hypervolume: float | None = None
+    hv_delta: float | None = None
+    best_objectives: dict[str, float] | None = None
+    notes: list[str] = field(default_factory=list)
+
+
+class ArtifaxFSM:
+    def __init__(self, workspace: Path, *, db: StateDB, governor: BudgetGovernor, task: TaskSpec, run_id: str,
+                 agent: Any, falsum: FalsumSeamProtocol, reporter: Reporter | None = None,
+                 cargo_target_dir: Path | None = None, falsum_root: Path | None = None) -> None:
+        self.ws = Path(workspace)
+        self.art = self.ws / ".artifax"
+        self.db, self.gov, self.task, self.run_id = db, governor, task, run_id
+        self.agent, self.falsum, self.reporter = agent, falsum, reporter
+        self.target_dir = cargo_target_dir
+        self.falsum_root = falsum_root or (self.art / "falsum")
+        self.store = TxStore(db, run_id)
+        self.ledger = RefutationLedger(db, run_id)
+        row = db.query_one("SELECT fsm_state, fsm_context_json, current_cycle FROM runs WHERE run_id=?", (run_id,))
+        if row is None:
+            raise IntegrityError("RUN_NOT_FOUND", run_id)
+        self.state = row["fsm_state"]
+        self.ctx: dict[str, Any] = json.loads(row["fsm_context_json"] or "{}")
+        self.ctx.setdefault("cycle_id", int(row["current_cycle"] or 0))
+        for k, v in (("hv_history", []), ("fingerprints", []), ("duplicate_cycles", []), ("certified_bounds", {}),
+                     ("examined_upgrades", []), ("empty_streak", 0), ("no_progress", 0), ("contradictions", 0),
+                     ("last_opt", None), ("last_sens", []), ("vault_runs", []), ("l3_notes", []),
+                     ("terminal_reason", "")):
+            self.ctx.setdefault(k, v)
+        self.record: CycleRecord | None = None
+        if self.ctx.get("record"):
+            self.record = CycleRecord(**self.ctx["record"])
+        self._outcome: GateOutcome | None = None
+        self._candidate_ir: SystemModelIR | None = None
+
+    # -------------------------------------------------------------------------------------------- persistence
+    @property
+    def cycle_id(self) -> int:
+        return int(self.ctx["cycle_id"])
+
+    def _persist(self, state: str) -> None:
+        self.state = state
+        if self.record is not None:
+            self.ctx["record"] = self.record.__dict__
+        with self.db.begin_immediate() as cur:
+            cur.execute("UPDATE runs SET fsm_state=?, fsm_context_json=?, current_cycle=?, updated_at_utc=?, "
+                        "wall_clock_used_s=? WHERE run_id=?",
+                        (state, json.dumps(self.ctx, sort_keys=True, default=str), self.cycle_id, utc_now(),
+                         self.gov.wall_clock_elapsed_s(), self.run_id))
+        self._event("STATE", {"state": state, "cycle": self.cycle_id})
+
+    def _event(self, kind: str, payload: Mapping[str, Any]) -> None:
+        if self.reporter is not None:
+            self.reporter.on_event(kind, payload)
+
+    def diagnostic(self, kind: str, payload: Mapping[str, Any]) -> None:
+        with self.db.begin_immediate() as cur:
+            seq = cur.execute("SELECT COALESCE(MAX(seq), -1) + 1 FROM diagnostics WHERE run_id=? AND cycle_id=?",
+                              (self.run_id, self.cycle_id)).fetchone()[0]
+            cur.execute("INSERT INTO diagnostics (run_id, cycle_id, seq, kind, payload_json) VALUES (?,?,?,?,?)",
+                        (self.run_id, self.cycle_id, seq, kind, json.dumps(payload, sort_keys=True, default=str)))
+        if kind == "REASONING_ARTIFACT":
+            d = self.art / "cycles" / f"{self.cycle_id:04d}"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"reasoning_{seq:02d}_{payload.get('step', 'step').lower()}.md").write_text(
+                str(payload.get("text", "")), encoding="utf-8")
+        self._event(kind, {"cycle": self.cycle_id, **({k: v for k, v in payload.items() if k != "text"})})
+
+    def active_ir(self) -> SystemModelIR | None:
+        return self.store.active()
+
+    def sim_dir(self) -> Path:
+        return self.art / "sim_workspace"
+
+    # ---------------------------------------------------------------------------------------------- main loop
+    def run(self) -> str:
+        if self.state in TERMINAL_STATES:
+            return self.state
+        handlers = {"INIT": self._diagnose, "DIAGNOSE_SIM_BOTTLENECK": self._diagnose,
+                    "PROPOSE_HYPOTHESIS": self._propose, "DEDUP_AND_REFUTATION_FILTER": self._propose,
+                    "RUN_FALSUM": self._run_falsum, "EVALUATE_TERMINATION": self._evaluate,
+                    **{s: self._post_falsum for s in POST_FALSUM_STATES}}
+        try:
+            while self.state not in TERMINAL_STATES:
+                if self.state == "FINALIZE_DOSSIER":
+                    self._finalize()
+                    break
+                nxt = handlers[self.state]()
+                if nxt in TERMINAL_STATES:
+                    self.ctx["pending_verdict"] = nxt
+                    nxt = "FINALIZE_DOSSIER"
+                self._persist(nxt)
+        except BudgetExceededAbort as exc:
+            self.ctx["pending_verdict"] = "BUDGET_EXHAUSTED_CHECKPOINTED"
+            self.ctx["terminal_reason"] = f"budget cap reached on axis {exc.axis}"
+            self._persist("FINALIZE_DOSSIER")
+            self._finalize()
+        except (VaultAdmissionError, IntegrityError) as exc:
+            self.ctx["pending_verdict"] = "FATAL_INTEGRITY_HALT"
+            self.ctx["terminal_reason"] = f"{exc.code}: {exc}"
+            self._persist("FINALIZE_DOSSIER")
+            self._finalize()
+        except ToolchainError as exc:
+            self.ctx["pending_verdict"] = "FATAL_TOOLCHAIN_HALT"
+            self.ctx["terminal_reason"] = f"{exc.code}: {exc}"
+            self._persist("FINALIZE_DOSSIER")
+            self._finalize()
+        return self.state
+
+    # ------------------------------------------------------------------------------------------- DIAGNOSE
+    def _bottlenecks(self, ir: SystemModelIR | None) -> list[Bottleneck]:
+        return rank_bottlenecks(self.task, ir, opt=self.ctx["last_opt"], sensitivities=self.ctx["last_sens"],
+                                empty_feasible_streak=self.ctx["empty_streak"],
+                                examined_upgrades=self.ctx["examined_upgrades"],
+                                upper_bound_certified=bool(self.ctx["certified_bounds"]))
+
+    def _diagnose(self) -> str:
+        nxt = self.cycle_id + 1
+        self.gov.check_cycle_cap(nxt)
+        self.ctx["cycle_id"] = nxt
+        self.gov.current_cycle = nxt
+        ir = self.active_ir()
+        bns = self._bottlenecks(ir)
+        self.record = CycleRecord(cycle_id=nxt, started_utc=utc_now(), top_bottleneck=bns[0].bottleneck_id if bns else None,
+                                  phase=phase_for(bns[0] if bns else None))
+        self.ctx.update(bottlenecks=[b.to_dict() for b in bns], dedup_hits=0, exclusion_cards=[], proposal=None,
+                        envelope=None, parent_digest=ir.model_blake3 if ir else None, reconcile_attempts=0,
+                        cycle_progress=False, l3_notes=[])
+        with self.db.begin_immediate() as cur:
+            cur.execute("INSERT OR REPLACE INTO cycles (run_id, cycle_id, phase, bottleneck_json) VALUES (?,?,?,?)",
+                        (self.run_id, nxt, self.record.phase, json.dumps([b.to_dict() for b in bns], default=str)))
+        if not bns:
+            self.record.outcome = "NO_BOTTLENECK"
+            return "EVALUATE_TERMINATION"
+        if bns[0].intent == "TEST_GLOBAL_INFEASIBILITY":
+            return self._feasibility_assessment(ir, bns)
+        return "PROPOSE_HYPOTHESIS"
+
+    def _feasibility_assessment(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> str:
+        brief = self._brief(ir, bns, "TEST_INFEASIBILITY",
+                            "The certified feasible set has been empty for two cycles. Assess in prose whether the "
+                            "locked hard constraints are jointly unsatisfiable under the certified laws, and name the "
+                            "constraint ids you believe conflict.")
+        inv = {"constraint_ids": [k.constraint_id for k in self.task.constraints]}
+        try:
+            fa: FeasibilityAssessment = self.agent.assess_feasibility(brief.text, inv, cycle_id=self.cycle_id)
+            self.diagnostic("FEASIBILITY_ASSESSMENT", fa.model_dump(mode="json"))
+        except TranslationFailed as exc:
+            self.record.notes.append(f"feasibility assessment untranslatable: {exc.error}")
+        if ir is not None:
+            cert = prove_infeasibility(ir, self.task)
+            if cert is not None:
+                self._store_certificate(cert)
+        return "EVALUATE_TERMINATION"
+
+    # ------------------------------------------------------------------------------------------ PROPOSE + DEDUP
+    def _brief(self, ir: SystemModelIR | None, bns: list[Bottleneck], phase: str, directive: str):
+        front = certified_front(self.ctx["last_opt"])
+        symbols = {d.name for d in self.task.design_variables}
+        if ir is not None:
+            symbols |= {p.name for c in ir.components for p in c.ports}
+        return build_brief(self.task, ir, front=front, bottlenecks=bns, refutations=self.ledger.relevant(symbols),
+                           phase=phase, directive=directive, l3_notes=self.ctx["l3_notes"])
+
+    def _inventory(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> dict[str, Any]:
+        return {"bottleneck_ids": [b.bottleneck_id for b in bns],
+                "subsystems": list(self.task.required_subsystems),
+                "active_component_ids": [c.component_id for c in (ir.components if ir else ())],
+                "design_variables": {d.name: [d.lo, d.hi, d.unit_expr] for d in self.task.design_variables},
+                "metric_ports": sorted({o.metric_port for o in self.task.objectives}
+                                       | {k.metric_port for k in self.task.constraints}),
+                "active_ports": sorted(f"{c.component_id}.{p.name}" for c in (ir.components if ir else ())
+                                       for p in c.ports),
+                "locked_constants": sorted(self.task.global_constants)}
+
+    def _validate_proposal(self, ir: SystemModelIR | None, bns: list[Bottleneck]):
+        ids = {b.bottleneck_id for b in bns}
+        active = {c.component_id for c in (ir.components if ir else ())}
+
+        def check(p: HypothesisProposal) -> str | None:
+            if p.addresses_bottleneck_id not in ids:
+                return f"addresses_bottleneck_id must be one of {sorted(ids)}"
+            if p.falsum_mode == "MODE_B_STRUCTURED" and not p.structured_target_form \
+                    and p.hypothesis_intent != "CERTIFY_PHYSICAL_UPPER_BOUND":
+                return "MODE_B_STRUCTURED requires structured_target_form"
+            if p.falsum_mode == "MODE_A_NL" and not p.nl_hypothesis_brief:
+                return "MODE_A_NL requires nl_hypothesis_brief"
+            if p.supersedes_component_id and p.supersedes_component_id not in active:
+                return f"supersedes_component_id must be an active component {sorted(active)}"
+            if p.candidate_component_id in active and p.candidate_component_id != p.supersedes_component_id:
+                return f"candidate_component_id {p.candidate_component_id} is already active"
+            return None
+        return check
+
+    def _propose(self) -> str:
+        ir = self.active_ir()
+        bns = [Bottleneck(**b) for b in self.ctx["bottlenecks"]]
+        top = bns[0]
+        directive = (f"Address bottleneck {top.bottleneck_id} ({top.intent}). Decide one hypothesis: the target "
+                     "subsystem, a new component id, the exact physical law with every parameter value and SI unit, "
+                     "the input ranges it must hold over, and the claim the verifier should certify (a structured "
+                     "sweep claim for a closed-form law, or a natural-language claim otherwise). Explain why it is "
+                     "physically sound and how it avoids the refuted claims.")
+        if self.ctx["exclusion_cards"]:
+            directive += " EXCLUDED (already tried or refuted): " + " | ".join(self.ctx["exclusion_cards"])
+        brief = self._brief(ir, bns, self.record.phase, directive)
+        self.diagnostic("CYCLE_BRIEF", {"tokens": brief.tokens, "blocks": {k: len(v) for k, v in brief.blocks.items()}})
+        try:
+            proposal: HypothesisProposal = self.agent.propose_hypothesis(
+                brief.text, self._inventory(ir, bns), cycle_id=self.cycle_id, validate=self._validate_proposal(ir, bns))
+        except TranslationFailed as exc:
+            self.record.outcome = "PROPOSAL_UNTRANSLATABLE"
+            self.record.notes.append(exc.error[:300])
+            return "EVALUATE_TERMINATION"
+        if proposal.hypothesis_intent == "CERTIFY_PHYSICAL_UPPER_BOUND":
+            proposal = self._bound_proposal(proposal, ir, bns)
+            if proposal is None:
+                self.record.outcome = "UPPER_BOUND_NOT_COMPOSABLE"
+                return "EVALUATE_TERMINATION"
+        blocked = self.ledger.screen(proposal, self.ctx["fingerprints"])
+        fp = proposal_fingerprint(proposal)
+        if blocked is not None:
+            self.ctx["dedup_hits"] += 1
+            self.diagnostic("PROPOSAL_BLOCKED", {"code": blocked.code, "detail": blocked.detail})
+            if blocked.code == "DUPLICATE_PROPOSAL_FINGERPRINT":
+                self.ctx["duplicate_cycles"].append(self.cycle_id)
+            self.ctx["exclusion_cards"].append(f"{blocked.code}: {blocked.detail}"[:300])
+            if self.ctx["dedup_hits"] >= 2:
+                self.record.outcome = blocked.code
+                return "EVALUATE_TERMINATION"
+            return "PROPOSE_HYPOTHESIS"
+        self.ctx["fingerprints"].append(fp)
+        with self.db.begin_immediate() as cur:
+            cur.execute("INSERT OR IGNORE INTO proposal_fingerprints (run_id, cycle_id, fingerprint, outcome) "
+                        "VALUES (?,?,?,?)", (self.run_id, self.cycle_id, fp, "SUBMITTED"))
+            cur.execute("UPDATE cycles SET proposal_hash=?, proposal_json=? WHERE run_id=? AND cycle_id=?",
+                        (fp, proposal.model_dump_json(), self.run_id, self.cycle_id))
+        self.ctx["proposal"] = proposal.model_dump(mode="json")
+        self.record.proposal = {"mode": proposal.falsum_mode, "intent": proposal.hypothesis_intent,
+                                "target_id": proposal.falsum_target_id, "component": proposal.candidate_component_id,
+                                "subsystem": proposal.target_subsystem, "bottleneck": proposal.addresses_bottleneck_id}
+        return "RUN_FALSUM"
+
+    def _bound_proposal(self, p: HypothesisProposal, ir: SystemModelIR | None,
+                        bns: list[Bottleneck]) -> HypothesisProposal | None:
+        """The physical-ceiling claim is composed deterministically from the active certified laws (zero LLM)."""
+        b5 = next((b for b in bns if b.intent == "CERTIFY_PHYSICAL_UPPER_BOUND"), None)
+        if ir is None or b5 is None or b5.detail.get("best") is None:
+            return None
+        obj = next(o for o in self.task.objectives if o.objective_id == b5.detail["objective_id"])
+        src = next((w for w in ir.wires if w.dst_component == OBJECTIVE and w.dst_port == obj.objective_id), None)
+        expr = output_expression(ir, src.src_component, src.src_port) if src else None
+        if expr is None:
+            return None
+        best, tol = float(b5.detail["best"]), self.task.stopping_policy.optimality_gap_tol
+        if obj.direction == "MAXIMIZE":
+            bound, op = best + 0.5 * tol * abs(best), "<="
+            bound = float(f"{bound:.6g}") if float(f"{bound:.6g}") >= bound else bound * (1 + 1e-6)
+        else:
+            bound, op = best - 0.5 * tol * abs(best), ">="
+            bound = float(f"{bound:.6g}") if float(f"{bound:.6g}") <= bound else bound * (1 - 1e-6)
+        name = "J_" + obj.objective_id
+        form = {"schema_version": "invar.form.sweep.v1", "scientific_domain": "PHYSICS_THERMO",
+                "problem_summary": f"physical ceiling of {obj.objective_id} over the locked design box",
+                "quantifier": "forall_domain", "parameters": [],
+                "searched": [{"name": d.name, "unit": d.unit_expr, "low": repr(d.lo), "high": repr(d.hi)}
+                             for d in ir.design_variables],
+                "formulas": [{"name": name, "unit": obj.unit_expr, "expr": render_expr(expr_of(expr))}],
+                "extrema": [], "conditions": [{"lhs": name, "op": op, "rhs": repr(bound)}], "claim_unit": obj.unit_expr,
+                "source_quote": "For every " + ", ".join(f"{d.name} in [{d.lo!r}, {d.hi!r}]" for d in ir.design_variables)
+                                + f", {name} {op} {bound!r}"}
+        self.ctx["bound_claim"] = {"objective_id": obj.objective_id, "bound": bound, "direction": obj.direction}
+        return p.model_copy(update={"falsum_mode": "MODE_B_STRUCTURED", "falsum_target_id": "PARAM_SWEEP_UNIVERSAL",
+                                    "structured_target_form": form, "addresses_bottleneck_id": b5.bottleneck_id,
+                                    "nl_hypothesis_brief": None})
+
+    # ----------------------------------------------------------------------------------------------- FALSUM
+    def _run_falsum(self) -> str:
+        p = HypothesisProposal.model_validate(self.ctx["proposal"])
+        env = self.falsum.invoke(mode=p.falsum_mode, target_form=p.structured_target_form, nl_brief=p.nl_hypothesis_brief,
+                                 target_id=p.falsum_target_id, grounding=build_grounding(self.task, self.active_ir()),
+                                 cycle_id=self.cycle_id)
+        self.ctx["envelope"] = env.model_dump(mode="json")
+        self.record.falsum_verdict = env.verdict.value
+        self.record.vault_run_id = env.vault_run_id
+        self.record.vault_manifest = env.vault_manifest_blake3
+        self.ctx["vault_runs"].append(env.vault_run_id)
+        with self.db.begin_immediate() as cur:
+            cur.execute("UPDATE cycles SET falsum_run_id=?, falsum_verdict=? WHERE run_id=? AND cycle_id=?",
+                        (env.vault_run_id, env.verdict.value, self.run_id, self.cycle_id))
+        if env.reason_code == "BUDGET_CAP_REACHED":
+            raise BudgetExceededAbort("falsum", 0.0, 0.0, "embedded Falsum stopped at the budget cap")
+        if env.verdict == FalsumVerdict.VERIFIED_FALSIFICATION:
+            return "UPDATE_REFUTATION_LEDGER"
+        if env.verdict in (FalsumVerdict.VERIFIED_DISCOVERY, FalsumVerdict.VERIFIED_BOUNDARY_DISCOVERY):
+            if p.hypothesis_intent == "CERTIFY_PHYSICAL_UPPER_BOUND":
+                claim = self.ctx.get("bound_claim") or {}
+                if claim:
+                    self.ctx["certified_bounds"][claim["objective_id"]] = claim["bound"]
+                    self.ctx["cycle_progress"] = True
+                    self.record.outcome = "UPPER_BOUND_CERTIFIED"
+                    self.record.notes.append(f"certified {claim['objective_id']} bound {claim['bound']!r}")
+                return "EVALUATE_TERMINATION"
+            return "PROPOSE_WIRING"
+        self.record.outcome = f"FALSUM_{env.verdict.value}"
+        if env.reason_code:
+            self.record.notes.append(f"reason {env.reason_code}")
+        return "EVALUATE_TERMINATION"
+
+    def _envelope(self) -> FalsumOutcomeEnvelope:
+        return FalsumOutcomeEnvelope.model_validate(self.ctx["envelope"])
+
+    def _post_falsum(self) -> str:
+        """Resume entry for every state after RUN_FALSUM: re-derive from the durable Vault receipt."""
+        env = self._envelope()
+        if env.verdict == FalsumVerdict.VERIFIED_FALSIFICATION:
+            return self._update_refutations()
+        ir = self.active_ir()
+        if (ir.model_blake3 if ir else None) != self.ctx.get("parent_digest"):
+            return "EVALUATE_TERMINATION"  # the commit already happened before the crash
+        return self._wire_and_gate()
+
+    def _admit(self, supersedes: str | None = None) -> AdmittedComponent | AdmittedRefutation:
+        p = HypothesisProposal.model_validate(self.ctx["proposal"])
+        env = self._envelope()
+        return admit_bundle(self.falsum_root, env.vault_run_id, expected_manifest_digest=env.vault_manifest_blake3,
+                            component_id=p.candidate_component_id, subsystem_tag=p.target_subsystem,
+                            fidelity_tier=FidelityTier(p.fidelity_tier), cycle_id=self.cycle_id,
+                            supersedes_component_id=supersedes)
+
+    def _update_refutations(self) -> str:
+        adm = self._admit()
+        if not isinstance(adm, AdmittedRefutation):
+            raise IntegrityError("REFUTATION_ROUTE_MISMATCH", "a falsification receipt admitted as a positive candidate")
+        p = HypothesisProposal.model_validate(self.ctx["proposal"])
+        env = self._envelope()
+        witness = dict(adm.witness or (env.counterexample_witness.point if env.counterexample_witness else {}) or {})
+        entry = self.ledger.record(cycle_id=self.cycle_id, vault_run_id=adm.run_id, vault_manifest_hash=adm.manifest_digest,
+                                   subsystem_tag=p.target_subsystem, claim_expression=adm.claim_expression,
+                                   family=claim_family(p.target_subsystem, p.structured_target_form,
+                                                       p.nl_hypothesis_brief or ""),
+                                   witness=witness, mus_core=adm.mus_core, domain_box=adm.domain_box,
+                                   proposal_fp=proposal_fingerprint(p))
+        self.ctx["cycle_progress"] = True
+        self.record.outcome = "REFUTATION_RECORDED"
+        self.record.notes.append(f"refutation {entry.entry_blake3[:16]} witness {entry.witness}")
+        return "EVALUATE_TERMINATION"
+
+    # ------------------------------------------------------------------------------------ WIRING + GATES
+    def _wires_from_intent(self, intent: WiringIntent, ir: SystemModelIR | None,
+                           cand: CertifiedComponent) -> list[PortWire]:
+        out = []
+        for m in intent.wires:
+            s, d = m.src_ref.split(".", 1), m.dst_ref.split(".", 1)
+            out.append(PortWire(wire_id=f"w_{s[0].strip('$').lower()}_{s[1]}__{d[0].strip('$').lower()}_{d[1]}",
+                                src_component=s[0], src_port=s[1], dst_component=d[0], dst_port=d[1]))
+        return out
+
+    def _wire_and_gate(self) -> str:
+        p = HypothesisProposal.model_validate(self.ctx["proposal"])
+        adm = self._admit(p.supersedes_component_id)
+        if not isinstance(adm, AdmittedComponent):
+            raise IntegrityError("ADMISSION_ROUTE_MISMATCH", "a positive receipt admitted as negative evidence")
+        cand = adm.component
+        ir = self.active_ir()
+        workdir = self.sim_dir() / "gate"
+        parent_complete = ir is not None and not open_metrics(ir, self.task)
+        if p.supersedes_component_id:
+            out = supersede(ir, self.task, cand, p.supersedes_component_id, cycle_id=self.cycle_id, workdir=workdir,
+                            target_dir=self.target_dir, parent_binary=self._active_binary(ir) if parent_complete else None)
+            return self._after_gate(out, cand)
+        wires, unresolved = extend_wiring(self.task, ir.components if ir else (), ir.wires if ir else (), cand)
+        if unresolved:
+            self.diagnostic("WIRING_AMBIGUOUS", {"unresolved": unresolved})
+            inv = {"unresolved_ports": unresolved, "candidate_component_id": cand.component_id,
+                   "valid_sources": sorted({f"{DESIGN_VAR}.{d.name}" for d in self.task.design_variables}
+                                           | {f"{GLOBAL_CONST}.{n}" for n in self.task.global_constants}
+                                           | {f"{c.component_id}.{q.name}" for c in (ir.components if ir else ())
+                                              for q in c.ports})}
+            desc = "Bind each unresolved candidate input port to exactly one of the valid sources: " + json.dumps(unresolved)
+            valid = set(inv["valid_sources"])
+
+            def check(w: WiringIntent) -> str | None:
+                for m in w.wires:
+                    if m.src_ref not in valid or not m.dst_ref.startswith(cand.component_id + "."):
+                        return f"invalid mapping {m.src_ref} -> {m.dst_ref}"
+                return None
+            try:
+                intent = self.agent.propose_wiring(desc, inv, cycle_id=self.cycle_id, validate=check)
+            except TranslationFailed as exc:
+                self.record.outcome = "WIRING_UNRESOLVED"
+                self.record.notes.append(exc.error[:300])
+                return "EVALUATE_TERMINATION"
+            wires = tuple(wires) + tuple(self._wires_from_intent(intent, ir, cand))
+        comps = list(ir.components if ir else ()) + [cand]
+        provisional = build_system_ir(self.task, comps, wires, snapshot_seq=(ir.snapshot_seq + 1) if ir else 0,
+                                      parent_digest=ir.model_blake3 if ir else None,
+                                      superseded_lineage=ir.superseded_lineage if ir else ())
+        candidate = build_system_ir(self.task, comps, normalize_wire_units(provisional, provisional.wires),
+                                    snapshot_seq=provisional.snapshot_seq, parent_digest=provisional.parent_digest,
+                                    superseded_lineage=provisional.superseded_lineage)
+        out = integrate(candidate, self.task, cand.component_id, workdir=workdir, target_dir=self.target_dir,
+                        parent_ir=ir if parent_complete and not open_metrics(candidate, self.task) else None,
+                        parent_binary=self._active_binary(ir) if parent_complete else None)
+        if not out.passed and out.code == "L3_CROSS_MODEL_CONTRADICTION":
+            return self._reconcile(out, cand, ir)
+        return self._after_gate(out, cand)
+
+    def _consistency_summary(self, out: GateOutcome) -> dict[str, Any]:
+        r = out.report
+        return {"passed": out.passed, "code": out.code, "l1": r.l1_passed, "l2": r.l2_overlap_class, "l3": r.l3_passed,
+                "l4": r.l4_passed, "parity": r.diff_parity_max_rel_err, "discrepancy": r.l3_max_observable_discrepancy,
+                "bias_shifts": r.l4_bias_shifts, "delta_hv": r.l4_delta_hypervolume, "audit": r.audit_blake3,
+                "summary": r.diagnostic_summary}
+
+    def _reconcile(self, out: GateOutcome, cand: CertifiedComponent, ir: SystemModelIR) -> str:
+        self.diagnostic("CONSISTENCY_AUDIT", out.report.model_dump(mode="json"))
+        profile = out.details.get("profile") or []
+        conflicting = sorted({pp["active"].split(".")[0] for pp in profile if pp.get("max_rel_discrepancy", 0) > 0.02})
+        note = f"{out.report.diagnostic_summary}"
+        self.ctx["l3_notes"] = [note]
+        bns = [Bottleneck(**b) for b in self.ctx["bottlenecks"]]
+        brief = self._brief(ir, bns, self.record.phase,
+                            f"Level 3 found a cross-model contradiction between the new certified component "
+                            f"{cand.component_id} (fidelity tier {int(cand.fidelity_tier)}) and active component(s) "
+                            f"{conflicting}: {note}. Decide in prose whether the new model should supersede the old "
+                            "one, whether the two laws apply to different regimes, or whether the new model should be "
+                            "rejected, and justify it physically.")
+        inv = {"conflicting_old_component_ids": conflicting, "candidate_component_id": cand.component_id}
+        try:
+            rec: AssumptionReconciliation = self.agent.reconcile_contradiction(
+                brief.text, inv, cycle_id=self.cycle_id,
+                validate=lambda r: None if r.conflicting_old_component_id in conflicting
+                else f"conflicting_old_component_id must be one of {conflicting}")
+        except TranslationFailed as exc:
+            self.record.outcome = "RECONCILIATION_UNTRANSLATABLE"
+            self.record.notes.append(exc.error[:300])
+            self.record.consistency = self._consistency_summary(out)
+            return "EVALUATE_TERMINATION"
+        self.diagnostic("RECONCILIATION", rec.model_dump(mode="json"))
+        self.record.notes.append(f"reconciliation {rec.action} of {rec.conflicting_old_component_id}")
+        if rec.action != "SUPERSEDE_OLD":
+            self.record.outcome = f"CANDIDATE_{rec.action}"
+            self.record.consistency = self._consistency_summary(out)
+            return "EVALUATE_TERMINATION"
+        parent_complete = not open_metrics(ir, self.task)
+        out2 = supersede(ir, self.task, cand, rec.conflicting_old_component_id, cycle_id=self.cycle_id,
+                         workdir=self.sim_dir() / "gate", target_dir=self.target_dir,
+                         parent_binary=self._active_binary(ir) if parent_complete else None)
+        return self._after_gate(out2, cand)
+
+    def _after_gate(self, out: GateOutcome, cand: CertifiedComponent) -> str:
+        self.diagnostic("CONSISTENCY_AUDIT", out.report.model_dump(mode="json"))
+        self.record.consistency = self._consistency_summary(out)
+        with self.db.begin_immediate() as cur:
+            cur.execute("UPDATE cycles SET consistency_json=? WHERE run_id=? AND cycle_id=?",
+                        (canonical_json(self.record.consistency), self.run_id, self.cycle_id))
+        if not out.passed:
+            self.record.outcome = f"REJECTED_{out.code}"
+            return "EVALUATE_TERMINATION"
+        return self._commit_and_optimize(out, cand)
+
+    # -------------------------------------------------------------------------------- COMPILE AND OPTIMIZE
+    def _active_binary(self, ir: SystemModelIR) -> Path:
+        return build_simulator(ir, self.sim_dir() / "active", target_dir=self.target_dir).binary
+
+    def _commit_and_optimize(self, out: GateOutcome, cand: CertifiedComponent) -> str:
+        cir = out.candidate_ir
+        try:
+            digest = self.store.commit_candidate(cir, cycle_id=self.cycle_id, gates=[as_gate(out)],
+                                                 diff_parity_passed=bool(out.l3 and out.l3.diff and out.l3.diff.passed))
+        except ConsistencyGateError as exc:
+            self.record.outcome = f"ROLLBACK_{exc.code}"
+            return "EVALUATE_TERMINATION"
+        self.record.committed_digest = digest
+        self.record.outcome = "COMMITTED"
+        self.ctx["cycle_progress"] = True
+        if out.report.supersedes_component_id:
+            self.ctx["examined_upgrades"].append(out.report.supersedes_component_id)
+        with self.db.begin_immediate() as cur:
+            cur.execute("UPDATE cycles SET committed_digest=? WHERE run_id=? AND cycle_id=?",
+                        (digest, self.run_id, self.cycle_id))
+        binary = self._active_binary(cir)
+        if open_metrics(cir, self.task):
+            self.ctx["last_opt"], self.ctx["last_sens"] = None, []
+            return "EVALUATE_TERMINATION"
+        opt = run_simulator(binary, OPT_REQUEST)
+        self.ctx["last_opt"] = opt
+        front = certified_front(opt)
+        sens: list[dict] = []
+        if front:
+            knee = front[len(front) // 2]
+            sens = run_simulator(binary, {"cmd": "sensitivities", "point": knee["design"]}).get("sensitivities") or []
+        self.ctx["last_sens"] = sens
+        with self.db.begin_immediate() as cur:
+            cur.execute("DELETE FROM pareto_frontier WHERE run_id=? AND model_blake3=?", (self.run_id, digest))
+            for i, pt in enumerate(front):
+                cur.execute("INSERT INTO pareto_frontier (run_id, model_blake3, point_idx, design_vars_json, "
+                            "objectives_json, slacks_json, min_domain_margin) VALUES (?,?,?,?,?,?,?)",
+                            (self.run_id, digest, i, json.dumps(pt.get("design")), json.dumps(pt.get("objectives")),
+                             json.dumps(pt.get("slacks")),
+                             float(pt["min_margin"]) if pt.get("min_margin") is not None else 1e308))
+        return "EVALUATE_TERMINATION"
+
+    # -------------------------------------------------------------------------------------- TERMINATION
+    def _store_certificate(self, cert) -> None:
+        with self.db.begin_immediate() as cur:
+            cur.execute("INSERT OR IGNORE INTO terminal_certificates (certificate_blake3, run_id, kind, payload_json) "
+                        "VALUES (?,?,?,?)", (cert.certificate_blake3, self.run_id, "INFEASIBILITY_0x17",
+                                             canonical_json(cert.payload())))
+        self.ctx["infeasibility_cert"] = cert.certificate_blake3
+        self.diagnostic("INFEASIBILITY_CERTIFICATE", {"digest": cert.certificate_blake3, **cert.payload()})
+
+    def _evaluate(self) -> str:
+        ir = self.active_ir()
+        opt = self.ctx["last_opt"]
+        front = certified_front(opt)
+        closure = ir is not None and not open_metrics(ir, self.task)
+        hv = None
+        if closure and opt is not None:
+            hv = opt.get("hypervolume") if isinstance(opt.get("hypervolume"), (int, float)) else None
+            if self.record.outcome == "COMMITTED":
+                prev = self.ctx["hv_history"][-1] if self.ctx["hv_history"] else None
+                self.ctx["hv_history"].append(hv)
+                self.record.hv_delta = None if prev is None or hv is None else hv - prev
+            self.ctx["empty_streak"] = 0 if front else self.ctx["empty_streak"] + 1
+        self.record.hypervolume = hv
+        if front:
+            best = {}
+            for o in self.task.objectives:
+                vals = [float(p["objectives"][o.objective_id]) for p in front if p["objectives"].get(o.objective_id) is not None]
+                if vals:
+                    best[o.objective_id] = max(vals) if o.direction == "MAXIMIZE" else min(vals)
+            self.record.best_objectives = best
+        if closure and opt is not None and not front and not self.ctx.get("infeasibility_cert"):
+            cert = prove_infeasibility(ir, self.task)
+            if cert is not None:
+                self._store_certificate(cert)
+        self.ctx["no_progress"] = 0 if self.ctx["cycle_progress"] else self.ctx["no_progress"] + 1
+        bns = self._bottlenecks(ir)
+        dominating = sum(1 for b in bns if b.tier == 2)
+        st = TerminationState(task=self.task, closure_complete=closure, front=front, dominating_alerts=dominating,
+                              unresolved_contradictions=self.ctx["contradictions"],
+                              tier4_pending=any(b.tier == 4 for b in bns),
+                              certified_bounds=self.ctx["certified_bounds"],
+                              hv_history=[h for h in self.ctx["hv_history"] if h is not None],
+                              infeasibility_certificate=self.ctx.get("infeasibility_cert"),
+                              no_progress_streak=self.ctx["no_progress"], duplicate_cycles=self.ctx["duplicate_cycles"],
+                              current_cycle=self.cycle_id)
+        verdict, reason = evaluate_termination(st)
+        with self.db.begin_immediate() as cur:
+            rows = cur.execute("SELECT COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') THEN reserved_in "
+                               "ELSE actual_in END),0), COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') "
+                               "THEN reserved_out ELSE actual_out END),0), COALESCE(SUM(CASE WHEN status IN "
+                               "('PENDING','CRASH_CHARGED') THEN reserved_cost_usd ELSE actual_cost_usd END),0) FROM "
+                               "budget_reservations WHERE run_id=? AND cycle_id=? AND status != 'CANCELLED'",
+                               (self.run_id, self.cycle_id)).fetchone()
+            cur.execute("UPDATE cycles SET hypervolume=?, tokens_in=?, tokens_out=?, cost_usd=?, outcome=?, "
+                        "wall_clock_s=? WHERE run_id=? AND cycle_id=?",
+                        (hv, rows[0], rows[1], rows[2], self.record.outcome or "NO_OUTCOME",
+                         self.gov.wall_clock_elapsed_s(), self.run_id, self.cycle_id))
+        if self.reporter is not None:
+            self.reporter.on_cycle(self.record, self)
+        self.ctx["record"] = None
+        if verdict is not None:
+            self.ctx["terminal_reason"] = reason
+            return verdict
+        self.record = None
+        return "DIAGNOSE_SIM_BOTTLENECK"
+
+    def _finalize(self) -> str:
+        verdict = self.ctx.get("pending_verdict") or "STALLED_CIRCUIT_BREAKER"
+        reason = self.ctx.get("terminal_reason", "")
+        if self.record is not None and verdict in ("BUDGET_EXHAUSTED_CHECKPOINTED", "FATAL_INTEGRITY_HALT",
+                                                   "FATAL_TOOLCHAIN_HALT") and self.reporter is not None:
+            self.record.outcome = self.record.outcome or verdict
+            self.record.notes.append(reason)
+            self.reporter.on_cycle(self.record, self)
+            self.record = None
+            self.ctx["record"] = None
+        with self.db.begin_immediate() as cur:
+            cur.execute("UPDATE runs SET terminal_verdict=? WHERE run_id=?", (verdict, self.run_id))
+        self._persist(verdict)
+        if self.reporter is not None:
+            self.reporter.on_terminal(verdict, reason, self)
+        self.db.checkpoint()
+        return verdict
+

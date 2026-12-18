@@ -1,0 +1,7 @@
+[workspace]
+members = ["hypo_verify/_native", "crates/artifax_sim_runtime"]
+resolver = "2"
+
+[profile.release]
+# Deterministic IEEE-754: no fast-math style contraction is ever enabled by rustc; keep overflow checks off in release.
+opt-level = 3

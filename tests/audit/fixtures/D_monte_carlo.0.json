@@ -1,0 +1,126 @@
+{
+ "schema": "falsum.audit.fixture.v1",
+ "id": "D_monte_carlo",
+ "draw": 0,
+ "origin": "authored",
+ "prompt_sha256": "45589e445b399034",
+ "stage2_mode": "core",
+ "calls": [
+  {
+   "stage": "nl_stage1",
+   "ok": true,
+   "raw_text": "authored derivation",
+   "parsed": null,
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  },
+  {
+   "stage": "nl_stage2_core",
+   "ok": true,
+   "raw_text": "",
+   "parsed": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "UNIVERSAL",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Gaussian tail exceedance probability",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "ALGEBRAIC_CLOSURE",
+    "quantities": [
+     {
+      "name": "sigma",
+      "description": "sigma",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "1.5",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "z_thr",
+      "description": "z_thr",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "3.0",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_exceed",
+      "description": "p_exceed",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "equations": [
+     {
+      "name": "tail",
+      "form": "algebraic_explicit",
+      "lhs": "p_exceed",
+      "rhs": "1 - normal_cdf(z_thr / sigma)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "p_exceed",
+      "op": "<",
+      "rhs": "0.03",
+      "quantifier": "point_eval",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "the probability that Z exceeds 3.0 V is below 0.03"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   },
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  }
+ ],
+ "recorded": {
+  "ok": true,
+  "outcome": "SEALED",
+  "reason": "",
+  "early": null,
+  "repairs": 0,
+  "claim_lock": "a7da5350c582e3b7d4c873758024e83db26b8db774f7347ddb1b54958f81cf79",
+  "blueprint_digest": "6c5dab22fc248a49553c990389922980a284e0f254fc5f5c5910bc30cdbbc059",
+  "downstream": "INCONCLUSIVE_UNVERIFIED",
+  "input_tokens": 0,
+  "output_tokens": 0
+ }
+}

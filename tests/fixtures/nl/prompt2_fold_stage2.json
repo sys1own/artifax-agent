@@ -1,0 +1,267 @@
+{
+ "schema_version": "invar.intent.v1",
+ "feasibility_verdict": "OPTIMAL_DIRECT",
+ "question_kind": "DESIGN",
+ "scientific_domain": "PHYSICS_THERMO",
+ "problem_summary": "Locate the critical current boundary separating locally stable thermal equilibrium from thermal runaway in a spacecraft power semiconductor die with temperature-dependent Joule heating, conductive cooling, and radiative cooling.",
+ "independent_var": "T",
+ "horizon_low": "300",
+ "horizon_high": "550",
+ "symbols": [
+  {
+   "name": "T",
+   "role": "parameter",
+   "unit": "K",
+   "value_expr": "",
+   "domain_low": "300",
+   "domain_high": "550",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "temperature of the die"
+  },
+  {
+   "name": "I",
+   "role": "output_metric",
+   "unit": "A",
+   "value_expr": "",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "derived",
+   "description": "critical current boundary (computed from equilibrium)"
+  },
+  {
+   "name": "I_sq",
+   "role": "auxiliary",
+   "unit": "A^2",
+   "value_expr": "",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "derived",
+   "description": "square of current along equilibrium manifold"
+  },
+  {
+   "name": "T_a",
+   "role": "constant",
+   "unit": "K",
+   "value_expr": "300",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "ambient temperature"
+  },
+  {
+   "name": "R_0",
+   "role": "constant",
+   "unit": "ohm",
+   "value_expr": "0.05",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "reference electrical resistance"
+  },
+  {
+   "name": "gamma",
+   "role": "constant",
+   "unit": "K^-1",
+   "value_expr": "0.012",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "temperature coefficient of resistance"
+  },
+  {
+   "name": "R_th",
+   "role": "constant",
+   "unit": "K/W",
+   "value_expr": "6.0",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "thermal resistance for conductive cooling"
+  },
+  {
+   "name": "epsilon",
+   "role": "constant",
+   "unit": "1",
+   "value_expr": "0.85",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "emissivity"
+  },
+  {
+   "name": "A",
+   "role": "constant",
+   "unit": "m^2",
+   "value_expr": "0.02",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "radiating area"
+  },
+  {
+   "name": "sigma",
+   "role": "constant",
+   "unit": "W/(m^2*K^4)",
+   "value_expr": "5.670374419e-08",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "literature_standard",
+   "description": "Stefan-Boltzmann constant"
+  },
+  {
+   "name": "P_out",
+   "role": "auxiliary",
+   "unit": "W",
+   "value_expr": "",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "derived",
+   "description": "heat rejection power"
+  },
+  {
+   "name": "S",
+   "role": "auxiliary",
+   "unit": "W/K",
+   "value_expr": "",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "unspecified",
+   "discrete_values": [],
+   "provenance": "derived",
+   "description": "stability margin d(P_out - P_in)/dT along equilibrium"
+  }
+ ],
+ "equations": [
+  {
+   "id": "eq_P_out",
+   "form": "algebraic_explicit",
+   "lhs": "P_out",
+   "rhs": "(T - T_a)/R_th + epsilon * sigma * A * (T^4 - T_a^4)",
+   "solve_for": "",
+   "regime_condition": "",
+   "provenance": "user_explicit"
+  },
+  {
+   "id": "eq_I_sq",
+   "form": "algebraic_explicit",
+   "lhs": "I_sq",
+   "rhs": "P_out / (R_0 * exp(gamma * (T - T_a)))",
+   "solve_for": "",
+   "regime_condition": "",
+   "provenance": "derived"
+  },
+  {
+   "id": "eq_I",
+   "form": "algebraic_explicit",
+   "lhs": "I",
+   "rhs": "sqrt(I_sq)",
+   "solve_for": "",
+   "regime_condition": "",
+   "provenance": "derived"
+  },
+  {
+   "id": "eq_S",
+   "form": "algebraic_explicit",
+   "lhs": "S",
+   "rhs": "1/R_th + 4 * epsilon * sigma * A * T^3 - gamma * P_out",
+   "solve_for": "",
+   "regime_condition": "",
+   "provenance": "derived"
+  }
+ ],
+ "families": [],
+ "conservation_pools": [],
+ "functionals": [],
+ "intent_items": [
+  {
+   "id": "claim_stability",
+   "role": "HYPOTHESIS_CLAIM",
+   "predicate_expr": "S > 0",
+   "quantifier": "boundary_threshold",
+   "time_scope": "none",
+   "unit": "1",
+   "config_key": "none",
+   "provenance": "user_explicit",
+   "source_quote": "d(P_{\\\\text{out}} - P_{\\\\text{in}})/dT > 0"
+  },
+  {
+   "id": "request_Icrit",
+   "role": "REQUESTED_QUANTITY",
+   "predicate_expr": "I",
+   "quantifier": "none",
+   "time_scope": "none",
+   "unit": "A",
+   "config_key": "none",
+   "provenance": "user_explicit",
+   "source_quote": "I_{\\\\text{crit}} \\\\in [8.0, 22.0]\\\\ \\\\text{A}"
+  }
+ ],
+ "analyses": [],
+ "assumptions_ledger": [
+  {
+   "id": "as1",
+   "symbol_or_eq_ref": "sigma",
+   "assumption_text": "Stefan-Boltzmann constant is the standard literature value 5.670374419e-08 W/(m^2*K^4).",
+   "justification": "Standard physical constant"
+  },
+  {
+   "id": "as2",
+   "symbol_or_eq_ref": "T_a",
+   "assumption_text": "Ambient sink temperature T_a = 300 K is constant and is the reference temperature for the exponential temperature dependence and thermal radiation exchange.",
+   "justification": "User specified"
+  },
+  {
+   "id": "as3",
+   "symbol_or_eq_ref": "epsilon",
+   "assumption_text": "Emissivity epsilon = 0.85 is constant over the temperature range [300, 550] K.",
+   "justification": "Assumed for simplicity"
+  },
+  {
+   "id": "as4",
+   "symbol_or_eq_ref": "A",
+   "assumption_text": "Radiating area A = 0.02 m^2 is the effective radiating surface area.",
+   "justification": "User specified"
+  },
+  {
+   "id": "as5",
+   "symbol_or_eq_ref": "eq_P_out",
+   "assumption_text": "Conductive path is linear in temperature difference, characterized by constant thermal resistance R_th = 6.0 K/W.",
+   "justification": "User specified"
+  },
+  {
+   "id": "as6",
+   "symbol_or_eq_ref": "eq_I_sq",
+   "assumption_text": "Exponential temperature dependence of electrical resistance is valid over the entire temperature range [300, 550] K.",
+   "justification": "User specified"
+  },
+  {
+   "id": "as7",
+   "symbol_or_eq_ref": "eq_S",
+   "assumption_text": "Critical boundary is determined by a saddle-node bifurcation where the stability margin S vanishes.",
+   "justification": "Mathematical condition for loss of local stability"
+  }
+ ],
+ "clarification_needed": []
+}

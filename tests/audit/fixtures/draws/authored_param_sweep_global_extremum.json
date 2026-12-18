@@ -1,0 +1,234 @@
+{
+ "schema": "falsum.audit.draws.v1",
+ "name": "authored_param_sweep_global_extremum",
+ "target_id": "PARAM_SWEEP_GLOBAL_EXTREMUM",
+ "origin": "authored",
+ "prompt": "With g = x*(4 - x) and k = 4 - x for x in [0, 4], does there exist x in that box with k >= 2.5 and g >= 0.9 * (maximum of g over the box)?",
+ "draws": [
+  {
+   "label": "correct",
+   "payload": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "exists_domain",
+    "parameters": [],
+    "searched": [
+     {
+      "name": "x",
+      "unit": "1",
+      "low": "0",
+      "high": "4",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "g",
+      "unit": "1",
+      "expr": "x * (4 - x)",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "k",
+      "unit": "1",
+      "expr": "4 - x",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [
+     {
+      "name": "g_max",
+      "mode": "global_max",
+      "of": "g"
+     }
+    ],
+    "conditions": [
+     {
+      "lhs": "k",
+      "op": ">=",
+      "rhs": "2.5"
+     },
+     {
+      "lhs": "g",
+      "op": ">=",
+      "rhs": "0.9 * g_max"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "does there exist x in that box with k >= 2.5 and g >= 0.9 * (maximum of g over the box)"
+   }
+  },
+  {
+   "label": "quote-not-verbatim",
+   "payload": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "exists_domain",
+    "parameters": [],
+    "searched": [
+     {
+      "name": "x",
+      "unit": "1",
+      "low": "0",
+      "high": "4",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "g",
+      "unit": "1",
+      "expr": "x * (4 - x)",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "k",
+      "unit": "1",
+      "expr": "4 - x",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [
+     {
+      "name": "g_max",
+      "mode": "global_max",
+      "of": "g"
+     }
+    ],
+    "conditions": [
+     {
+      "lhs": "k",
+      "op": ">=",
+      "rhs": "2.5"
+     },
+     {
+      "lhs": "g",
+      "op": ">=",
+      "rhs": "0.9 * g_max"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "a paraphrase that is not in the prompt 123"
+   }
+  },
+  {
+   "label": "comparator-dash",
+   "payload": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "exists_domain",
+    "parameters": [],
+    "searched": [
+     {
+      "name": "x",
+      "unit": "1",
+      "low": "0",
+      "high": "4",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "g",
+      "unit": "1",
+      "expr": "x * (4 - x)",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "k",
+      "unit": "1",
+      "expr": "4 - x",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [
+     {
+      "name": "g_max",
+      "mode": "global_max",
+      "of": "g"
+     }
+    ],
+    "conditions": [
+     {
+      "lhs": "k",
+      "op": "-",
+      "rhs": "2.5"
+     },
+     {
+      "lhs": "g",
+      "op": ">=",
+      "rhs": "0.9 * g_max"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "does there exist x in that box with k >= 2.5 and g >= 0.9 * (maximum of g over the box)"
+   },
+   "reask": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "exists_domain",
+    "parameters": [],
+    "searched": [
+     {
+      "name": "x",
+      "unit": "1",
+      "low": "0",
+      "high": "4",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "g",
+      "unit": "1",
+      "expr": "x * (4 - x)",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "k",
+      "unit": "1",
+      "expr": "4 - x",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [
+     {
+      "name": "g_max",
+      "mode": "global_max",
+      "of": "g"
+     }
+    ],
+    "conditions": [
+     {
+      "lhs": "k",
+      "op": ">=",
+      "rhs": "2.5"
+     },
+     {
+      "lhs": "g",
+      "op": ">=",
+      "rhs": "0.9 * g_max"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "does there exist x in that box with k >= 2.5 and g >= 0.9 * (maximum of g over the box)"
+   }
+  }
+ ]
+}

@@ -1,0 +1,43 @@
+{
+ "schema": "falsum.audit.draws.v1",
+ "name": "authored_compute_only",
+ "target_id": "COMPUTE_ONLY",
+ "origin": "authored",
+ "prompt": "Compute the area A = pi*r^2 for r = 2.5 m.",
+ "draws": [
+  {
+   "label": "correct",
+   "payload": {
+    "schema_version": "invar.form.compute.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "disc area",
+    "scientific_domain": "MATHEMATICS",
+    "parameters": [
+     {
+      "name": "r",
+      "unit": "m",
+      "value": "2.5",
+      "sign": "positive",
+      "origin": "user_explicit"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "A",
+      "unit": "m^2",
+      "expr": "pi * r^2",
+      "origin": "user_explicit"
+     }
+    ],
+    "requested": [
+     {
+      "quantity": "A",
+      "source_quote": "Compute the area A = pi*r^2 for r = 2.5 m"
+     }
+    ]
+   }
+  }
+ ]
+}

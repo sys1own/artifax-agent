@@ -1,0 +1,62 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.12"]
+    # PYTHONUTF8 is deliberately left unset: every text open() names its encoding explicitly (ruff PLW1514).
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Fetch crates (synthesized simulators build with --offline)
+        run: cargo fetch
+
+      - name: Rust workspace tests (Falsum native core + artifax_sim_runtime)
+        run: cargo test --workspace --release
+
+      - name: Create virtual environment and build the native extension
+        shell: bash
+        run: |
+          python -m venv .venv
+          if [ -d .venv/Scripts ]; then BIN=.venv/Scripts; else BIN=.venv/bin; fi
+          "$BIN/python" -m pip install --upgrade pip maturin
+          "$BIN/maturin" develop --release --extras dev
+          echo "$PWD/$BIN" >> "$GITHUB_PATH"
+
+      - name: Lint (undefined names, missing encodings)
+        shell: bash
+        run: python -m ruff check hypo_verify artifax_agent tests --select F821,PLW1514
+
+      - name: Frozen epistemic core and six-layer import DAG
+        shell: bash
+        run: python -m pytest tests/test_frozen_core.py tests/test_import_dag.py -q -p no:cacheprovider
+
+      - name: Offline suite (parallel lane, includes ADV-01..ADV-08 and the ramjet E2E)
+        shell: bash
+        run: python -m pytest -m "not live and not serial" -n 4 -q -p no:cacheprovider
+
+      - name: Offline suite (serial lane, load-sensitive timing and solver-budget tests)
+        shell: bash
+        run: python -m pytest -m "serial and not live" -n 0 -q -p no:cacheprovider

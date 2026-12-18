@@ -1,0 +1,1405 @@
+"""Deterministic lowering from sealed `SciIR` (`CanonicalResearchIR`) to an executable Python kernel and research blueprint."""
+from __future__ import annotations
+
+import ast
+import operator
+from fractions import Fraction
+from typing import Any, Optional, TYPE_CHECKING
+
+from hypo_verify.ir.constants import EXTREMUM_BOX
+from hypo_verify.ir.function_registry import FUNCTION_REGISTRY, MATH_FUNCS, MAX_BINOMIAL_N, lower_nary_binary_tree
+from hypo_verify.ir.ihcg_bridge import SealedSciIR
+from hypo_verify.ir.schema import SciIR, SlotRole, state_initial_bindings, trajectory_reduction_diagnostics
+from hypo_verify.ir.forcing import aligned_steps
+
+if TYPE_CHECKING:
+    from hypo_verify.research.meaningfulness import ForcingSchedule
+
+
+_SPLITMIX64_HELPERS = """MC_SEED = 0
+
+def _splitmix64_uniform01(stream_id=0):
+    return invar_rand_u01(MC_SEED, 0, stream_id)
+
+def _splitmix64_normal01(stream_id=0):
+    return invar_rand_normal(MC_SEED, 1099511627776, stream_id)
+
+def _splitmix64_exponential1(stream_id=0):
+    return -math.log(1.0 - invar_rand_u01(MC_SEED, 2199023255552, stream_id))
+
+def _splitmix64_binomial(stream_id, n, p, *_extra):
+    n_int = int(n) if n == n and abs(n) < 1e9 else 0
+    if n_int != n or n_int < 1 or n_int > 4096 or not (0.0 <= p <= 1.0):
+        return float('nan')
+    hits = 0
+    for i in range(n_int):
+        if invar_rand_u01(MC_SEED, 3298534883328 + i, stream_id) < p:
+            hits += 1
+    return float(hits)
+"""
+
+
+def _render_expr_to_python(expr: Any, sym_names: set[str], *, for_ihcg: bool = False) -> str:
+    """ARCH-006: Single lowering authority for SciIR ExprNode -> executable & formal Python.
+
+    - Exhaustive node matching: unknown node kinds raise ValueError (never 0.0).
+    - Identical piecewise semantics for ``step(x)`` and ``if_then_else`` across
+      executable and formal paths.
+    - Seeded SplitMix64 streams for ``rand`` draws (never constant 0.5).
+    - n-ary ``min``/``max`` lowered via balanced binary trees; ``ln``/``clamp``/``tanh``
+      resolved through the single canonical function registry.
+    """
+    if isinstance(expr, str):
+        return expr
+    if hasattr(expr, "model_dump"):
+        expr = expr.model_dump(mode="json")
+    if isinstance(expr, (int, float)) and not isinstance(expr, bool):
+        return repr(float(expr))
+    if not isinstance(expr, dict):
+        raise ValueError(f"Unsupported SciIR expression node: {expr!r}")
+    kind = expr.get("kind") or expr.get("op")
+    if kind in ("const", "literal", "number", "Literal") or ("value" in expr and kind is None):
+        return repr(float(expr["value"]))
+    if kind in ("sym", "symbol", "var", "Symbol"):
+        return str(expr["name"])
+    if kind in ("unary", "Unary"):
+        op = str(expr.get("op") or expr.get("operator") or "")
+        inner = _render_expr_to_python(expr.get("arg") if "arg" in expr else expr.get("operand"), sym_names, for_ihcg=for_ihcg)
+        if op in ("neg", "-"):
+            return f"(-({inner}))"
+        if op == "abs":
+            return f"abs({inner})"
+        if op == "step":
+            # Identical Heaviside semantics in both executable and formal paths.
+            return f"(1.0 if ({inner}) >= 0.0 else 0.0)"
+        if op == "ln":
+            return f"log({inner})" if for_ihcg else f"math.log({inner})"
+        math_unary = {"exp", "log", "sqrt", "sin", "cos", "tanh", "tan", "sinh", "cosh", "erf"}
+        if op in math_unary:
+            return f"{op}({inner})" if for_ihcg else f"math.{op}({inner})"
+        raise ValueError(f"Unsupported SciIR unary operator: {op!r}")
+    if kind in ("binary", "Binary"):
+        raw_op = str(expr.get("op") or expr.get("operator") or "")
+        if not raw_op:
+            raise ValueError("Missing binary operator in SciIR expression")
+        l = _render_expr_to_python(expr.get("lhs") if "lhs" in expr else expr["left"], sym_names, for_ihcg=for_ihcg)
+        raw_rhs = expr.get("rhs") if "rhs" in expr else expr["right"]
+        if raw_op in ("pow", "**"):
+            rhs_dict = raw_rhs.model_dump(mode="json") if hasattr(raw_rhs, "model_dump") else raw_rhs
+            if isinstance(rhs_dict, dict) and (rhs_dict.get("kind") in ("const", "literal", "number", "Literal") or ("value" in rhs_dict and rhs_dict.get("kind") is None)):
+                val = float(rhs_dict["value"])
+                if val.is_integer() and abs(val) < (1 << 53):
+                    r = str(int(val))
+                else:
+                    r = _render_expr_to_python(raw_rhs, sym_names, for_ihcg=for_ihcg)
+            elif isinstance(rhs_dict, (int, float)) and not isinstance(rhs_dict, bool) and float(rhs_dict).is_integer() and abs(float(rhs_dict)) < (1 << 53):
+                r = str(int(float(rhs_dict)))
+            else:
+                r = _render_expr_to_python(raw_rhs, sym_names, for_ihcg=for_ihcg)
+        else:
+            r = _render_expr_to_python(raw_rhs, sym_names, for_ihcg=for_ihcg)
+        if raw_op in ("min", "max"):
+            return f"{raw_op}({l}, {r})"
+        op_map = {"add": "+", "sub": "-", "mul": "*", "div": "/", "pow": "**"}
+        op = op_map.get(raw_op, raw_op)
+        if op not in {"+", "-", "*", "/", "**"}:
+            raise ValueError(f"Unsupported SciIR binary operator: {raw_op!r}")
+        return f"({l} {op} {r})"
+    if kind in ("call", "Call"):
+        fn = str(expr.get("func") or expr.get("name") or "")
+        args = [_render_expr_to_python(a, sym_names, for_ihcg=for_ihcg) for a in (expr.get("args") or [])]
+        if fn == "ln" and len(args) == 1:
+            return f"log({args[0]})" if for_ihcg else f"math.log({args[0]})"
+        if fn == "clamp" and len(args) == 3:
+            return f"min({args[2]}, max({args[1]}, {args[0]}))"
+        if fn == "step" and len(args) == 1:
+            return f"(1.0 if ({args[0]}) >= 0.0 else 0.0)"
+        if fn in ("min", "max") and len(args) >= 2:
+            return lower_nary_binary_tree(fn, args)
+        math_fns = {"exp", "log", "log10", "sqrt", "sin", "cos", "tan", "tanh", "sinh", "cosh", "erf", "fabs", "floor", "ceil"}
+        if fn in math_fns:
+            return f"{fn}({', '.join(args)})" if for_ihcg else f"math.{fn}({', '.join(args)})"
+        if fn in FUNCTION_REGISTRY:
+            return f"{fn}({', '.join(args)})"
+        raise ValueError(f"Unsupported SciIR function call: {fn!r}")
+    if kind in ("if_then_else", "IfThenElse"):
+        cond_ops = {"lt": "<", "le": "<=", "gt": ">", "ge": ">=", "eq": "==", "ne": "!="}
+        if "cond_op" in expr:
+            cop = cond_ops.get(str(expr["cond_op"]), "<=")
+            lhs = _render_expr_to_python(expr["lhs"], sym_names, for_ihcg=for_ihcg)
+            rhs = _render_expr_to_python(expr["rhs"], sym_names, for_ihcg=for_ihcg)
+            c = f"({lhs} {cop} {rhs})"
+            t = _render_expr_to_python(expr["then_branch"], sym_names, for_ihcg=for_ihcg)
+            e = _render_expr_to_python(expr["else_branch"], sym_names, for_ihcg=for_ihcg)
+        else:
+            c = _render_expr_to_python(expr["cond"], sym_names, for_ihcg=for_ihcg)
+            t = _render_expr_to_python(expr["then_expr"], sym_names, for_ihcg=for_ihcg)
+            e = _render_expr_to_python(expr["else_expr"], sym_names, for_ihcg=for_ihcg)
+        return f"({t} if ({c}) else {e})"
+    if kind == "rand":
+        dist = str(expr.get("dist") or "uniform01").lower()
+        stream_id = int(expr.get("draw_stream_id", 0) or 0)
+        if dist in ("uniform01", "uniform"):
+            return f"rand_uniform01({stream_id})" if for_ihcg else f"_splitmix64_uniform01({stream_id})"
+        if dist in ("normal01", "normal", "gaussian"):
+            return f"rand_normal01({stream_id})" if for_ihcg else f"_splitmix64_normal01({stream_id})"
+        if dist in ("exponential1", "exponential", "exp"):
+            return f"rand_exponential1({stream_id})" if for_ihcg else f"_splitmix64_exponential1({stream_id})"
+        raise ValueError(f"Unsupported SciIR random distribution: {dist!r}")
+    if kind == "rand_binomial":
+        n = int(expr["n"])
+        if not 1 <= n <= MAX_BINOMIAL_N:
+            raise ValueError(f"rand_binomial n must be an integer in [1, {MAX_BINOMIAL_N}], got {n}")
+        stream_id = int(expr.get("draw_stream_id", 0) or 0)
+        p = _render_expr_to_python(expr["p"], sym_names, for_ihcg=for_ihcg)
+        return f"rand_binomial({n}, {p}, {stream_id})" if for_ihcg else f"_splitmix64_binomial({stream_id}, {n}, {p})"
+    if "expr_text" in expr and kind is None:
+        return str(expr["expr_text"])
+    raise ValueError(f"Unsupported SciIR expression node kind: {kind!r}")
+
+
+def _substitute_state_vars(expr_str: str, replacements: dict[str, str]) -> str:
+    """UPG-006: Capture-free AST substitution replacing regex word substitution."""
+    import ast as _ast
+
+    if not replacements:
+        return expr_str
+    try:
+        tree = _ast.parse(expr_str, mode="eval")
+        parsed_repls = {k: _ast.parse(v, mode="eval").body for k, v in replacements.items()}
+    except SyntaxError:
+        import re as _re
+        pattern = _re.compile(
+            r"\b(" + "|".join(_re.escape(k) for k in sorted(replacements, key=len, reverse=True)) + r")\b"
+        )
+        return pattern.sub(lambda m: f"({replacements[m.group(1)]})", expr_str)
+
+    import copy as _copy
+
+    class _Sub(_ast.NodeTransformer):
+        def visit_Name(self, node: _ast.Name) -> _ast.AST:
+            if node.id in parsed_repls:
+                return _copy.deepcopy(parsed_repls[node.id])
+            return node
+
+    out = _Sub().visit(tree)
+    _ast.fix_missing_locations(out)
+    return _ast.unparse(out.body)
+
+
+def compile_time_forcing_schedule(
+    expr_str: str,
+    t_symbol: str,
+    t_start: float,
+    t_end: float,
+    *,
+    state_symbols: Optional[set[str]] = None,
+    param_prefix: str = "u__",
+    fixed_values: dict[str, float] | None = None,
+    selectors: bool = False,
+) -> tuple[str, Optional["ForcingSchedule"], dict[str, tuple[float, float]]]:
+    """UPG-006 / NF-04: Lower time-only `Cond`s in an ODE expression into a smooth
+    `ForcingSchedule` over compiler-owned `CONTROL_PARAM` slots `u__0`, `u__1`, ...
+
+    If any `Cond` predicate references a state symbol, raises
+    `ValueError("PIECEWISE_STATE_DEPENDENT_UNSUPPORTED")`.
+    """
+    import ast as _ast
+    from fractions import Fraction
+    from hypo_verify.research.meaningfulness import ForcingSchedule, ForcingSegment
+
+    tree = _ast.parse(expr_str, mode="eval")
+    conds: list[_ast.IfExp] = [n for n in _ast.walk(tree) if isinstance(n, _ast.IfExp)]
+    if not conds:
+        return expr_str, None, {}
+
+    state_set = set(state_symbols or ())
+
+    class _BindFixed(_ast.NodeTransformer):
+        def visit_Name(self, node):
+            if node.id in (fixed_values or {}):
+                return _ast.copy_location(_ast.Constant(fixed_values[node.id]), node)
+            return node
+
+    def _free_names(node: _ast.AST) -> set[str]:
+        return {n.id for n in _ast.walk(node) if isinstance(n, _ast.Name)}
+
+    def _const_frac(node: _ast.AST) -> Optional[Fraction]:
+        if isinstance(node, _ast.Constant) and type(node.value) in (int, float):
+            return Fraction(str(node.value))
+        if isinstance(node, _ast.UnaryOp) and isinstance(node.op, (_ast.USub, _ast.UAdd)):
+            inner = _const_frac(node.operand)
+            if inner is None:
+                return None
+            return -inner if isinstance(node.op, _ast.USub) else inner
+        if isinstance(node, _ast.BinOp) and isinstance(node.op, (_ast.Add, _ast.Sub, _ast.Mult, _ast.Div)):
+            lv = _const_frac(node.left)
+            rv = _const_frac(node.right)
+            if lv is None or rv is None:
+                return None
+            if isinstance(node.op, _ast.Add):
+                return lv + rv
+            if isinstance(node.op, _ast.Sub):
+                return lv - rv
+            if isinstance(node.op, _ast.Mult):
+                return lv * rv
+            if isinstance(node.op, _ast.Div):
+                return None if rv == 0 else (lv / rv)
+        return None
+
+    def _extract_t_breakpoints(test: _ast.AST, bps: set[Fraction]) -> None:
+        names = _free_names(test)
+        if names & state_set:
+            raise ValueError(
+                f"PIECEWISE_STATE_DEPENDENT_UNSUPPORTED: conditional predicate references state symbol(s) {sorted(names & state_set)}"
+            )
+        if not names <= {t_symbol}:
+            raise ValueError(
+                f"PIECEWISE_STATE_DEPENDENT_UNSUPPORTED: conditional predicate references non-time symbol(s) {sorted(names - {t_symbol})}"
+            )
+        if isinstance(test, _ast.BoolOp):
+            for v in test.values:
+                _extract_t_breakpoints(v, bps)
+            return
+        if isinstance(test, _ast.UnaryOp) and isinstance(test.op, _ast.Not):
+            _extract_t_breakpoints(test.operand, bps)
+            return
+        if isinstance(test, _ast.Compare):
+            if not all(isinstance(op, (_ast.Lt, _ast.LtE, _ast.Gt, _ast.GtE, _ast.Eq, _ast.NotEq)) for op in test.ops):
+                raise ValueError("PIECEWISE_STATE_DEPENDENT_UNSUPPORTED: unsupported comparison")
+            operands = [test.left, *test.comparators]
+            for a, b in zip(operands, operands[1:]):
+                if isinstance(a, _ast.Name) and a.id == t_symbol and _const_frac(b) is not None:
+                    bps.add(_const_frac(b))  # type: ignore[arg-type]
+                elif isinstance(b, _ast.Name) and b.id == t_symbol and _const_frac(a) is not None:
+                    bps.add(_const_frac(a))  # type: ignore[arg-type]
+                else:
+                    raise ValueError(f"PIECEWISE_STATE_DEPENDENT_UNSUPPORTED: non-linear time predicate {_ast.unparse(test)}")
+            return
+        raise ValueError(f"PIECEWISE_STATE_DEPENDENT_UNSUPPORTED: unsupported predicate {_ast.unparse(test)}")
+
+    def _eval_pred_at(test: _ast.AST, t_val: Fraction) -> bool:
+        if isinstance(test, _ast.BoolOp):
+            vals = [_eval_pred_at(v, t_val) for v in test.values]
+            return all(vals) if isinstance(test.op, _ast.And) else any(vals)
+        if isinstance(test, _ast.UnaryOp) and isinstance(test.op, _ast.Not):
+            return not _eval_pred_at(test.operand, t_val)
+        if isinstance(test, _ast.Compare):
+            operands = [test.left, *test.comparators]
+            for a, op, b in zip(operands, test.ops, operands[1:]):
+                av = t_val if (isinstance(a, _ast.Name) and a.id == t_symbol) else _const_frac(a)
+                bv = t_val if (isinstance(b, _ast.Name) and b.id == t_symbol) else _const_frac(b)
+                if av is None or bv is None:
+                    raise ValueError("PIECEWISE_STATE_DEPENDENT_UNSUPPORTED")
+                ok = (
+                    (av < bv) if isinstance(op, _ast.Lt)
+                    else (av <= bv) if isinstance(op, _ast.LtE)
+                    else (av > bv) if isinstance(op, _ast.Gt)
+                    else (av >= bv) if isinstance(op, _ast.GtE)
+                    else (av == bv) if isinstance(op, _ast.Eq)
+                    else (av != bv)
+                )
+                if not ok:
+                    return False
+            return True
+        raise ValueError("PIECEWISE_STATE_DEPENDENT_UNSUPPORTED")
+
+    def _is_const_piecewise(node: _ast.AST) -> bool:
+        if _const_frac(node) is not None:
+            return True
+        if isinstance(node, _ast.IfExp):
+            return _is_const_piecewise(node.body) and _is_const_piecewise(node.orelse)
+        return False
+
+    def _collect_piecewise_bps(node: _ast.AST, bps: set[Fraction]) -> None:
+        if isinstance(node, _ast.IfExp):
+            node.test = _BindFixed().visit(node.test)
+            _extract_t_breakpoints(node.test, bps)
+            _collect_piecewise_bps(node.body, bps)
+            _collect_piecewise_bps(node.orelse, bps)
+
+    def _eval_piecewise_at(node: _ast.AST, t_val: Fraction) -> Optional[Fraction]:
+        val = _const_frac(node)
+        if val is not None:
+            return val
+        if isinstance(node, _ast.IfExp):
+            return _eval_piecewise_at(node.body if _eval_pred_at(node.test, t_val) else node.orelse, t_val)
+        return None
+
+    t0_f = Fraction(str(t_start))
+    t1_f = Fraction(str(t_end))
+    breakpoints: set[Fraction] = {t0_f, t1_f}
+    slot_for_cond: dict[str, tuple[str, _ast.IfExp]] = {}
+    counter = 0
+
+    class _Replacer(_ast.NodeTransformer):
+        def visit_IfExp(self, node: _ast.IfExp) -> _ast.AST:
+            nonlocal counter
+            node.test = _BindFixed().visit(node.test)
+            _extract_t_breakpoints(node.test, breakpoints)
+            if selectors:
+                allowed = (_ast.Constant, _ast.Name, _ast.IfExp)
+                if any(not isinstance(branch, allowed) and _const_frac(branch) is None
+                       for branch in (node.body, node.orelse)):
+                    raise ValueError("PIECEWISE_STATE_DEPENDENT_UNSUPPORTED: factor branch arithmetic outside the time forcing")
+                key = _ast.unparse(node.test)
+                if key not in slot_for_cond:
+                    slot_for_cond[key] = (f"{param_prefix}{counter}", node)
+                    counter += 1
+                name = slot_for_cond[key][0]
+                parts = []
+                for branch, factor in ((node.body, name), (node.orelse, f"(1 - {name})")):
+                    if _const_frac(branch) != 0:
+                        parts.append(f"({factor}) * ({_ast.unparse(self.visit(branch))})")
+                return _ast.copy_location(_ast.parse(" + ".join(parts) or "0", mode="eval").body, node)
+            if not _is_const_piecewise(node):
+                raise ValueError(
+                    f"PIECEWISE_STATE_DEPENDENT_UNSUPPORTED: time forcing branches must be constants in {_ast.unparse(node)}"
+                )
+            _collect_piecewise_bps(node, breakpoints)
+            key = _ast.unparse(node)
+            if key not in slot_for_cond:
+                sname = f"{param_prefix}{counter}"
+                counter += 1
+                slot_for_cond[key] = (sname, node)
+            sname = slot_for_cond[key][0]
+            return _ast.copy_location(_ast.Name(id=sname, ctx=_ast.Load()), node)
+
+    new_tree = _Replacer().visit(tree)
+    _ast.fix_missing_locations(new_tree)
+    sorted_bps = sorted(bp for bp in breakpoints if t0_f <= bp <= t1_f)
+    if sorted_bps[0] != t0_f:
+        sorted_bps.insert(0, t0_f)
+    if sorted_bps[-1] != t1_f:
+        sorted_bps.append(t1_f)
+
+    symbols_ordered = [slot_for_cond[k][0] for k in slot_for_cond]
+    segments: list[ForcingSegment] = []
+    domains: dict[str, tuple[float, float]] = {}
+    for a, b in zip(sorted_bps, sorted_bps[1:]):
+        if a >= b:
+            continue
+        mid = (a + b) / 2
+        vals: dict[str, str] = {}
+        for _key, (sname, cnode) in slot_for_cond.items():
+            if selectors:
+                active = _eval_pred_at(cnode.test, mid)
+                chosen: Optional[Fraction] = Fraction(int(active))
+            else:
+                chosen = _eval_piecewise_at(cnode, mid)
+            assert chosen is not None
+            vals[sname] = f"{chosen.numerator}/{chosen.denominator}" if chosen.denominator != 1 else str(chosen.numerator)
+            fv = float(chosen)
+            if sname not in domains:
+                domains[sname] = (fv, fv)
+            else:
+                domains[sname] = (min(domains[sname][0], fv), max(domains[sname][1], fv))
+        segments.append(
+            ForcingSegment(
+                t_start=f"{a.numerator}/{a.denominator}" if a.denominator != 1 else str(a.numerator),
+                t_end=f"{b.numerator}/{b.denominator}" if b.denominator != 1 else str(b.numerator),
+                values=vals,
+            )
+        )
+    sched = ForcingSchedule(symbols=tuple(symbols_ordered), segments=tuple(segments))
+    return _ast.unparse(new_tree.body), sched, domains
+
+
+def _autonomized_clock_symbols(
+    ir: SciIR,
+    symbols_sorted: list[Any],
+    sym_names: set[str],
+    *,
+    forcing_rhs: dict[str, str] | None = None,
+) -> list[Any]:
+    """Identify ODE_PDE ``INDEPENDENT_VAR`` symbols that must be autonomized as time clocks (``dt/dt = 1``)."""
+    if ir.archetype.value != "ODE_PDE":
+        return []
+    indep_syms = [s for s in symbols_sorted if s.role == SlotRole.INDEPENDENT_VAR]
+    indep_names = {s.name for s in indep_syms}
+    if not indep_names:
+        return []
+    used_indep: set[str] = set()
+
+    def _scan_expr_for_indep(node: Any) -> None:
+        if node is None:
+            return
+        if isinstance(node, dict):
+            if node.get("kind") == "sym" and node.get("name") in indep_names:
+                used_indep.add(str(node["name"]))
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    _scan_expr_for_indep(v)
+            return
+        if isinstance(node, list):
+            for item in node:
+                _scan_expr_for_indep(item)
+            return
+        kind = getattr(node, "kind", None)
+        if kind == "sym" and getattr(node, "name", None) in indep_names:
+            used_indep.add(str(node.name))
+        for attr in ("arg", "lhs", "rhs", "then_branch", "else_branch", "args"):
+            sub = getattr(node, attr, None)
+            if sub is not None:
+                _scan_expr_for_indep(sub)
+
+    clock_lets = {lb.name: _render_expr_to_python(lb.expr, sym_names) for lb in ir.let_bindings}
+
+    def _scan_with_lets(entry):
+        expr = _render_expr_to_python(entry.expr, sym_names)
+        for name, value in reversed(tuple(clock_lets.items())):
+            expr = _substitute_state_vars(expr, {name: value})
+        used_indep.update(
+            n.id for n in ast.walk(ast.parse(expr, mode="eval"))
+            if isinstance(n, ast.Name) and n.id in indep_names
+        )
+
+    if not forcing_rhs:
+        for lb in ir.let_bindings:
+            _scan_expr_for_indep(getattr(lb, "expr", None))
+    for eq in ir.dynamics_or_residuals:
+        if eq.target in (forcing_rhs or {}):
+            used_indep.update(
+                n.id for n in ast.walk(ast.parse(forcing_rhs[eq.target], mode="eval"))
+                if isinstance(n, ast.Name) and n.id in indep_names
+            )
+        else:
+            _scan_expr_for_indep(getattr(eq, "expr", None))
+    for obs in ir.observables:
+        _scan_with_lets(obs)
+        if getattr(obs, "window", None) is not None:
+            used_indep.update(indep_names)  # a windowed reduction gates on the integrator clock
+    return [s for s in indep_syms if s.name in used_indep]
+
+
+def emit_python_kernel_from_sciir(
+    ir: SciIR, *, forcing_rhs: dict[str, str] | None = None, forcing_slots: tuple[str, ...] = (), mc_seed: int = 0,
+) -> str:
+    """ARCH-006: Deterministically emit a pure v9-friendly Python kernel from SciIR.
+
+    - ODE_PDE emits genuine 4-stage classical RK4 matching ``_prove_rk4_assignments``.
+    - Rejects archetype/equation mismatches (derivative equations on STATE symbols
+      require ``ODE_PDE``).
+    - Supports first-class ``TRAJECTORY_MAX`` / ``TRAJECTORY_MIN`` / ``TRAJECTORY_FINAL``
+      observable reductions.
+    - Control parameters are strictly read-only.
+    - Random draws are STATELESS: ``invar_rand_u01(MC_SEED, step_key, site)``, with ``MC_SEED`` a module-level integer literal
+      (one replicate = one seed). The step key separates distributions and binomial trials, and the site is the SciIR
+      ``draw_stream_id``. There is no mutable state, so the kernel passes the same AST allow-list as every other kernel.
+    - A model that draws random numbers AND integrates STATE is refused: a fixed key would repeat the same noise at every step.
+    """
+    if not isinstance(mc_seed, int) or isinstance(mc_seed, bool) or not 0 <= mc_seed < 2**53:
+        raise ValueError("mc_seed must be an integer in [0, 2**53)")
+    if diagnostics := trajectory_reduction_diagnostics(ir):
+        from .diagnostics import LoweringError
+        raise LoweringError(diagnostics)
+    symbols_sorted = sorted(ir.symbols, key=lambda x: (x.slot_index, x.name))
+    slot_idx_map = {s.name: idx for idx, s in enumerate(symbols_sorted)}
+    sym_names = set(slot_idx_map.keys())
+    state_syms = [s for s in symbols_sorted if s.role == SlotRole.STATE]
+    state_names = [s.name for s in state_syms]
+    state_eqs = {eq.target: eq for eq in ir.dynamics_or_residuals}
+    if ir.archetype.value == "ODE_PDE" and any(
+        eq.semantics not in (None, "DERIVATIVE") or eq.target not in state_names
+        for eq in ir.dynamics_or_residuals
+    ):
+        raise ValueError("ARCHETYPE_EQUATION_MISMATCH: ODE_PDE dynamics must be state derivatives")
+
+    # Reject archetype/equation mismatches: PARAM_SWEEP / ALGEBRAIC_CLOSURE cannot
+    # assign ODE derivatives directly onto evolving STATE variables.
+    if state_syms and ir.archetype.value in ("PARAM_SWEEP", "ALGEBRAIC_CLOSURE"):
+        has_state_dynamics = any(eq.target in set(state_names) for eq in ir.dynamics_or_residuals)
+        if has_state_dynamics:
+            raise ValueError(
+                f"ARCHETYPE_EQUATION_MISMATCH: archetype={ir.archetype.value} cannot "
+                f"evolve STATE variables {state_names}; derivative equations require ODE_PDE"
+            )
+
+    # UPG-006 / NF-03: ODE autonomization (`d t/dt = 1`) for non-autonomous ODE_PDE models.
+    clock_syms = _autonomized_clock_symbols(ir, symbols_sorted, sym_names, forcing_rhs=forcing_rhs)
+
+    lines: list[str] = ["import math", "", "def simulation_step(buf, dt):"]
+    # 1. Read all symbols from their unique contiguous canonical slots (CONTROL_PARAM / CONSTANT read-only)
+    for idx, s in enumerate(symbols_sorted):
+        lines.append(f"    {s.name} = buf.data[{idx}]")
+    for idx, name in enumerate(forcing_slots, start=len(symbols_sorted)):
+        lines.append(f"    {name} = buf.data[{idx}]")
+
+    # Build inlined let-binding map so RK4 stages re-evaluate let-bindings at intermediate states
+    let_exprs: list[tuple[str, str]] = []
+    let_map: dict[str, str] = {}
+    for lb in ir.let_bindings:
+        rhs = _render_expr_to_python(lb.expr, sym_names) if getattr(lb, "expr", None) is not None else str(getattr(lb, "expr_text", "0.0"))
+        inlined = _substitute_state_vars(rhs, let_map)
+        let_map[lb.name] = inlined
+        let_exprs.append((lb.name, rhs))
+
+    # 2. Emit dynamics (genuine RK4 for ODE_PDE, including autonomized clock states d t/dt = 1) or algebraic updates
+    balances: list[tuple[str, str]] = []  # fixed-point balances, emitted after the observables
+    rk4_syms = list(state_syms) + list(clock_syms)
+    clock_name_set = {s.name for s in clock_syms}
+    if rk4_syms and ir.archetype.value == "ODE_PDE":
+        raw_rhs: dict[str, str] = {}
+        for s in rk4_syms:
+            if s.name in clock_name_set:
+                raw_rhs[s.name] = "1.0"
+            elif s.name in (forcing_rhs or {}):
+                class _MathCalls(ast.NodeTransformer):
+                    def visit_Call(self, node):
+                        self.generic_visit(node)
+                        if isinstance(node.func, ast.Name) and node.func.id in MATH_FUNCS:
+                            node.func = ast.Attribute(value=ast.Name(id="math", ctx=ast.Load()),
+                                                      attr=node.func.id, ctx=ast.Load())
+                        return node
+                raw_rhs[s.name] = ast.unparse(_MathCalls().visit(ast.parse(forcing_rhs[s.name], mode="eval")).body)
+            else:
+                eq = state_eqs.get(s.name)
+                base_rhs = _render_expr_to_python(eq.expr, sym_names) if eq else "0.0"
+                raw_rhs[s.name] = _substitute_state_vars(base_rhs, let_map)
+
+        # Stage 1: k1 = f(y)
+        for s in rk4_syms:
+            lines.append(f"    _k1_{s.name} = {raw_rhs[s.name]}")
+        # Stage 2: k2 = f(y + (dt / 2) * k1)
+        sub2 = {s.name: f"{s.name} + (dt / 2) * _k1_{s.name}" for s in rk4_syms}
+        for s in rk4_syms:
+            lines.append(f"    _k2_{s.name} = {_substitute_state_vars(raw_rhs[s.name], sub2)}")
+        # Stage 3: k3 = f(y + (dt / 2) * k2)
+        sub3 = {s.name: f"{s.name} + (dt / 2) * _k2_{s.name}" for s in rk4_syms}
+        for s in rk4_syms:
+            lines.append(f"    _k3_{s.name} = {_substitute_state_vars(raw_rhs[s.name], sub3)}")
+        # Stage 4: k4 = f(y + dt * k3)
+        sub4 = {s.name: f"{s.name} + dt * _k3_{s.name}" for s in rk4_syms}
+        for s in rk4_syms:
+            lines.append(f"    _k4_{s.name} = {_substitute_state_vars(raw_rhs[s.name], sub4)}")
+        # Combine RK4 update
+        for s in rk4_syms:
+            lines.append(
+                f"    {s.name} = {s.name} + dt * (_k1_{s.name} + 2 * _k2_{s.name} + 2 * _k3_{s.name} + _k4_{s.name}) / 6"
+            )
+            lines.append(f"    buf.data[{slot_idx_map[s.name]}] = {s.name}")
+        # Re-emit let-bindings at the updated state for downstream observables
+        if forcing_rhs:
+            required = {
+                node.id for obs in ir.observables
+                for node in ast.walk(ast.parse(_render_expr_to_python(obs.expr, sym_names), mode="eval"))
+                if isinstance(node, ast.Name)
+            }
+            for lname, lrhs in reversed(let_exprs):
+                if lname in required:
+                    required.update(node.id for node in ast.walk(ast.parse(lrhs, mode="eval"))
+                                    if isinstance(node, ast.Name))
+            let_exprs = [(name, rhs) for name, rhs in let_exprs if name in required]
+        for lname, lrhs in let_exprs:
+            lines.append(f"    {lname} = {lrhs}")
+    else:
+        for lname, lrhs in let_exprs:
+            lines.append(f"    {lname} = {lrhs}")
+        updates = []
+        for eq in ir.dynamics_or_residuals:
+            tgt = next((s for s in symbols_sorted if s.name == eq.target), None)
+            if tgt is not None and tgt.role != SlotRole.CONTROL_PARAM:
+                updates.append((tgt.name, _render_expr_to_python(eq.expr, sym_names)))
+        # A balance writes its value into the unknown's slot, so the balances run last: the formulas read the unknown
+        # itself, and a balance may read a formula.
+        if ir.archetype.value == "FIXED_POINT":
+            balances = [u for u in updates if u[0] in state_names]
+            updates = [u for u in updates if u[0] not in state_names]
+        for name, rhs in updates:
+            lines.append(f"    {name} = {rhs}")
+            lines.append(f"    buf.data[{slot_idx_map[name]}] = {name}")
+
+    # 3. Emit derived observables (with first-class TRAJECTORY_MAX / TRAJECTORY_MIN / TRAJECTORY_FINAL)
+    for obs in ir.observables:
+        rhs = _render_expr_to_python(obs.expr, sym_names)
+        tgt = next((s for s in symbols_sorted if s.name == obs.target), None)
+        if tgt is not None and tgt.role != SlotRole.CONTROL_PARAM:
+            slot_i = slot_idx_map[tgt.name]
+            reduction = str(getattr(obs, "reduction", "") or "").upper()
+            if reduction in {"TRAJECTORY_MAX", "TRAJECTORY_MIN"}:
+                fold = str(getattr(obs, "fold", "") or "")
+                window = getattr(obs, "window", None)
+                current = f"abs({rhs})" if fold == "abs" else rhs
+                fn = "max" if reduction == "TRAJECTORY_MAX" else "min"
+                lines.append(f"    _obs_cur_{tgt.name} = {current}")
+                if window is None:
+                    lines.append(f"    {tgt.name} = {fn}({tgt.name}, _obs_cur_{tgt.name})")
+                else:
+                    clocks = [c.name for c in clock_syms]
+                    if len(clocks) != 1:
+                        raise ValueError("WINDOWED_REDUCTION_REQUIRES_ONE_CLOCK: a windowed trajectory functional needs exactly one independent variable")
+                    lo, hi = float(window[0]), float(window[1])
+                    lines.append(f"    if {lo!r} <= {clocks[0]} <= {hi!r}:")
+                    lines.append(f"        {tgt.name} = {fn}({tgt.name}, _obs_cur_{tgt.name})")
+                lines.append(f"    buf.data[{slot_i}] = {tgt.name}")
+            else:
+                lines.append(f"    {tgt.name} = {rhs}")
+                lines.append(f"    buf.data[{slot_i}] = {tgt.name}")
+
+    # The balances of a coupled system are one simultaneous map: none may read another's freshly written value.
+    written, coupled = set(), False
+    for name, rhs in balances:
+        coupled = coupled or bool(written & {n.id for n in ast.walk(ast.parse(rhs, mode="eval")) if isinstance(n, ast.Name)})
+        written.add(name)
+    if coupled:
+        lines.extend(f"    _next_{name} = {rhs}" for name, rhs in balances)
+        balances = [(name, f"_next_{name}") for name, _ in balances]
+    for name, rhs in balances:
+        lines.append(f"    {name} = {rhs}")
+        lines.append(f"    buf.data[{slot_idx_map[name]}] = {name}")
+
+    if len(lines) == 3:
+        lines.append("    pass")
+    code = "\n".join(lines) + "\n"
+    if "_splitmix64_" in code:
+        if state_syms:
+            raise ValueError("STOCHASTIC_DYNAMICS_UNSUPPORTED: random draws inside a model that integrates STATE need step-keyed draws, "
+                             "which stateless per-replicate keys do not provide")
+        helpers = _SPLITMIX64_HELPERS.replace("MC_SEED = 0", f"MC_SEED = {mc_seed}", 1)
+        code = "import math\n\n" + helpers + "\n" + "\n".join(lines[2:]) + "\n"
+    return code
+
+
+def sciir_temporal_scope_diagnostics(ir, user_prompt: str, question_kind: str):
+    from hypo_verify.research.claims import check_bound_temporal_scope
+    from hypo_verify.research.formal_evidence import bind_obligation_provenance
+
+    names = {s.name for s in ir.symbols}
+    obligations = []
+    for ob in ir.obligations:
+        lhs = _render_expr_to_python(ob.lhs_expr, names, for_ihcg=True)
+        rhs = _render_expr_to_python(ob.rhs_expr, names, for_ihcg=True)
+        obligations.append(bind_obligation_provenance(user_prompt, {
+            "id": ob.id,
+            "expression": f"{lhs} {ob.comparator} {rhs}",
+            "provenance": ob.provenance.model_dump(mode="json") if ob.provenance else None,
+        }, question_kind=question_kind))
+    reductions = {obs.target: obs.reduction for obs in ir.observables if obs.reduction}
+    return check_bound_temporal_scope(user_prompt, obligations, reductions)
+
+
+def _claim_only_constants(control_values, equations, obligations) -> list[str]:
+    """Sealed constants a claim reads and no equation does, whose name reads as a diagnostic (``L_threshold = 115``).
+
+    The kernel loads such a slot and never writes it, and the PreWrite guard takes a diagnostic name to be an observable
+    the kernel must compute; declaring the slot read-only says what it is.
+    """
+    import re
+
+    from hypo_verify.research.slot_schema import _is_diagnostic_name
+
+    def read_by(name: str, rows) -> bool:
+        word = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
+        return any(word.search(row["expression"]) for row in rows)
+
+    return [name for name in control_values
+            if _is_diagnostic_name(name) and read_by(name, obligations) and not read_by(name, equations.values())]
+
+
+def _assumed_ranges(ir, symbols, domain, claim_bounds, intervals) -> tuple[set[str], list[str], list[dict[str, str]]]:
+    """Searched ranges the prompt does not state: (names, extremum boxes to seal as unstated, ledger rows).
+
+    A swept input's range is assumed unless the prompt's range for it lies inside. A global extremum folds its box into a
+    constant, so the box must be exactly the stated range: a wider or narrower one changes the constant.
+    """
+    import json as _json
+
+    from hypo_verify.research.claim_ledger import resolve_symbol
+
+    rows: list[dict[str, str]] = []
+    names: set[str] = set()
+    unstated_boxes: list[str] = []
+
+    def row(name: str, value: str, why: str) -> None:
+        names.add(name)
+        rows.append({"kind": "OPERATING_DOMAIN", "symbol_or_field": name, "value_or_expr": value,
+                     "source": "LLM_DOMAIN_DEFAULT", "rationale": why})
+
+    searched = {SlotRole.CONTROL_PARAM}
+    if ir.archetype.value != "ODE_PDE":
+        searched.add(SlotRole.INDEPENDENT_VAR)
+    if ir.archetype.value == "FIXED_POINT":
+        searched.add(SlotRole.STATE)
+    for s in symbols:
+        if s.role not in searched or s.name not in domain:
+            continue
+        lo, hi = domain[s.name]
+        claimed = claim_bounds.get(s.name)
+        if lo < hi and (claimed is None or claimed[0] < lo or claimed[1] > hi):
+            row(s.name, f"[{lo!r}, {hi!r}]", "Assumed range: the prompt does not state it, so no falsification is drawn over it.")
+    for entry in ir.assumptions_ledger:
+        if entry.source != EXTREMUM_BOX:
+            continue
+        name, _, payload = entry.statement.partition(": ")
+        stated = resolve_symbol(name, intervals)
+        try:
+            box = tuple(map(float, _json.loads(payload)))
+        except (ValueError, TypeError):
+            box = ()
+        if stated is None or tuple(intervals[stated]) != box:
+            unstated_boxes.append(name)
+            row(name, payload, "Assumed search box of a global extremum: not the range the prompt states, so no falsification "
+                               "is drawn with the extremum.")
+    return names, unstated_boxes, rows
+
+
+def _extremum_brackets(ir, domain) -> dict[str, list[float]]:
+    """Certified `[lower, upper]` of every constant that stands for a global extremum (the sealed value is one end)."""
+    import re as _re
+
+    brackets: dict[str, list[float]] = {}
+    for entry in ir.assumptions_ledger:
+        if entry.source != "certified_global_extremum":
+            continue
+        name, _, text = entry.statement.partition(": ")
+        found = _re.search(r"certified bracket \[([^,\]]+), ([^\]]+)\]", text)
+        lo, hi = map(float, found.groups()) if found else (1.0, 0.0)
+        # the sealed value is one end of the bracket; a proof that used it alone would favour the claim, so never drop one silently
+        if not (name in domain and lo <= domain[name][0] == domain[name][1] <= hi):
+            raise ValueError(f"E_EXTREMUM_BRACKET_UNREADABLE:{name}")
+        brackets[name] = [lo, hi]
+    return brackets
+
+
+def _model_supplied_rows(ir, disclosed: set[str]) -> list[dict[str, str]]:
+    """Quantities and relations the model supplied itself (`origin=...` notes), beyond the ranges already listed."""
+    rows = []
+    for entry in ir.assumptions_ledger:
+        name, _, text = entry.statement.partition(": ")
+        if entry.source.startswith("origin=") and name not in disclosed:
+            rows.append({"kind": "GOVERNING_EQUATION" if " relation supplied" in text else "SI_CONSTANT",
+                         "symbol_or_field": name, "value_or_expr": text,
+                         "source": "LITERATURE" if "literature_standard" in entry.source else "LLM_DOMAIN_DEFAULT",
+                         "rationale": "Assumed by the model, not stated in the prompt."})
+    return rows
+
+
+_ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+_COMPARISONS = {"<=": operator.le, "<": operator.lt, ">=": operator.ge, ">": operator.gt, "==": operator.eq}
+
+
+def _literal_value(text: str) -> float | None:
+    """The value of a rendered expression made of numbers only (``1.0``, ``-2.0``, ``(1.0 / 2.0)``), else None."""
+    def value(node: ast.AST) -> float:
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            return -value(node.operand)
+        if isinstance(node, ast.BinOp) and type(node.op) in _ARITHMETIC:
+            return _ARITHMETIC[type(node.op)](value(node.left), value(node.right))
+        raise ValueError(text)
+
+    try:
+        return value(ast.parse(text, mode="eval").body)
+    except (SyntaxError, ValueError, ZeroDivisionError, OverflowError):
+        return None
+
+
+def sciir_to_research_blueprint(
+    sealed: SealedSciIR,
+    *,
+    user_prompt: str,
+    title: str = "",
+    question_kind: str = "MIXED",
+    horizon_override: tuple[float, float] | None = None,
+    min_steps: int | None = None,
+) -> dict[str, Any]:
+    """ARCH-001: Deterministically derive a ResearchBlueprint dict from a SealedSciIR.
+
+    Contracts, slot indices, initial_state, variable_map, ihcg_evidence, and kernel code
+    are ALL compiler-derived — the LLM never authors raw `state[i]` expressions.
+    """
+    import re as _re
+    from hypo_verify.research.claim_ledger import extract_claim_ledger, reconcile_question_kind, reconcile_si_horizon
+    from hypo_verify.research.formal_evidence import bind_obligation_provenance, reconcile_boundary_obligations
+
+    ir = sealed.ir
+    question_kind = reconcile_question_kind(user_prompt, question_kind)
+    if diagnostics := trajectory_reduction_diagnostics(ir):
+        from .diagnostics import LoweringError
+        raise LoweringError(diagnostics)
+    temporal = sciir_temporal_scope_diagnostics(ir, user_prompt, question_kind)
+    if temporal:
+        from .diagnostics import Diagnostic, LoweringError
+        raise LoweringError([
+            Diagnostic(code=d["code"], field="obligations", symbol=d["claim_id"], message=d["message"])
+            for d in temporal
+        ])
+    symbols_sorted = sorted(ir.symbols, key=lambda x: (x.slot_index, x.name))
+    sym_names = {s.name for s in symbols_sorted}
+    slot_map = {s.name: idx for idx, s in enumerate(symbols_sorted)}
+
+    # Build IHCG-compatible slots, domain, equations, and obligations directly from SciIR
+    role_map = {
+        SlotRole.STATE: "DYNAMIC_STATE",
+        SlotRole.CONTROL_PARAM: "CONTROL_PARAM",
+        SlotRole.CONSTANT: "CONTROL_PARAM",
+        SlotRole.DERIVED_OBSERVABLE: "DERIVED_OBSERVABLE",
+        SlotRole.INDEPENDENT_VAR: "CONTROL_PARAM",
+    }
+    ihcg_slots: list[dict[str, Any]] = []
+    domain: dict[str, list[float]] = {}
+    initial_state: list[float] = []
+    mechanism_params: list[str] = []
+    control_values: dict[str, float] = {}
+
+    from hypo_verify.research.claim_ledger import bind_reserved_aliases, user_locked_constants
+
+    ledger = bind_reserved_aliases(extract_claim_ledger(user_prompt), symbols_sorted)
+    control_names = {s.name for s in symbols_sorted if s.role in (SlotRole.CONSTANT, SlotRole.CONTROL_PARAM)}
+    locked = user_locked_constants(ledger, control_names)
+    from hypo_verify.research.claim_ledger import resolve_symbol
+
+    claim_bounds: dict[str, list[float]] = {}
+    for iv_name, bounds in ledger.intervals.items():
+        declared = resolve_symbol(iv_name, sym_names)  # "$X_M \\in [2, 20]$" binds to a symbol declared as X_M or XM
+        if declared is not None:
+            claim_bounds[declared] = list(bounds)
+
+    for idx, s in enumerate(symbols_sorted):
+        si_dim = [
+            (int(n // d) if (d != 0 and n % d == 0) else (n / d if d != 0 else 0))
+            for n, d in s.dimension.exponents
+        ]
+        ihcg_role = role_map.get(s.role, "CONTROL_PARAM")
+        if s.name in locked or s.role == SlotRole.CONSTANT:
+            init_v = locked[s.name] if s.name in locked else float(s.initial_or_default)
+            domain[s.name] = [init_v, init_v]
+            control_values[s.name] = init_v
+            if s.name in locked:
+                claim_bounds[s.name] = [init_v, init_v]
+        elif s.name in claim_bounds:
+            lo, hi = claim_bounds[s.name]
+            domain[s.name] = [lo, hi]
+            init_v = float(s.initial_or_default)
+            if not lo <= init_v <= hi:
+                if s.role == SlotRole.INDEPENDENT_VAR and ir.archetype.value == "ODE_PDE":
+                    # A claim interval on the clock (`t in [5, 10]`) is a WINDOW of the claim, not where the integration starts:
+                    # the initial conditions hold at the declared start, and a clock moved to the window's edge would gate the
+                    # window on the wrong physical times (the transient instead of the post-transient). Widen the stated
+                    # domain to cover the declared start; the horizon and the window gate stay as the form declared them.
+                    domain[s.name] = [min(lo, init_v), max(hi, init_v)]
+                else:
+                    init_v = lo if s.role == SlotRole.INDEPENDENT_VAR else 0.5 * (lo + hi)
+        elif s.domain is not None:
+            lo, hi = float(s.domain.lo), float(s.domain.hi)
+            if lo > hi:
+                lo, hi = hi, lo
+            domain[s.name] = [lo, hi]
+            if s.role == SlotRole.INDEPENDENT_VAR:
+                init_v = float(s.initial_or_default if s.initial_or_default is not None else lo)
+                if init_v < lo or init_v > hi:
+                    init_v = lo
+            else:
+                init_v = float(s.initial_or_default if s.initial_or_default is not None else 0.5 * (lo + hi))
+                if init_v < lo or init_v > hi:
+                    init_v = 0.5 * (lo + hi)
+        else:
+            init_v = float(s.initial_or_default or 0.0)
+            if s.role == SlotRole.CONTROL_PARAM:
+                domain[s.name] = [init_v, init_v]
+        initial_state.append(init_v)
+        if (
+            s.role == SlotRole.CONTROL_PARAM
+            and s.name in domain
+            and domain[s.name][1] > domain[s.name][0]
+            and s.name not in locked
+        ):
+            mechanism_params.append(s.name)
+        ihcg_slots.append({
+            "slot_idx": idx,
+            "symbol": s.name,
+            "si_dim": si_dim,
+            "role": ihcg_role,
+            "semantic_tag": 0,
+        })
+
+    # `state(0) = parameter`: the state starts at its parameter's nominal value here, and at the value a sweep gives that
+    # parameter on every later run (carried by the contract's `initial_bindings`, never frozen at the nominal point).
+    initial_bindings = state_initial_bindings(symbols_sorted)
+    for state_name, source in initial_bindings.items():
+        initial_state[slot_map[state_name]] = initial_state[slot_map[source]]
+
+    # Inline let-bindings into IHCG formula expressions so IHCG sees only declared slot symbols
+    let_map: dict[str, str] = {}
+    for lb in ir.let_bindings:
+        rhs_txt = _render_expr_to_python(lb.expr, sym_names, for_ihcg=True)
+        for prev_k, prev_v in let_map.items():
+            rhs_txt = _re.sub(rf"\b{_re.escape(prev_k)}\b", f"({prev_v})", rhs_txt)
+        let_map[lb.name] = rhs_txt
+
+    def _inline_lets(expr_str: str) -> str:
+        out = expr_str
+        for k, v in reversed(list(let_map.items())):
+            out = _re.sub(rf"\b{_re.escape(k)}\b", f"({v})", out)
+        return out
+
+    sym_by_name = {s.name: s for s in symbols_sorted}
+    derivative_states = {eq.target for eq in ir.dynamics_or_residuals if eq.semantics in (None, "DERIVATIVE")}
+    all_dimensionless = all(
+        all(n == 0 for n, _d in s.dimension.exponents)
+        for s in symbols_sorted if s.role == SlotRole.INDEPENDENT_VAR
+        or (s.role == SlotRole.STATE and s.name in derivative_states)
+    )
+    if (all_dimensionless and not any(s.role == SlotRole.INDEPENDENT_VAR for s in symbols_sorted)
+            and all(eq.semantics is None for eq in ir.dynamics_or_residuals)):
+        # Legacy sealed bodies may have supplied rates without explicit derivative semantics.
+        rhs_names = {
+            node.id for eq in ir.dynamics_or_residuals
+            for node in ast.walk(ast.parse(
+                _inline_lets(_render_expr_to_python(eq.expr, sym_names, for_ihcg=True)), mode="eval"
+            ))
+            if isinstance(node, ast.Name)
+        }
+        all_dimensionless = not any(
+            s.name in rhs_names and s.role in (SlotRole.CONSTANT, SlotRole.CONTROL_PARAM)
+            and tuple(s.dimension.exponents) == ((0, 1), (0, 1), (-1, 1), (0, 1), (0, 1), (0, 1), (0, 1))
+            for s in symbols_sorted
+        )
+    ihcg_equations: dict[str, dict[str, Any]] = {}
+    for eq in ir.dynamics_or_residuals:
+        s_obj = sym_by_name.get(eq.target)
+        s_dim = [
+            (int(n // d) if (d != 0 and n % d == 0) else (n / d if d != 0 else 0))
+            for n, d in s_obj.dimension.exponents
+        ] if s_obj else [0] * 7
+        rhs_ihcg = _inline_lets(_render_expr_to_python(eq.expr, sym_names, for_ihcg=True))
+        if (ir.archetype.value == "ODE_PDE" and s_obj and s_obj.role == SlotRole.STATE
+                and eq.semantics in (None, "DERIVATIVE")):
+            eq_dim = list(s_dim)
+            if not all_dimensionless:
+                eq_dim[2] = eq_dim[2] - 1  # d/dt has T^-1 for dimensional systems
+            ihcg_equations[f"d_{eq.target}_dt"] = {
+                "expression": rhs_ihcg,
+                "si_dim": eq_dim,
+                "kind": "ODE_RHS",
+                "state_symbol": eq.target,
+            }
+        elif ir.archetype.value == "FIXED_POINT" and s_obj and s_obj.role == SlotRole.STATE:
+            ihcg_equations[f"res_{eq.target}"] = {
+                "expression": rhs_ihcg,
+                "si_dim": s_dim,
+                "kind": "FIXED_POINT_MAP" if eq.semantics == "MAP" else "FIXED_POINT_RESIDUAL",
+                "state_symbol": eq.target,
+            }
+        else:
+            ihcg_equations[eq.target] = {
+                "expression": rhs_ihcg,
+                "si_dim": s_dim,
+                "kind": "ALGEBRAIC",
+            }
+
+    # An observable `1 if (lhs op rhs) else 0` is the indicator of its condition: a claim that holds at 1 and fails at 0
+    # says `lhs op rhs`. Every other claim, and every other piecewise formula, stays on the observable and its equation.
+    cond_ops_map = {"lt": "<", "le": "<=", "gt": ">", "ge": ">=", "eq": "=="}
+    indicator_predicates: dict[str, str] = {}
+    for obs in ir.observables:
+        reduction = str(getattr(obs, "reduction", "") or "").upper()
+        if reduction in {"TRAJECTORY_MAX", "TRAJECTORY_MIN"}:
+            obs_expr_kind = getattr(obs.expr, "kind", None)
+            if obs_expr_kind != "sym":
+                raise ValueError(
+                    f"TRAJECTORY_EXPRESSION_UNSUPPORTED: observable {obs.target!r} with {reduction} "
+                    f"requires a direct STATE symbol expression, got kind={obs_expr_kind!r}"
+                )
+            state_name = str(getattr(obs.expr, "name", ""))
+            state_obj = sym_by_name.get(state_name)
+            if state_obj is None or state_obj.role != SlotRole.STATE:
+                raise ValueError(
+                    f"TRAJECTORY_EXPRESSION_UNSUPPORTED: observable {obs.target!r} with {reduction} "
+                    f"must reference a STATE symbol, got {state_name!r}"
+                )
+            state_dim = [
+                (int(n // d) if (d != 0 and n % d == 0) else (n / d if d != 0 else 0))
+                for n, d in state_obj.dimension.exponents
+            ]
+            ihcg_equations[obs.target] = {
+                "expression": state_name,
+                "si_dim": state_dim,
+                "kind": reduction,
+                "state_symbol": state_name,
+            }
+            if getattr(obs, "window", None) is not None:
+                ihcg_equations[obs.target]["window"] = [float(obs.window[0]), float(obs.window[1])]
+            if getattr(obs, "fold", None):
+                ihcg_equations[obs.target]["fold"] = str(obs.fold)
+            obs_slot_idx = slot_map.get(obs.target)
+            state_slot_idx = slot_map.get(state_name)
+            if obs_slot_idx is not None:
+                ihcg_slots[obs_slot_idx]["semantic_tag"] = 252 if reduction == "TRAJECTORY_MAX" else 251
+                if state_slot_idx is not None:
+                    if getattr(obs, "window", None) is not None or getattr(obs, "fold", None):
+                        # in-window tracker seed: the identity of the reduction, never the pre-window state value
+                        initial_state[obs_slot_idx] = -1e300 if reduction == "TRAJECTORY_MAX" else 1e300
+                    else:
+                        initial_state[obs_slot_idx] = initial_state[state_slot_idx]
+            if state_name in domain:
+                s_lo, s_hi = domain[state_name]
+                if getattr(obs, "fold", None) == "abs":
+                    a_lo = 0.0 if (s_lo <= 0.0 <= s_hi) else min(abs(s_lo), abs(s_hi))
+                    domain[obs.target] = [a_lo, max(abs(s_lo), abs(s_hi))]
+                else:
+                    domain[obs.target] = [s_lo, s_hi]
+            continue
+
+        if getattr(obs.expr, "kind", None) == "if_then_else":
+            branches = [_literal_value(_inline_lets(_render_expr_to_python(b, sym_names, for_ihcg=True)))
+                        for b in (obs.expr.then_branch, obs.expr.else_branch)]
+            if branches == [1.0, 0.0]:
+                l_s = _inline_lets(_render_expr_to_python(obs.expr.lhs, sym_names, for_ihcg=True))
+                r_s = _inline_lets(_render_expr_to_python(obs.expr.rhs, sym_names, for_ihcg=True))
+                indicator_predicates[obs.target] = f"{l_s} {cond_ops_map[obs.expr.cond_op]} {r_s}"
+        s_obj = sym_by_name.get(obs.target)
+        s_dim = [
+            (int(n // d) if (d != 0 and n % d == 0) else (n / d if d != 0 else 0))
+            for n, d in s_obj.dimension.exponents
+        ] if s_obj else [0] * 7
+        rhs_ihcg = _inline_lets(_render_expr_to_python(obs.expr, sym_names, for_ihcg=True))
+        ihcg_equations[obs.target] = {
+            "expression": rhs_ihcg,
+            "si_dim": s_dim,
+            "kind": "ALGEBRAIC",
+        }
+
+    # Final invariant (HOTFIX-A / NF-01): every MAX/MIN trajectory observable must appear in IHCG with same kind
+    for obs in ir.observables:
+        red = str(getattr(obs, "reduction", "") or "").upper()
+        if red in {"TRAJECTORY_MAX", "TRAJECTORY_MIN"}:
+            eq_entry = ihcg_equations.get(obs.target)
+            if not isinstance(eq_entry, dict) or eq_entry.get("kind") != red:
+                raise ValueError(
+                    f"COMPILER_INVARIANT: observable {obs.target!r} reduction {red} was not preserved in IHCG"
+                )
+
+    def _to_state_expr(expr_text: str) -> str:
+        out = expr_text
+        for name in sorted(slot_map, key=len, reverse=True):
+            out = _re.sub(rf"\b{_re.escape(name)}\b", f"state[{slot_map[name]}]", out)
+        return out
+
+    ihcg_obligations: list[dict[str, Any]] = []
+    invariants: list[dict[str, Any]] = []
+    q_mode = "FORALL"
+    for ob in ir.obligations:
+        lhs_txt = _inline_lets(_render_expr_to_python(ob.lhs_expr, sym_names, for_ihcg=True))
+        rhs_txt = _inline_lets(_render_expr_to_python(ob.rhs_expr, sym_names, for_ihcg=True))
+        threshold = sym_by_name.get(rhs_txt)
+        fixed = bool(threshold and threshold.role == SlotRole.CONSTANT
+                     and not any(n for n, _ in threshold.dimension.exponents))
+        level = control_values[rhs_txt] if fixed else _literal_value(rhs_txt)
+        holds = _COMPARISONS.get(ob.comparator)
+        if (lhs_txt.strip() in indicator_predicates and level is not None and holds
+                and holds(1.0, level) and not holds(0.0, level)):
+            expr_t = indicator_predicates[lhs_txt.strip()]
+        else:
+            if fixed:
+                value = control_values[rhs_txt]
+                candidate = f"{lhs_txt} {ob.comparator} {value}"
+                if bind_obligation_provenance(user_prompt, {
+                    "expression": candidate,
+                    "provenance": ob.provenance.model_dump(mode="json") if ob.provenance else None,
+                }, question_kind=question_kind)["obligation_class"] == "HYPOTHESIS_TARGET":
+                    rhs_txt = str(value)
+            expr_t = f"{lhs_txt} {ob.comparator} {rhs_txt}"
+        grounded = bind_obligation_provenance(user_prompt, {
+            "id": ob.id,
+            "expression": expr_t,
+            "provenance": ob.provenance.model_dump(mode="json") if ob.provenance else None,
+        }, question_kind=question_kind)
+        ihcg_obligations.append(grounded)
+        if grounded["obligation_class"] != "HYPOTHESIS_TARGET":
+            continue
+        if ob.quantifier.upper() in {"EXISTS", "BOUNDARY", "FORALL"}:
+            q_mode = ob.quantifier.upper()
+        invariants.append({
+            "variable_name": ob.id,
+            "assertion": _to_state_expr(expr_t),
+            "tolerance": float(getattr(ob, "tolerance", 1e-6) or 1e-6),
+        })
+    if reconcile_boundary_obligations(user_prompt, ihcg_obligations):
+        q_mode = "BOUNDARY"
+    if not invariants:
+        invariants.append({"variable_name": "finite", "assertion": "telemetry['finite'] == 1.0", "tolerance": 0.0})
+
+    dt = 0.05
+    steps = 200
+    if ir.archetype.value == "ODE_PDE" and hasattr(ir.config, "t_span"):
+        t0, t1 = ir.config.t_span
+        span = max(1e-6, float(t1) - float(t0))
+        # ARCH-006: If no explicit user duration, ensure horizon >= 10x slowest SI timescale
+        ledger = extract_claim_ledger(user_prompt)
+        if ledger.duration_si_s is None:
+            rate_values: list[float] = []
+            for s in symbols_sorted:
+                exps = [
+                    (int(n // d) if (d != 0 and n % d == 0) else (n / d if d != 0 else 0))
+                    for n, d in s.dimension.exponents
+                ]
+                if exps == [0, 0, -1, 0, 0, 0, 0]:
+                    val = float(s.initial_or_default or 0.0)
+                    if 1e-7 < abs(val) < 1e6:
+                        rate_values.append(abs(val))
+            if rate_values:
+                slowest_tau = 1.0 / min(rate_values)
+                min_horizon = min(1e7, 10.0 * slowest_tau)
+                if span < min_horizon:
+                    span = min_horizon
+        steps = max(20, min(4000, int(getattr(ir.config, "sample_points", 200) or 200)))
+        dt = span / steps
+
+    if horizon_override is not None and ir.archetype.value == "ODE_PDE":
+        span = max(1e-6, float(horizon_override[1]) - float(horizon_override[0]))
+        steps = max(20, min(4096, int(min_steps or steps)))
+        dt = span / steps
+    elif min_steps is not None and ir.archetype.value == "ODE_PDE":
+        steps = max(steps, min(4096, int(min_steps)))
+        dt = span / steps
+
+    # Reconcile horizon from user prompt ledger in the model's declared time unit (NL-F04)
+    from hypo_verify.ir.units import parse_unit as _parse_unit
+
+    _time_scale_frac = Fraction(1)
+    _clocks_for_unit = [s for s in symbols_sorted if s.role == SlotRole.INDEPENDENT_VAR]
+    if len(_clocks_for_unit) == 1 and _clocks_for_unit[0].dimension.unit_label:
+        try:
+            _up = _parse_unit(_clocks_for_unit[0].dimension.unit_label)
+            if _up.dim[2] == 1 and all(_up.dim[i] == 0 for i in (0, 1, 3, 4, 5, 6)):
+                _time_scale_frac = (
+                    _up.scale
+                    if isinstance(_up.scale, Fraction)
+                    else Fraction(str(float(_up.scale)))
+                )
+        except Exception:
+            _time_scale_frac = Fraction(1)
+
+    ledger = extract_claim_ledger(user_prompt)
+    _has_horizon_override = (
+        horizon_override is not None
+        and len(horizon_override) == 2
+        and float(horizon_override[1]) > float(horizon_override[0])
+    )
+    if not _has_horizon_override and ledger.duration_si_s is not None and ir.archetype.value == "ODE_PDE":
+        dt, steps = reconcile_si_horizon(
+            ledger, dt, steps, time_unit_scale_s=float(_time_scale_frac)
+        )
+
+    forcing_schedule = None
+    forcing_rhs: dict[str, str] = {}
+    forcing_notes: list[str] = []
+    if ir.archetype.value == "ODE_PDE":
+        ode_items = [(name, eq) for name, eq in ihcg_equations.items() if eq["kind"] == "ODE_RHS"]
+        discontinuous = [(name, eq) for name, eq in ode_items
+                         if any(isinstance(n, ast.IfExp) for n in ast.walk(ast.parse(eq["expression"], mode="eval")))]
+        if discontinuous:
+            clocks = [s for s in symbols_sorted if s.role == SlotRole.INDEPENDENT_VAR]
+            if len(clocks) != 1:
+                raise ValueError("PIECEWISE_TIME_CLOCK_UNBOUND: time forcing requires one independent variable")
+            clock = clocks[0]
+            start = Fraction(str(initial_state[slot_map[clock.name]]))
+            horizon = (
+                Fraction(str(horizon_override[1])) - Fraction(str(horizon_override[0]))
+                if _has_horizon_override and horizon_override is not None
+                else (
+                    Fraction(str(ledger.duration_si_s)) / _time_scale_frac
+                    if ledger.duration_si_s is not None
+                    else Fraction(str(span))
+                )
+            )
+            raw = "(" + ", ".join(f"({eq['expression']})" for _, eq in discontinuous) + ",)"
+            prefix = "u__forcing_"
+            while any(name.startswith(prefix) for name in (*sym_names, *let_map)):
+                prefix += "_"
+            _fixed_vals = {
+                name: domain[name][0] for name in control_names
+                if name in domain and domain[name][0] == domain[name][1]
+            }
+            _used_selectors = False
+            try:
+                rewritten, forcing_schedule, forcing_domains = compile_time_forcing_schedule(
+                    raw, clock.name, start, start + horizon, state_symbols=derivative_states,
+                    param_prefix=prefix, fixed_values=_fixed_vals, selectors=False,
+                )
+            except ValueError:
+                _used_selectors = True
+                rewritten, forcing_schedule, forcing_domains = compile_time_forcing_schedule(
+                    raw, clock.name, start, start + horizon, state_symbols=derivative_states,
+                    param_prefix=prefix, fixed_values=_fixed_vals, selectors=True,
+                )
+            # Match constant-branch forcing slots to dimensioned let-bindings so dimensional analysis stays homogeneous.
+            _forcing_dims: dict[str, list[int | float]] = {}
+            if not _used_selectors:
+                def _exp_to_num(e: Any) -> int | float:
+                    if isinstance(e, (tuple, list)) and len(e) == 2:
+                        num, den = int(e[0]), int(e[1])
+                        return num // den if num % den == 0 else num / den
+                    return int(e) if float(e).is_integer() else float(e)
+
+                _let_if_dims: list[list[int | float]] = [
+                    [_exp_to_num(e) for e in lt.dimension.exponents]
+                    for lt in ir.let_bindings
+                    if lt.expr.kind == "if_then_else" and any(_exp_to_num(e) != 0 for e in lt.dimension.exponents)
+                ]
+                for idx_f, fname in enumerate(forcing_schedule.symbols):
+                    if idx_f < len(_let_if_dims):
+                        _forcing_dims[fname] = _let_if_dims[idx_f]
+                    elif len(_let_if_dims) == 1:
+                        _forcing_dims[fname] = _let_if_dims[0]
+            steps = aligned_steps(forcing_schedule, steps, budget=4096)
+            dt = float(horizon / steps)
+            for (name, eq), rhs_node in zip(discontinuous, ast.parse(rewritten, mode="eval").body.elts):
+                lowered_rhs = ast.unparse(rhs_node)
+                forcing_notes.append(f"{name}: {eq['expression']} lowered to {lowered_rhs}")
+                eq["expression"] = forcing_rhs[eq["state_symbol"]] = lowered_rhs
+            for name in forcing_schedule.symbols:
+                idx = slot_map[name] = len(initial_state)
+                ihcg_slots.append({"slot_idx": idx, "symbol": name, "si_dim": _forcing_dims.get(name, [0] * 7),
+                                   "role": "CONTROL_PARAM", "semantic_tag": 0})
+                domain[name] = list(forcing_domains[name])
+                initial_state.append(float(Fraction(forcing_schedule.segments[0].values[name])))
+
+    autonomized_clocks = _autonomized_clock_symbols(ir, symbols_sorted, sym_names, forcing_rhs=forcing_rhs)
+    for clk in autonomized_clocks:
+        clk_idx = slot_map[clk.name]
+        ihcg_slots[clk_idx]["role"] = "DYNAMIC_STATE"
+        t0 = float(initial_state[clk_idx])
+        t1_end = t0 + dt * steps
+        if clk.name in domain:
+            domain[clk.name] = [min(domain[clk.name][0], t0), max(domain[clk.name][1], t1_end)]
+        else:
+            domain[clk.name] = [t0, t1_end]
+        clk_dim = [
+            (int(n // d) if (d != 0 and n % d == 0) else (n / d if d != 0 else 0))
+            for n, d in clk.dimension.exponents
+        ]
+        clk_eq_dim = list(clk_dim)
+        if not all_dimensionless:
+            clk_eq_dim[2] = clk_eq_dim[2] - 1
+        eq_key = f"d_{clk.name}_dt"
+        if eq_key not in ihcg_equations:
+            ihcg_equations[eq_key] = {
+                "expression": "1.0",
+                "si_dim": clk_eq_dim,
+                "kind": "ODE_RHS",
+                "state_symbol": clk.name,
+            }
+    for s in symbols_sorted:
+        if s.role == SlotRole.INDEPENDENT_VAR and s.name not in domain:
+            t0 = float(s.initial_or_default)
+            domain[s.name] = [t0, t0 + dt * steps]
+    kernel_code = emit_python_kernel_from_sciir(
+        ir, forcing_rhs=forcing_rhs, forcing_slots=forcing_schedule.symbols if forcing_schedule else (),
+    )
+    missing_states = {s.name for s in symbols_sorted if s.role == SlotRole.STATE and s.name not in domain}
+    pilot_ledger = []
+    if missing_states:
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+
+        from hypo_verify.research.pilot_domain import propose_domains
+        from hypo_verify.runtime.kernel_runner import IsolatedKernelRunner
+
+        with TemporaryDirectory(prefix="hypo-pilot-") as pilot_dir:
+            pilot = propose_domains(
+                kernel_code, ir, SimpleNamespace(initial_state=initial_state, dt=dt, steps=steps),
+                IsolatedKernelRunner(Path(pilot_dir)), user_domains={name: tuple(b) for name, b in domain.items()},
+                mechanism_parameters=mechanism_params[:2],
+                forcing_schedule=forcing_schedule,
+                forcing_slots=slot_map,
+                forcing_rhs=forcing_rhs,
+            )
+        domain.update({name: list(pilot.omega[name]) for name in missing_states})
+        for name, eq in ihcg_equations.items():
+            if eq["kind"] in {"TRAJECTORY_MAX", "TRAJECTORY_MIN"} and name not in domain:
+                s_lo, s_hi = domain[eq["state_symbol"]]
+                if eq.get("fold") == "abs":
+                    a_lo = 0.0 if (s_lo <= 0.0 <= s_hi) else min(abs(s_lo), abs(s_hi))
+                    domain[name] = [a_lo, max(abs(s_lo), abs(s_hi))]
+                else:
+                    domain[name] = [s_lo, s_hi]
+        pilot_ledger = [entry for entry in pilot.ledger_entries if entry["symbol"] in missing_states]
+        dt, steps = pilot.dt, pilot.steps
+
+    clock_symbols = [s.name for s in symbols_sorted if s.role == SlotRole.INDEPENDENT_VAR and s.name in domain
+                     ] if ir.archetype.value == "ODE_PDE" else []
+    assumed_ranges, unstated_boxes, range_rows = _assumed_ranges(ir, symbols_sorted, domain, claim_bounds, ledger.intervals)
+    arch_map = {
+        "ODE_PDE": "ODE_PDE",
+        "MONTE_CARLO": "MONTE_CARLO",
+        "FIXED_POINT": "FIXED_POINT",
+        "PARAM_SWEEP": "PARAM_SWEEP",
+        "ALGEBRAIC_CLOSURE": "PARAM_SWEEP",
+    }
+    ihcg_archetype = arch_map.get(ir.archetype.value, "ODE_PDE")
+    ihcg_evidence = {
+        "archetype": ihcg_archetype,
+        "domain": domain,
+        "evidence": {
+            "slots": ihcg_slots,
+            "equations": ihcg_equations,
+            "environmental_assumptions": [
+                f"{name} >= {lo!r} and {name} <= {hi!r}"
+                for name, (lo, hi) in ledger.intervals.items()
+                if name in mechanism_params and domain[name] == [lo, hi]
+            ],
+            "quantifier_mode": q_mode,
+            "mechanism_parameters": mechanism_params[:2],
+            "control_values": control_values,
+            "claim_bounds": claim_bounds,
+            "obligations": ihcg_obligations,
+            "claimless": not any(ob["obligation_class"] == "HYPOTHESIS_TARGET" for ob in ihcg_obligations),
+        },
+    }
+    if clock_symbols:
+        ihcg_evidence["evidence"]["clock_symbols"] = clock_symbols
+    if unstated_boxes:
+        ihcg_evidence["evidence"]["unstated_claim_inputs"] = unstated_boxes
+    if brackets := _extremum_brackets(ir, domain):
+        ihcg_evidence["evidence"]["constant_enclosures"] = brackets
+    if forcing_schedule is not None:
+        ihcg_evidence["evidence"]["forcing_schedule"] = forcing_schedule.model_dump(mode="json")
+        ihcg_evidence["notes"] = forcing_notes
+
+    from hypo_verify.research.search import strip_math_markup
+
+    prompt_tokens = [
+        tok for tok in _re.findall(r"[A-Za-z][A-Za-z0-9_-]{3,}", strip_math_markup(user_prompt or ""))
+        if tok.lower() not in {"verify", "whether", "check", "compute", "model", "with", "that", "from", "this", "using", "given", "show", "prove"}
+    ]
+    derived_query = " ".join(prompt_tokens[:8]) or (title or getattr(ir, "title", None) or ir.ir_id)
+    # A balance writes f(x) over x. For a residual (f(x) = 0, or dx/dt = f(x) sought at rest) that is not the model's
+    # iteration and can run away, so the kernel evaluates it once; a declared map keeps iterating.
+    semantics = {str(getattr(e.semantics, "value", e.semantics)) for e in ir.dynamics_or_residuals}
+    if ir.archetype.value == "FIXED_POINT" and "RESIDUAL" in semantics and "MAP" not in semantics:
+        steps = 1
+
+    return {
+        "blueprint_id": ir.ir_id[:32],
+        "title": title or getattr(ir, "title", None) or ir.ir_id,
+        "research_prompt": user_prompt,
+        "falsifiable_hypothesis": " and ".join(
+            ob["expression"] for ob in ihcg_obligations if ob["obligation_class"] == "HYPOTHESIS_TARGET"
+        ) or user_prompt[:200],
+        "search_queries": [derived_query],
+        "variable_map": slot_map,
+        "slot_roles": {name: "read_only_parameter" for name in (*(brackets or {}), *_claim_only_constants(
+            control_values, ihcg_equations, ihcg_obligations))},
+        "code_template": kernel_code,
+        "assumptions_ledger": [
+            {"kind": "OPERATING_DOMAIN", "symbol_or_field": entry["symbol"], "bounds": entry["box"],
+             "source": "COMPILER_PILOT"} for entry in pilot_ledger
+        ] + range_rows + _model_supplied_rows(ir, assumed_ranges),
+        "contracts": [
+            {
+                "contract_id": "c1_sciir_derived",
+                "target_backend": "cpp",
+                "initial_state": initial_state,
+                "dt": dt,
+                "steps": steps,
+                "invariants": invariants,
+                **({"initial_bindings": initial_bindings} if initial_bindings else {}),
+            }
+        ],
+        "ihcg_evidence": ihcg_evidence,
+        "sciir_commitment_blake3": sealed.sciir_commitment_blake3,
+    }

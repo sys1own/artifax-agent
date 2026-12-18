@@ -1,0 +1,315 @@
+{
+ "analyses": [],
+ "assumptions_ledger": [
+  {
+   "assumption_text": "The system is spatially lumped (single die temperature T).",
+   "id": "as1",
+   "justification": "Standard thermal network assumption for small semiconductor die.",
+   "symbol_or_eq_ref": "T"
+  },
+  {
+   "assumption_text": "The electrical resistance temperature dependence is exponential with coefficient gamma.",
+   "id": "as2",
+   "justification": "Given in the problem statement.",
+   "symbol_or_eq_ref": "eq_Pin"
+  },
+  {
+   "assumption_text": "The radiative sink is a blackbody at Ta=300 K.",
+   "id": "as3",
+   "justification": "Stefan-Boltzmann radiation with ambient temperature, as specified.",
+   "symbol_or_eq_ref": "eq_Pout"
+  },
+  {
+   "assumption_text": "Conduction path is linear in temperature difference.",
+   "id": "as4",
+   "justification": "Given thermal resistance model.",
+   "symbol_or_eq_ref": "eq_Pout"
+  },
+  {
+   "assumption_text": "sigma is the Stefan-Boltzmann constant, treated as exact within double precision.",
+   "id": "as5",
+   "justification": "Physical constant.",
+   "symbol_or_eq_ref": "sigma_SB"
+  },
+  {
+   "assumption_text": "The critical current lies in the stated interval [8,22] A; if the algebraic solution falls outside, the feasibility of the stated regime must be reconsidered.",
+   "id": "as6",
+   "justification": "Domain of the current parameter specified by the user.",
+   "symbol_or_eq_ref": "I"
+  }
+ ],
+ "clarification_needed": [],
+ "conservation_pools": [],
+ "equations": [
+  {
+   "form": "algebraic_explicit",
+   "id": "eq_Pout",
+   "lhs": "Pout",
+   "provenance": "user_explicit",
+   "regime_condition": "",
+   "rhs": "(T - Ta)/Rth + eps * sigma_SB * A_rad * (T^4 - Ta^4)",
+   "solve_for": ""
+  },
+  {
+   "form": "algebraic_explicit",
+   "id": "eq_Pin",
+   "lhs": "Pin",
+   "provenance": "user_explicit",
+   "regime_condition": "",
+   "rhs": "I^2 * R0 * exp(gamma * (T - Ta))",
+   "solve_for": ""
+  },
+  {
+   "form": "algebraic_explicit",
+   "id": "eq_dPout_dT",
+   "lhs": "dPout_dT",
+   "provenance": "derived",
+   "regime_condition": "",
+   "rhs": "1/Rth + 4 * eps * sigma_SB * A_rad * T^3",
+   "solve_for": ""
+  },
+  {
+   "form": "algebraic_explicit",
+   "id": "eq_dPin_dT",
+   "lhs": "dPin_dT",
+   "provenance": "derived",
+   "regime_condition": "",
+   "rhs": "I^2 * R0 * gamma * exp(gamma * (T - Ta))",
+   "solve_for": ""
+  },
+  {
+   "form": "algebraic_explicit",
+   "id": "eq_S",
+   "lhs": "S",
+   "provenance": "derived",
+   "regime_condition": "",
+   "rhs": "dPout_dT - dPin_dT",
+   "solve_for": ""
+  },
+  {
+   "form": "algebraic_explicit",
+   "id": "eq_Icrit2",
+   "lhs": "Icrit2",
+   "provenance": "derived",
+   "regime_condition": "",
+   "rhs": "Pout / (R0 * exp(gamma * (T - Ta)))",
+   "solve_for": ""
+  }
+ ],
+ "families": [],
+ "feasibility_verdict": "OPTIMAL_DIRECT",
+ "functionals": [],
+ "horizon_high": "550",
+ "horizon_low": "300",
+ "independent_var": "T",
+ "intent_items": [
+  {
+   "config_key": "none",
+   "id": "claim_stability",
+   "predicate_expr": "S > 0",
+   "provenance": "user_explicit",
+   "quantifier": "boundary_threshold",
+   "role": "HYPOTHESIS_CLAIM",
+   "source_quote": "d(P_{\\text{out}} - P_{\\text{in}})/dT > 0",
+   "time_scope": "none",
+   "unit": "W/K"
+  },
+  {
+   "config_key": "none",
+   "id": "request_Icrit2",
+   "predicate_expr": "Icrit2",
+   "provenance": "derived_from_user",
+   "quantifier": "none",
+   "role": "REQUESTED_QUANTITY",
+   "source_quote": "I_{\\text{crit}} \\in [8.0, 22.0]\\ \\text{A}",
+   "time_scope": "none",
+   "unit": "A^2"
+  }
+ ],
+ "problem_summary": "Locate the critical current separating locally stable thermal equilibrium from thermal runaway in a power semiconductor die with Joule heating and conduction/radiation cooling.",
+ "question_kind": "DESIGN",
+ "schema_version": "invar.intent.v1",
+ "scientific_domain": "PHYSICS_THERMO",
+ "symbols": [
+  {
+   "description": "Die temperature in Kelvin",
+   "discrete_values": [],
+   "domain_high": "550",
+   "domain_low": "300",
+   "name": "T",
+   "positivity": "positive",
+   "provenance": "user_explicit",
+   "role": "parameter",
+   "unit": "K",
+   "value_expr": ""
+  },
+  {
+   "description": "Constant current",
+   "discrete_values": [],
+   "domain_high": "22.0",
+   "domain_low": "8.0",
+   "name": "I",
+   "positivity": "positive",
+   "provenance": "user_explicit",
+   "role": "parameter",
+   "unit": "A",
+   "value_expr": ""
+  },
+  {
+   "description": "Reference resistance",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "R0",
+   "positivity": "positive",
+   "provenance": "user_explicit",
+   "role": "constant",
+   "unit": "Ohm",
+   "value_expr": "0.05"
+  },
+  {
+   "description": "Temperature coefficient of resistance",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "gamma",
+   "positivity": "positive",
+   "provenance": "user_explicit",
+   "role": "constant",
+   "unit": "1/K",
+   "value_expr": "0.012"
+  },
+  {
+   "description": "Ambient sink temperature",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "Ta",
+   "positivity": "positive",
+   "provenance": "user_explicit",
+   "role": "constant",
+   "unit": "K",
+   "value_expr": "300"
+  },
+  {
+   "description": "Thermal resistance",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "Rth",
+   "positivity": "positive",
+   "provenance": "user_explicit",
+   "role": "constant",
+   "unit": "K/W",
+   "value_expr": "6.0"
+  },
+  {
+   "description": "Emissivity",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "eps",
+   "positivity": "positive",
+   "provenance": "user_explicit",
+   "role": "constant",
+   "unit": "1",
+   "value_expr": "0.85"
+  },
+  {
+   "description": "Radiating area",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "A_rad",
+   "positivity": "positive",
+   "provenance": "user_explicit",
+   "role": "constant",
+   "unit": "m^2",
+   "value_expr": "0.02"
+  },
+  {
+   "description": "Stefan-Boltzmann constant",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "sigma_SB",
+   "positivity": "positive",
+   "provenance": "literature_standard",
+   "role": "constant",
+   "unit": "W/(m^2*K^4)",
+   "value_expr": "5.670374419e-8"
+  },
+  {
+   "description": "Heat rejection rate as function of T",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "Pout",
+   "positivity": "positive",
+   "provenance": "derived",
+   "role": "auxiliary",
+   "unit": "W",
+   "value_expr": ""
+  },
+  {
+   "description": "Joule heating rate as function of T and I",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "Pin",
+   "positivity": "positive",
+   "provenance": "derived",
+   "role": "auxiliary",
+   "unit": "W",
+   "value_expr": ""
+  },
+  {
+   "description": "Derivative of Pout with respect to T",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "dPout_dT",
+   "positivity": "positive",
+   "provenance": "derived",
+   "role": "auxiliary",
+   "unit": "W/K",
+   "value_expr": ""
+  },
+  {
+   "description": "Derivative of Pin with respect to T",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "dPin_dT",
+   "positivity": "positive",
+   "provenance": "derived",
+   "role": "auxiliary",
+   "unit": "W/K",
+   "value_expr": ""
+  },
+  {
+   "description": "Stability margin d(Pout - Pin)/dT",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "S",
+   "positivity": "unspecified",
+   "provenance": "derived",
+   "role": "auxiliary",
+   "unit": "W/K",
+   "value_expr": ""
+  },
+  {
+   "description": "Critical current squared at the boundary",
+   "discrete_values": [],
+   "domain_high": "",
+   "domain_low": "",
+   "name": "Icrit2",
+   "positivity": "positive",
+   "provenance": "derived",
+   "role": "output_metric",
+   "unit": "A^2",
+   "value_expr": ""
+  }
+ ]
+}

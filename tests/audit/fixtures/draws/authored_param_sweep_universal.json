@@ -1,0 +1,256 @@
+{
+ "schema": "falsum.audit.draws.v1",
+ "name": "authored_param_sweep_universal",
+ "target_id": "PARAM_SWEEP_UNIVERSAL",
+ "origin": "authored",
+ "prompt": "For every u in [1, 5], w = u/(u + 2) <= 0.8.",
+ "draws": [
+  {
+   "label": "correct",
+   "payload": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "forall_domain",
+    "parameters": [],
+    "searched": [
+     {
+      "name": "u",
+      "unit": "1",
+      "low": "1",
+      "high": "5",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "w",
+      "unit": "1",
+      "expr": "u / (u + 2)",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [],
+    "conditions": [
+     {
+      "lhs": "w",
+      "op": "<=",
+      "rhs": "0.8"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "For every u in [1, 5], w = u/(u + 2) <= 0.8"
+   }
+  },
+  {
+   "label": "quote-not-verbatim",
+   "payload": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "forall_domain",
+    "parameters": [],
+    "searched": [
+     {
+      "name": "u",
+      "unit": "1",
+      "low": "1",
+      "high": "5",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "w",
+      "unit": "1",
+      "expr": "u / (u + 2)",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [],
+    "conditions": [
+     {
+      "lhs": "w",
+      "op": "<=",
+      "rhs": "0.8"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "a paraphrase that is not in the prompt 123"
+   }
+  },
+  {
+   "label": "comparator-dash",
+   "payload": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "forall_domain",
+    "parameters": [],
+    "searched": [
+     {
+      "name": "u",
+      "unit": "1",
+      "low": "1",
+      "high": "5",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "w",
+      "unit": "1",
+      "expr": "u / (u + 2)",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [],
+    "conditions": [
+     {
+      "lhs": "w",
+      "op": "-",
+      "rhs": "0.8"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "For every u in [1, 5], w = u/(u + 2) <= 0.8"
+   },
+   "reask": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "forall_domain",
+    "parameters": [],
+    "searched": [
+     {
+      "name": "u",
+      "unit": "1",
+      "low": "1",
+      "high": "5",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "w",
+      "unit": "1",
+      "expr": "u / (u + 2)",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [],
+    "conditions": [
+     {
+      "lhs": "w",
+      "op": "<=",
+      "rhs": "0.8"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "For every u in [1, 5], w = u/(u + 2) <= 0.8"
+   }
+  },
+  {
+   "label": "repair-guesses-eq_y",
+   "payload": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "forall_domain",
+    "parameters": [],
+    "searched": [
+     {
+      "name": "u",
+      "unit": "1",
+      "low": "1",
+      "high": "5",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "w",
+      "unit": "1",
+      "expr": "u / (u + two)",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [],
+    "conditions": [
+     {
+      "lhs": "w",
+      "op": "<=",
+      "rhs": "0.8"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "For every u in [1, 5], w = u/(u + 2) <= 0.8"
+   },
+   "repairs": [
+    {
+     "schema_version": "invar.edit_script.v1",
+     "edits": [
+      {
+       "operation": "RewriteEquation",
+       "target_id": "eq_y",
+       "unit": "",
+       "role": "",
+       "value_expr": "",
+       "domain_low": "",
+       "domain_high": "",
+       "new_lhs": "",
+       "new_rhs": "u / (u + 2)",
+       "new_guard": "",
+       "functional_op": "",
+       "functional_target": "",
+       "window_low": "",
+       "window_high": "",
+       "form": "",
+       "rationale": "replay"
+      }
+     ],
+     "residual_clarification": []
+    },
+    {
+     "schema_version": "invar.edit_script.v1",
+     "edits": [
+      {
+       "operation": "RewriteEquation",
+       "target_id": "eq_w",
+       "unit": "",
+       "role": "",
+       "value_expr": "",
+       "domain_low": "",
+       "domain_high": "",
+       "new_lhs": "",
+       "new_rhs": "u / (u + 2)",
+       "new_guard": "",
+       "functional_op": "",
+       "functional_target": "",
+       "window_low": "",
+       "window_high": "",
+       "form": "",
+       "rationale": "replay"
+      }
+     ],
+     "residual_clarification": []
+    }
+   ]
+  }
+ ]
+}

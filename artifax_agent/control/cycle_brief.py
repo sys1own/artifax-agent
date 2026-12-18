@@ -1,0 +1,139 @@
+"""Fixed-token Stateless Cycle Brief (Layer 4, zero LLM).
+
+Every outer reasoning call receives a freshly compiled single-turn brief hard-capped at 6,000 input tokens, so the
+context on cycle 80 matches cycle 5. Block A (the locked TaskSpec spine) is pinned verbatim and never truncated or
+summarized; Blocks B-E are rebuilt from state and truncated line-wise to their caps:
+
+  A  Immutable pinned spine         1,200   objectives, hard constraints, regime, constants, design box, vocabulary
+  B  Active SystemModelIR state      1,600   components (tier, ports, units, certified boxes), SCC summary, top-5 Pareto
+  C  Quantitative bottleneck card    1,200   ranked bottlenecks, extrapolation alerts, sensitivities, L3 diagnostics
+  D  Relevant refutation ledger      1,200   top-8 entries: refuted claims, counterexample coordinates, MUS predicates
+  E  Cycle directive                   400   phase cue and what to decide (prose only; no JSON schema is shown here)
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Iterable, Mapping, Sequence
+
+from ..governance.refutation_ledger import RefutationEntry
+from ..schemas.errors import ConfigError
+from ..schemas.system_ir import SlotRole, SystemModelIR
+from ..schemas.task_spec import TaskSpec
+from ..sim.lowering import INTRINSICS
+from .bottleneck import Bottleneck
+
+__all__ = ["CycleBrief", "build_brief", "estimate_tokens", "BLOCK_CAPS", "MAX_BRIEF_TOKENS"]
+
+BLOCK_CAPS = {"A": 1200, "B": 1600, "C": 1200, "D": 1200, "E": 400}
+MAX_BRIEF_TOKENS = 6000
+
+
+def estimate_tokens(text: str) -> int:
+    """Conservative (chars / 3) like Falsum's reservation estimate: over-estimating is safe."""
+    return len(text) // 3 + 1
+
+
+def _fit(text: str, cap: int) -> str:
+    if estimate_tokens(text) <= cap:
+        return text
+    lines, out = text.splitlines(), []
+    for line in lines:
+        if estimate_tokens("\n".join(out + [line, "[... truncated to the block cap]"])) > cap:
+            break
+        out.append(line)
+    return "\n".join(out + ["[... truncated to the block cap]"])
+
+
+@dataclass(frozen=True)
+class CycleBrief:
+    blocks: dict[str, str]
+
+    @property
+    def text(self) -> str:
+        return "\n\n".join(self.blocks[k] for k in "ABCDE")
+
+    @property
+    def tokens(self) -> int:
+        return estimate_tokens(self.text)
+
+
+def block_a(task: TaskSpec) -> str:
+    lines = ["# A. Pinned locked specification (verbatim, never summarized)",
+             f"Task: {task.task_id}. Regime: {task.physical_regime}.",
+             "Required subsystems: " + ", ".join(task.required_subsystems)]
+    lines.append("Design variables: " + "; ".join(f"{d.name} in [{d.lo:.6g}, {d.hi:.6g}] {d.unit_expr}"
+                                                   for d in task.design_variables))
+    lines.append("Objectives: " + "; ".join(
+        f"{o.objective_id}: {o.direction} {o.metric_port} [{o.unit_expr}]"
+        + (f", target {o.target_value:.6g}" if o.target_value is not None else "") for o in task.objectives))
+    if task.constraints:
+        lines.append("Hard constraints: " + "; ".join(f"{k.constraint_id}: {k.metric_port} {k.comparator} "
+                                                      f"{k.threshold:.6g} {k.unit_expr}" for k in task.constraints))
+    if task.global_constants:
+        lines.append("Locked constants: " + "; ".join(f"{n} = {v[0]:.10g} {v[1]}"
+                                                      for n, v in sorted(task.global_constants.items())))
+    for law in task.conservation_laws:
+        lines.append(f"Conservation law {law.law_id} ({law.kind}): in {list(law.inlet_ports)} out "
+                     f"{list(law.outlet_ports)}")
+    lines.append("Verifier function vocabulary: " + ", ".join(sorted(INTRINSICS)) + "; operators + - * / ^.")
+    return "\n".join(lines)
+
+
+def block_b(ir: SystemModelIR | None, front: Sequence[Mapping[str, Any]]) -> str:
+    lines = ["# B. Active certified system model"]
+    if ir is None or not ir.components:
+        return "\n".join(lines + ["(no certified components yet)"])
+    lines.append(f"Snapshot {ir.snapshot_seq}, digest {ir.model_blake3[:16]}.")
+    for c in ir.components:
+        ports = []
+        for p in c.ports:
+            if p.role in (SlotRole.INPUT_PORT, SlotRole.OUTPUT_PORT):
+                box = f" [{p.domain_lo:.6g}, {p.domain_hi:.6g}]" if p.domain_lo is not None and p.domain_hi is not None else ""
+                ports.append(f"{'in' if p.role == SlotRole.INPUT_PORT else 'out'} {p.name} {p.unit_expr}{box}")
+        lines.append(f"- {c.component_id} ({c.subsystem_tag}, tier {int(c.fidelity_tier)}, {c.program_kind.value}): "
+                     + "; ".join(ports))
+    cyc = [b for b in ir.execution_plan if b.is_cyclic_scc]
+    lines.append(f"Execution plan: {len(ir.execution_plan)} blocks, {len(cyc)} coupled SCC(s)"
+                 + ("".join(f"; {list(b.component_ids)} via {b.solver_strategy}" for b in cyc)))
+    for i, p in enumerate(front[:5]):
+        lines.append(f"Pareto {i + 1}: design {p.get('design')} objectives {p.get('objectives')} slacks {p.get('slacks')}")
+    return "\n".join(lines)
+
+
+def block_c(bottlenecks: Sequence[Bottleneck], l3_notes: Iterable[str] = ()) -> str:
+    lines = ["# C. Ranked bottlenecks (deterministic)"]
+    for b in bottlenecks:
+        lines.append(f"- {b.bottleneck_id} tier {b.tier} score {b.score:.1f} -> {b.intent}: {b.summary}")
+    lines += [f"- L3 diagnostic: {n}" for n in l3_notes]
+    if len(lines) == 1:
+        lines.append("(none)")
+    return "\n".join(lines)
+
+
+def block_d(entries: Sequence[RefutationEntry]) -> str:
+    lines = ["# D. Refuted claims (certified counterexamples; never propose a claim whose domain contains them)"]
+    for e in entries:
+        lines.append(f"- {e.subsystem_tag}: '{e.claim_expression}' refuted ({e.vault_run_id[:12]}) at {e.witness}"
+                     + (f"; MUS {list(e.mus_core)}" if e.mus_core else ""))
+    if len(lines) == 1:
+        lines.append("(none)")
+    return "\n".join(lines)
+
+
+def block_e(phase: str, directive: str) -> str:
+    return "\n".join([f"# E. Directive (phase {phase})", directive])
+
+
+def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Mapping[str, Any]],
+                bottlenecks: Sequence[Bottleneck], refutations: Sequence[RefutationEntry], phase: str, directive: str,
+                l3_notes: Iterable[str] = ()) -> CycleBrief:
+    a = block_a(task)
+    if estimate_tokens(a) > BLOCK_CAPS["A"]:
+        raise ConfigError("PINNED_SPINE_OVER_CAP", "the locked TaskSpec spine exceeds its 1,200-token pinned block")
+    blocks = {"A": a, "B": _fit(block_b(ir, front), BLOCK_CAPS["B"]),
+              "C": _fit(block_c(bottlenecks, l3_notes), BLOCK_CAPS["C"]), "D": _fit(block_d(refutations), BLOCK_CAPS["D"]),
+              "E": _fit(block_e(phase, directive), BLOCK_CAPS["E"])}
+    brief = CycleBrief(blocks)
+    if brief.tokens > MAX_BRIEF_TOKENS:  # unreachable with the caps above; kept as a fail-closed guard
+        raise ConfigError("CYCLE_BRIEF_OVER_CAP", f"{brief.tokens} > {MAX_BRIEF_TOKENS}")
+    return brief

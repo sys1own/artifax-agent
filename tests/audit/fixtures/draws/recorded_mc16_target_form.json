@@ -1,0 +1,1047 @@
+{
+ "schema": "falsum.audit.draws.v1",
+ "name": "recorded_mc16_target_form",
+ "target_id": "MONTE_CARLO_PROBABILITY_CONTRAST",
+ "origin": "recorded-live",
+ "recorded": "2026-12-12, deepseek-v4-pro, thinking off, invar.form.mc_contrast.v1; same brief as the two earlier recordings",
+ "prompt": "Target: MONTE_CARLO_PROBABILITY_CONTRAST\n\n## Objective & Quantitative Targets\n\nTwo estimands, each a probability that a single-shot comparison of the active count at the strong signal against the active count at the weak signal succeeds, one per noise setting:\n\n- the estimand P_high at sigma_high = 0.20 V, in [0, 1], dimensionless\n- the estimand P_low at sigma_low = 0.02 V, in [0, 1], dimensionless\n\nThe readout C(s) is the number of active comparators, dimensionless count in [0, 16]. Each C(s) is one Binomial draw with n = 16 trials.\n\n## Governing Formulation\n\nArray size M = 16 comparators. Hard threshold theta = 0.50 V. Signal levels s1 = 0.25 V and s2 = 0.40 V. Per-comparator independent Gaussian noise xi with mean 0 V and standard deviation sigma, in V, identical across comparators and measurements. Comparator output y_i = 1 when s + xi_i > theta and 0 otherwise. Active count C(s) = sum over i = 1 to 16 of y_i.\n\nFor a signal s and noise sigma, the per-comparator activation probability is\n p(s, sigma) = 1 - norm_cdf((theta - s) / sigma)\nwith theta, s and sigma in V. The count C(s) is then Binomial(16, p(s, sigma)).\n\nSetting values: sigma_high = 0.20 V gives p_high = p(0.40 V, 0.20 V) and p_low_signal = p(0.25 V, 0.20 V); sigma_low = 0.02 V gives p_high_low_noise = p(0.40 V, 0.02 V) and p_low_signal_low_noise = p(0.25 V, 0.02 V).\n\nThe two non-identical count draws per setting are one draw from Binomial(16, p_high) and one independent draw from Binomial(16, p_low_signal) for the high-noise setting, and one draw from Binomial(16, p_high_low_noise) and one independent draw from Binomial(16, p_low_signal_low_noise) for the low-noise setting.\n\nDefine the estimand for a setting as\n P_setting = sum over k = 0 to 16 of [ Binomial(16, k; p_high_setting) * Binomial(16, m; p_low_setting) summed over m = 0 to k-1 with m < k ]\nwhere Binomial(16, k; p) is the probability of exactly k successes. Equivalently, with C_strong and C_weak independent Binomial draws at the setting's activation probabilities, P_setting is the probability that C_strong is strictly larger than C_weak. Apply this with the high-noise activation probabilities for P_high and with the low-noise activation probabilities for P_low.\n\n## Literature Retrieval Directives\n\n- stochastic resonance threshold array\n- binary sensor array detection probability\n- dithering quantizer threshold crossing\n- independent Gaussian noise comparator array\n- binomial count discrimination subthreshold signal\n\n## Verification Protocol\n\nQuantifier: for-all over the declared draws. Two settings compared; each estimand is one Monte Carlo probability over independent Binomial count draws. Report each estimand as a certified statistical interval; the contrast is advisory, not a verified verdict.\n\nClaim: P_high - P_low is at least 0.50.\n\nThe claim fails if the computed value contradicts it.",
+ "draws": [
+  {
+   "label": "d00",
+   "payload": {
+    "reasoning_notes": "Define Binomial draws for strong and weak signals under high and low noise. p_high = 1 - norm_cdf((0.50-0.40)/0.20), p_low_signal = 1 - norm_cdf((0.50-0.25)/0.20), p_high_low_noise = 1 - norm_cdf((0.50-0.40)/0.02), p_low_signal_low_noise = 1 - norm_cdf((0.50-0.25)/0.02). Estimands P_high and P_low are probabilities that strong count > weak count.",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "Stochastic resonance comparator array: probability that strong-signal count exceeds weak-signal count under two noise levels, contrast claim.",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "schema_version": "invar.form.mc_contrast.v1",
+    "parameters": [
+     {
+      "name": "M",
+      "unit": "1",
+      "value": "16",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "unit": "V",
+      "value": "0.50",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "unit": "V",
+      "value": "0.25",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "unit": "V",
+      "value": "0.40",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "unit": "V",
+      "value": "0.20",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "unit": "V",
+      "value": "0.02",
+      "sign": "positive",
+      "origin": "user_explicit"
+     }
+    ],
+    "draws": [
+     {
+      "name": "C_strong_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s2) / sigma_high)"
+     },
+     {
+      "name": "C_weak_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s1) / sigma_high)"
+     },
+     {
+      "name": "C_strong_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s2) / sigma_low)"
+     },
+     {
+      "name": "C_weak_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s1) / sigma_low)"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_high",
+      "target": "C_strong_high > C_weak_high",
+      "level": "0",
+      "event_quote": "probability that C_strong is strictly larger than C_weak at the high-noise setting"
+     },
+     {
+      "name": "P_low",
+      "target": "C_strong_low > C_weak_low",
+      "level": "0",
+      "event_quote": "probability that C_strong is strictly larger than C_weak at the low-noise setting"
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_high",
+     "negative": "P_low",
+     "op": ">=",
+     "threshold": "0.50",
+     "source_quote": "Claim: P_high - P_low is at least 0.50."
+    }
+   }
+  },
+  {
+   "label": "d01",
+   "payload": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "We generate independent Binomial(16,p) draws for strong and weak signals at each noise setting, and define estimands as probabilities that strong count exceeds weak. The claim contrasts these probabilities. All units and values taken from prompt.",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "Compare probability that strong-signal Binomial(16) count exceeds weak-signal count under high and low noise, claim difference >=0.50.",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [
+     {
+      "name": "M",
+      "unit": "1",
+      "value": "16",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "unit": "V",
+      "value": "0.50",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "unit": "V",
+      "value": "0.25",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "unit": "V",
+      "value": "0.40",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "unit": "V",
+      "value": "0.20",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "unit": "V",
+      "value": "0.02",
+      "sign": "positive",
+      "origin": "user_explicit"
+     }
+    ],
+    "draws": [
+     {
+      "name": "C_strong_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s2) / sigma_high)"
+     },
+     {
+      "name": "C_weak_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s1) / sigma_high)"
+     },
+     {
+      "name": "C_strong_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s2) / sigma_low)"
+     },
+     {
+      "name": "C_weak_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s1) / sigma_low)"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_high",
+      "target": "C_strong_high - C_weak_high",
+      "level": "0",
+      "event_quote": "the probability that C_strong is strictly larger than C_weak"
+     },
+     {
+      "name": "P_low",
+      "target": "C_strong_low - C_weak_low",
+      "level": "0",
+      "event_quote": "the probability that C_strong is strictly larger than C_weak"
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_high",
+     "negative": "P_low",
+     "op": ">=",
+     "threshold": "0.50",
+     "source_quote": "Claim: P_high - P_low is at least 0.50."
+    }
+   }
+  },
+  {
+   "label": "d02",
+   "payload": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "The prompt defines two estimands P_high and P_low, each the probability that a Binomial draw with higher activation probability strictly exceeds an independent Binomial draw with lower activation probability under the same noise setting. The activation probabilities are closed-form functions of norm_cdf. The draws are specified as Binomial(16, p) with p as 1 - norm_cdf((theta - s)/sigma). The claim compares P_high - P_low >= 0.50. The target allows Binomial draws with p given by closed form, and prob_exceed for the probability. However, prob_exceed computes P(target > level) for a single random variable; the estimand here is P(C_strong > C_weak) which involves two draws and is not directly expressible as a single prob_exceed. The target's estimands entry is defined as prob_exceed(expression, level) = P(expression > level). The difference C_strong - C_weak is an expression of two draws, and we want P(C_strong - C_weak > 0). That fits: target = \"C_strong - C_weak\", level = \"0\". So it is expressible within the target. The draws are Binomial with n=16 and p given by closed form. The high-noise setting has p_high = 1 - norm_cdf((0.50 - 0.40)/0.20), p_low_signal = 1 - norm_cdf((0.50 - 0.25)/0.20). The low-noise setting has p_high_low_noise = 1 - norm_cdf((0.50 - 0.40)/0.02), p_low_signal_low_noise = 1 - norm_cdf((0.50 - 0.25)/0.02). The draws are independent. The estimands are P_high = P(C_high_strong - C_high_weak > 0) and P_low = P(C_low_strong - C_low_weak > 0). The contrast claim is P_high - P_low >= 0.50. All values are given explicitly. The problem fits FORMALISED.",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "Compute probabilities that a binomial count with stronger signal exceeds one with weaker signal under two noise levels, and compare them.",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [
+     {
+      "name": "M",
+      "unit": "1",
+      "value": "16",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "unit": "V",
+      "value": "0.50",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "unit": "V",
+      "value": "0.25",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "unit": "V",
+      "value": "0.40",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "unit": "V",
+      "value": "0.20",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "unit": "V",
+      "value": "0.02",
+      "sign": "positive",
+      "origin": "user_explicit"
+     }
+    ],
+    "draws": [
+     {
+      "name": "C_high_strong",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s2) / sigma_high)"
+     },
+     {
+      "name": "C_high_weak",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s1) / sigma_high)"
+     },
+     {
+      "name": "C_low_strong",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s2) / sigma_low)"
+     },
+     {
+      "name": "C_low_weak",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s1) / sigma_low)"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_high",
+      "target": "C_high_strong - C_high_weak",
+      "level": "0",
+      "event_quote": "For high noise, C_strong is strictly larger than C_weak."
+     },
+     {
+      "name": "P_low",
+      "target": "C_low_strong - C_low_weak",
+      "level": "0",
+      "event_quote": "For low noise, C_strong is strictly larger than C_weak."
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_high",
+     "negative": "P_low",
+     "op": ">=",
+     "threshold": "0.50",
+     "source_quote": "Claim: P_high - P_low is at least 0.50."
+    }
+   }
+  },
+  {
+   "label": "d03",
+   "payload": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "The user specifies two noise settings, each with two Binomial draws (strong and weak signal), and defines P_high and P_low as probabilities that the strong draw exceeds the weak draw. The contrast claim is P_high - P_low >= 0.50.",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "Probability contrast for comparator array count exceeding weak signal count under two noise settings.",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [
+     {
+      "name": "M",
+      "unit": "1",
+      "value": "16",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "unit": "V",
+      "value": "0.50",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "unit": "V",
+      "value": "0.25",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "unit": "V",
+      "value": "0.40",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "unit": "V",
+      "value": "0.20",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "unit": "V",
+      "value": "0.02",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "unit": "1",
+      "value": "1 - norm_cdf((theta - s2) / sigma_high)",
+      "sign": "positive",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "unit": "1",
+      "value": "1 - norm_cdf((theta - s1) / sigma_high)",
+      "sign": "positive",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "unit": "1",
+      "value": "1 - norm_cdf((theta - s2) / sigma_low)",
+      "sign": "positive",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "unit": "1",
+      "value": "1 - norm_cdf((theta - s1) / sigma_low)",
+      "sign": "positive",
+      "origin": "derived"
+     }
+    ],
+    "draws": [
+     {
+      "name": "C_strong_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s2) / sigma_high)"
+     },
+     {
+      "name": "C_weak_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s1) / sigma_high)"
+     },
+     {
+      "name": "C_strong_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s2) / sigma_low)"
+     },
+     {
+      "name": "C_weak_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s1) / sigma_low)"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_high",
+      "target": "C_strong_high - C_weak_high",
+      "level": "0",
+      "event_quote": "probability that C_strong is strictly larger than C_weak at sigma_high = 0.20 V"
+     },
+     {
+      "name": "P_low",
+      "target": "C_strong_low - C_weak_low",
+      "level": "0",
+      "event_quote": "probability that C_strong is strictly larger than C_weak at sigma_low = 0.02 V"
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_high",
+     "negative": "P_low",
+     "op": ">=",
+     "threshold": "0.50",
+     "source_quote": "Claim: P_high - P_low is at least 0.50."
+    }
+   }
+  },
+  {
+   "label": "d04",
+   "payload": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "Probability contrast for active comparator counts under two noise settings",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [
+     {
+      "name": "M",
+      "unit": "1",
+      "value": "16",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "unit": "V",
+      "value": "0.50",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "unit": "V",
+      "value": "0.25",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "unit": "V",
+      "value": "0.40",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "unit": "V",
+      "value": "0.20",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "unit": "V",
+      "value": "0.02",
+      "sign": "positive",
+      "origin": "user_explicit"
+     }
+    ],
+    "draws": [
+     {
+      "name": "C_strong_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - normal_cdf((theta - s2)/sigma_high)"
+     },
+     {
+      "name": "C_weak_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - normal_cdf((theta - s1)/sigma_high)"
+     },
+     {
+      "name": "C_strong_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - normal_cdf((theta - s2)/sigma_low)"
+     },
+     {
+      "name": "C_weak_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - normal_cdf((theta - s1)/sigma_low)"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_high",
+      "target": "C_strong_high > C_weak_high",
+      "level": "0",
+      "event_quote": "probability that C_strong is strictly larger than C_weak in the high noise setting"
+     },
+     {
+      "name": "P_low",
+      "target": "C_strong_low > C_weak_low",
+      "level": "0",
+      "event_quote": "probability that C_strong is strictly larger than C_weak in the low noise setting"
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_high",
+     "negative": "P_low",
+     "op": ">=",
+     "threshold": "0.50",
+     "source_quote": "Claim: P_high - P_low is at least 0.50."
+    }
+   }
+  },
+  {
+   "label": "d05",
+   "payload": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "The user provides a derivation that agrees with the original prompt. The claim is P_high - P_low >= 0.50, where P_high is the probability that a Binomial(16, p_high) exceeds an independent Binomial(16, p_low_signal), and P_low is analogous with low noise. The activation probabilities are given in closed form using norm_cdf. This fits the Monte Carlo probability contrast form with two estimands and a contrast claim.",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "Probability contrast between two noise settings for a comparator array",
+    "scientific_domain": "ECOLOGY_EPIDEM",
+    "parameters": [
+     {
+      "name": "theta",
+      "unit": "V",
+      "value": "0.50",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "unit": "V",
+      "value": "0.25",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "unit": "V",
+      "value": "0.40",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "unit": "V",
+      "value": "0.20",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "unit": "V",
+      "value": "0.02",
+      "sign": "positive",
+      "origin": "user_explicit"
+     }
+    ],
+    "draws": [
+     {
+      "name": "C_high_strong",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s2) / sigma_high)"
+     },
+     {
+      "name": "C_high_weak",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s1) / sigma_high)"
+     },
+     {
+      "name": "C_low_strong",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s2) / sigma_low)"
+     },
+     {
+      "name": "C_low_weak",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s1) / sigma_low)"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_high",
+      "target": "C_high_strong - C_high_weak",
+      "level": "0",
+      "event_quote": "C_strong is strictly larger than C_weak at the high noise setting"
+     },
+     {
+      "name": "P_low",
+      "target": "C_low_strong - C_low_weak",
+      "level": "0",
+      "event_quote": "C_strong is strictly larger than C_weak at the low noise setting"
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_high",
+     "negative": "P_low",
+     "op": ">=",
+     "threshold": "0.50",
+     "source_quote": "Claim: P_high - P_low is at least 0.50."
+    }
+   }
+  },
+  {
+   "label": "d06",
+   "payload": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "Stochastic resonance: probability contrast between two noise settings for a binomial comparator array",
+    "scientific_domain": "PHYSICS_THERMO",
+    "parameters": [
+     {
+      "name": "M",
+      "unit": "1",
+      "value": "16",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "unit": "V",
+      "value": "0.50",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "unit": "V",
+      "value": "0.25",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "unit": "V",
+      "value": "0.40",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "unit": "V",
+      "value": "0.20",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "unit": "V",
+      "value": "0.02",
+      "sign": "positive",
+      "origin": "user_explicit"
+     }
+    ],
+    "draws": [
+     {
+      "name": "C_strong_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - normal_cdf((theta - s2) / sigma_high)"
+     },
+     {
+      "name": "C_weak_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - normal_cdf((theta - s1) / sigma_high)"
+     },
+     {
+      "name": "C_strong_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - normal_cdf((theta - s2) / sigma_low)"
+     },
+     {
+      "name": "C_weak_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - normal_cdf((theta - s1) / sigma_low)"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_high",
+      "target": "C_strong_high - C_weak_high",
+      "level": "0",
+      "event_quote": "P_high at sigma_high = 0.20 V, in [0, 1], dimensionless; P_setting is the probability that C_strong is strictly larger than C_weak"
+     },
+     {
+      "name": "P_low",
+      "target": "C_strong_low - C_weak_low",
+      "level": "0",
+      "event_quote": "P_low at sigma_low = 0.02 V, in [0, 1], dimensionless; P_setting is the probability that C_strong is strictly larger than C_weak"
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_high",
+     "negative": "P_low",
+     "op": ">=",
+     "threshold": "0.50",
+     "source_quote": "Claim: P_high - P_low is at least 0.50."
+    }
+   }
+  },
+  {
+   "label": "d07",
+   "payload": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "The prompt defines two settings: high noise (sigma=0.20 V) and low noise (sigma=0.02 V). For each setting, two independent Binomial(16, p) draws are generated: one for strong signal (s2=0.40 V) and one for weak signal (s1=0.25 V). The estimands are probabilities that the strong-signal draw exceeds the weak-signal draw. The claim is P_high - P_low >= 0.50. All values and probabilities are as specified.",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "Comparison of Binomial count probabilities for strong vs weak signal under two noise levels",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [
+     {
+      "name": "M",
+      "unit": "1",
+      "value": "16",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "unit": "V",
+      "value": "0.50",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "unit": "V",
+      "value": "0.25",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "unit": "V",
+      "value": "0.40",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "unit": "V",
+      "value": "0.20",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "unit": "V",
+      "value": "0.02",
+      "sign": "positive",
+      "origin": "user_explicit"
+     }
+    ],
+    "draws": [
+     {
+      "name": "C_strong_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((0.50 - 0.40) / 0.20)"
+     },
+     {
+      "name": "C_weak_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((0.50 - 0.25) / 0.20)"
+     },
+     {
+      "name": "C_strong_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((0.50 - 0.40) / 0.02)"
+     },
+     {
+      "name": "C_weak_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((0.50 - 0.25) / 0.02)"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_high",
+      "target": "C_strong_high > C_weak_high",
+      "level": "0",
+      "event_quote": "Probability that C_strong exceeds C_weak at sigma_high = 0.20 V"
+     },
+     {
+      "name": "P_low",
+      "target": "C_strong_low > C_weak_low",
+      "level": "0",
+      "event_quote": "Probability that C_strong exceeds C_weak at sigma_low = 0.02 V"
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_high",
+     "negative": "P_low",
+     "op": ">=",
+     "threshold": "0.50",
+     "source_quote": "Claim: P_high - P_low is at least 0.50."
+    }
+   }
+  },
+  {
+   "label": "d08",
+   "payload": {
+    "reasoning_notes": "The prompt defines two probability estimands, each the probability that a Binomial(16, p_strong) draw exceeds a Binomial(16, p_weak) draw, with p values derived from norm_cdf. The claim is P_high - P_low >= 0.50. The random draws are the Binomial counts.",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "Probability contrast between Binomial counts of active comparators under high and low noise, claim P_high - P_low >= 0.50.",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "schema_version": "invar.form.mc_contrast.v1",
+    "parameters": [
+     {
+      "name": "theta",
+      "unit": "V",
+      "value": "0.50",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "unit": "V",
+      "value": "0.25",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "unit": "V",
+      "value": "0.40",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "unit": "V",
+      "value": "0.20",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "unit": "V",
+      "value": "0.02",
+      "sign": "positive",
+      "origin": "user_explicit"
+     }
+    ],
+    "draws": [
+     {
+      "name": "C_high_strong",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - normal_cdf((theta - s2) / sigma_high)"
+     },
+     {
+      "name": "C_high_weak",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - normal_cdf((theta - s1) / sigma_high)"
+     },
+     {
+      "name": "C_low_strong",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - normal_cdf((theta - s2) / sigma_low)"
+     },
+     {
+      "name": "C_low_weak",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - normal_cdf((theta - s1) / sigma_low)"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_high",
+      "target": "C_high_strong",
+      "level": "C_high_weak",
+      "event_quote": ""
+     },
+     {
+      "name": "P_low",
+      "target": "C_low_strong",
+      "level": "C_low_weak",
+      "event_quote": ""
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_high",
+     "negative": "P_low",
+     "op": ">=",
+     "threshold": "0.50",
+     "source_quote": "Claim: P_high - P_low is at least 0.50."
+    }
+   }
+  },
+  {
+   "label": "d09",
+   "payload": {
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "Comparator array stochastic resonance: probability that strong signal count exceeds weak signal count under two noise settings, contrast claim ≥0.50",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "schema_version": "invar.form.mc_contrast.v1",
+    "parameters": [
+     {
+      "name": "theta",
+      "unit": "V",
+      "value": "0.50",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "unit": "V",
+      "value": "0.25",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "unit": "V",
+      "value": "0.40",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "unit": "V",
+      "value": "0.20",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "unit": "V",
+      "value": "0.02",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "draws": [
+     {
+      "name": "C_strong_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s2) / sigma_high)"
+     },
+     {
+      "name": "C_weak_high",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s1) / sigma_high)"
+     },
+     {
+      "name": "C_strong_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s2) / sigma_low)"
+     },
+     {
+      "name": "C_weak_low",
+      "family": "Binomial",
+      "arg1": "16",
+      "arg2": "1 - norm_cdf((theta - s1) / sigma_low)"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_high",
+      "target": "C_strong_high - C_weak_high",
+      "level": "0",
+      "event_quote": ""
+     },
+     {
+      "name": "P_low",
+      "target": "C_strong_low - C_weak_low",
+      "level": "0",
+      "event_quote": ""
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_high",
+     "negative": "P_low",
+     "op": ">=",
+     "threshold": "0.50",
+     "source_quote": "P_high - P_low is at least 0.50"
+    }
+   }
+  }
+ ]
+}

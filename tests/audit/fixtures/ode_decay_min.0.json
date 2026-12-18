@@ -1,0 +1,136 @@
+{
+ "schema": "falsum.audit.fixture.v1",
+ "id": "ode_decay_min",
+ "draw": 0,
+ "origin": "authored",
+ "prompt_sha256": "288960b8d56fc336",
+ "stage2_mode": "core",
+ "calls": [
+  {
+   "stage": "nl_stage1",
+   "ok": true,
+   "raw_text": "stub derivation",
+   "parsed": null,
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  },
+  {
+   "stage": "nl_stage2_core",
+   "ok": true,
+   "raw_text": "",
+   "parsed": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "UNIVERSAL",
+    "scientific_domain": "PHYSICS_THERMO",
+    "problem_summary": "first-order elimination",
+    "independent_var": "t",
+    "horizon_low": "0",
+    "horizon_high": "6",
+    "archetype_hint": "ODE_PDE",
+    "quantities": [
+     {
+      "name": "t",
+      "description": "t",
+      "unit": "h",
+      "role": "independent_var",
+      "value_expr": "0",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "C",
+      "description": "C",
+      "unit": "mg/L",
+      "role": "state",
+      "value_expr": "8.0",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "k",
+      "description": "k",
+      "unit": "1/h",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "equations": [
+     {
+      "name": "elim",
+      "form": "ode",
+      "lhs": "d(C)/dt",
+      "rhs": "-k * C",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "C_min",
+      "op": "min",
+      "target": "C",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": ""
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "C_min",
+      "op": ">=",
+      "rhs": "1.0",
+      "quantifier": "forall_domain",
+      "time_scope": "always",
+      "claim_unit": "mg/L",
+      "config_key": "none",
+      "source_quote": "C stays at least 1.0 mg/L for all t in [0, 6] h"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   },
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  }
+ ],
+ "recorded": {
+  "ok": true,
+  "outcome": "SEALED",
+  "reason": "",
+  "early": null,
+  "repairs": 0,
+  "claim_lock": "8dfbc633d614764e0c54426942f6e63f6dc8ac67f39065dc1e8061004dc7abbd",
+  "blueprint_digest": "61d603618386d930d9fa0ab9e357353cee3e55cd32246918589cb3d1fc7ae0c9",
+  "downstream": "INCONCLUSIVE_UNVERIFIED",
+  "input_tokens": 0,
+  "output_tokens": 0
+ }
+}

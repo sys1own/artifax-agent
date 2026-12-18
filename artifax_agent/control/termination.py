@@ -1,0 +1,100 @@
+"""Formal absorbing terminal predicates (Layer 4, zero LLM).
+
+Evaluated at the end of every cycle, in this order (BUDGET_EXHAUSTED_CHECKPOINTED is raised by the BudgetGovernor
+itself the moment any pre-flight reservation or cycle/wall-clock check is denied):
+
+  DEFINITIVE_INFEASIBILITY_CERTIFIED  a sealed tag-0x17 certificate (Z3 MUS or interval branch-and-bound) exists
+  GOAL_ACHIEVED_CERTIFIED             full closure, every objective has a locked target met by a certified feasible
+                                      design, and no unresolved L3 contradiction remains
+  PARETO_CONVERGED_CERTIFIED          full closure, non-empty certified front, no dominating extrapolation alert, and
+                                      (a) a Falsum-certified bound closes the relative optimality gap <= tol, or
+                                      (b) over W complete-closure cycles the relative hypervolume gain stays below eps
+                                      with no unexamined Tier-4 upgrade left
+  STALLED_CIRCUIT_BREAKER             5 consecutive zero-progress cycles, or 3 duplicate fingerprints in 6 cycles
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Sequence
+
+from ..schemas.task_spec import TaskSpec
+
+__all__ = ["TerminationState", "evaluate_termination", "optimality_gap", "STALL_CYCLES", "DUPLICATE_LIMIT",
+           "DUPLICATE_WINDOW"]
+
+STALL_CYCLES = 5
+DUPLICATE_LIMIT = 3
+DUPLICATE_WINDOW = 6
+
+
+@dataclass
+class TerminationState:
+    task: TaskSpec
+    closure_complete: bool
+    front: Sequence[Mapping[str, Any]] = ()
+    dominating_alerts: int = 0
+    unresolved_contradictions: int = 0
+    tier4_pending: bool = False
+    certified_bounds: Mapping[str, float] = field(default_factory=dict)  # objective_id -> certified bound
+    hv_history: Sequence[float] = ()  # hypervolume of each complete-closure cycle, oldest first
+    infeasibility_certificate: str | None = None  # certificate digest
+    no_progress_streak: int = 0
+    duplicate_cycles: Sequence[int] = ()  # cycle ids that produced a duplicate fingerprint
+    current_cycle: int = 0
+
+
+def _best(front: Sequence[Mapping[str, Any]], objective_id: str, direction: str) -> float | None:
+    vals = []
+    for p in front:
+        try:
+            v = float((p.get("objectives") or {}).get(objective_id))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(v):
+            vals.append(v)
+    if not vals:
+        return None
+    return max(vals) if direction == "MAXIMIZE" else min(vals)
+
+
+def optimality_gap(best: float, bound: float, direction: str) -> float:
+    """Relative gap between the best certified design and a certified physical bound (>= 0 when consistent)."""
+    gap = (bound - best) if direction == "MAXIMIZE" else (best - bound)
+    return gap / max(abs(bound), 1e-12)
+
+
+def evaluate_termination(s: TerminationState) -> tuple[str | None, str]:
+    pol = s.task.stopping_policy
+    if s.infeasibility_certificate:
+        return "DEFINITIVE_INFEASIBILITY_CERTIFIED", f"sealed infeasibility certificate {s.infeasibility_certificate[:16]}"
+    if s.closure_complete and s.front and s.unresolved_contradictions == 0:
+        objs = s.task.objectives
+        if all(o.target_value is not None for o in objs):
+            met = []
+            for o in objs:
+                b = _best(s.front, o.objective_id, o.direction)
+                met.append(b is not None and (b >= o.target_value if o.direction == "MAXIMIZE" else b <= o.target_value))
+            if all(met):
+                return "GOAL_ACHIEVED_CERTIFIED", "every locked objective target met by a certified feasible design"
+        if s.dominating_alerts == 0:
+            gaps = []
+            for o in objs:
+                b, u = _best(s.front, o.objective_id, o.direction), s.certified_bounds.get(o.objective_id)
+                gaps.append(None if b is None or u is None else optimality_gap(b, u, o.direction))
+            if gaps and all(g is not None and -1e-12 <= g <= pol.optimality_gap_tol for g in gaps):
+                return "PARETO_CONVERGED_CERTIFIED", ("certified bound closes the optimality gap: "
+                                                      + ", ".join(f"{g:.4%}" for g in gaps))
+            w = pol.hv_plateau_window
+            hv = [h for h in s.hv_history if h is not None and math.isfinite(h)]
+            if len(hv) >= w and not s.tier4_pending:
+                window = hv[-w:]
+                rel = (window[-1] - window[0]) / max(abs(window[0]), 1e-12)
+                if rel < pol.hv_plateau_rel_eps:
+                    return "PARETO_CONVERGED_CERTIFIED", f"hypervolume plateau over {w} cycles ({rel:+.4%})"
+    recent = [c for c in s.duplicate_cycles if c > s.current_cycle - DUPLICATE_WINDOW]
+    if len(recent) >= DUPLICATE_LIMIT:
+        return "STALLED_CIRCUIT_BREAKER", f"{len(recent)} duplicate fingerprints within {DUPLICATE_WINDOW} cycles"
+    if s.no_progress_streak >= STALL_CYCLES:
+        return "STALLED_CIRCUIT_BREAKER", f"{s.no_progress_streak} consecutive cycles without progress"
+    return None, ""

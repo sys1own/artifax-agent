@@ -1,0 +1,177 @@
+"""Simulator-guided bottleneck priority queue (Layer 4, zero LLM).
+
+Five ordered tiers computed from the locked TaskSpec, the active SystemModelIR and the compiled simulator's output:
+
+  Tier 1 (100)        missing TaskSpec closure: an objective / constraint / conservation law with no active producer
+  Tier 2 (80 + gain)  an UnverifiedExtrapolation probe dominating the certified front by > 1 %: exact breached
+                      (component, port, needed_lo, needed_hi) box-expansion target
+  Tier 3 (60 + 20 s)  every subsystem wired but the certified feasible set is empty (s = normalized violation);
+                      after two consecutive empty cycles the directive becomes TEST_GLOBAL_INFEASIBILITY
+  Tier 4 (40 + 20 e)  a CONSTANT_PROPERTY_0D component whose objective elasticity |e| > 0.25 at the Pareto knee
+  Tier 5 (20)         every component at fidelity >= 2 with zero extrapolation alerts: certify the optimality ceiling
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass, field
+from typing import Any, Iterable, Mapping, Sequence
+
+from ..composition.system_ir import open_metrics
+from ..schemas.system_ir import DESIGN_VAR, FidelityTier, SystemModelIR
+from ..schemas.task_spec import TaskSpec
+
+__all__ = ["Bottleneck", "rank_bottlenecks", "certified_front", "phase_for", "ELASTICITY_THRESHOLD"]
+
+ELASTICITY_THRESHOLD = 0.25
+DOMINANCE_GAIN = 0.01
+
+
+@dataclass(frozen=True)
+class Bottleneck:
+    bottleneck_id: str
+    tier: int
+    score: float
+    intent: str
+    summary: str
+    detail: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _finite(v: Any) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def certified_front(opt: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """Pareto points that satisfy every hard constraint inside every certified validity box."""
+    out = []
+    for p in (opt or {}).get("pareto") or ():
+        slacks = [_finite(v) for v in (p.get("slacks") or {}).values()]
+        margin = p.get("min_margin")
+        if all(s is not None and s >= 0.0 for s in slacks) and (margin is None or float(margin) >= 0.0):
+            out.append(p)
+    return out
+
+
+def _objective_gain(task: TaskSpec, alert: Mapping[str, Any], front: Sequence[Mapping[str, Any]]) -> float:
+    best = 0.0
+    for o in task.objectives:
+        a = _finite((alert.get("objectives") or {}).get(o.objective_id))
+        vals = [_finite((p.get("objectives") or {}).get(o.objective_id)) for p in front]
+        vals = [v for v in vals if v is not None]
+        if a is None or not vals:
+            continue
+        ref = max(vals) if o.direction == "MAXIMIZE" else min(vals)
+        gain = (a - ref) if o.direction == "MAXIMIZE" else (ref - a)
+        best = max(best, gain / max(abs(ref), 1e-12))
+    return best
+
+
+def _consumed_design_vars(ir: SystemModelIR, comp_id: str) -> set[str]:
+    """Design variables reaching comp_id through any chain of wires."""
+    seen, stack, out = set(), [comp_id], set()
+    while stack:
+        c = stack.pop()
+        if c in seen:
+            continue
+        seen.add(c)
+        for w in ir.wires:
+            if w.dst_component == c:
+                if w.src_component == DESIGN_VAR:
+                    out.add(w.src_port)
+                elif not w.src_component.startswith("$"):
+                    stack.append(w.src_component)
+    return out
+
+
+def rank_bottlenecks(task: TaskSpec, ir: SystemModelIR | None, *, opt: Mapping[str, Any] | None = None,
+                     sensitivities: Iterable[Mapping[str, Any]] = (), empty_feasible_streak: int = 0,
+                     examined_upgrades: Iterable[str] = (), upper_bound_certified: bool = False) -> list[Bottleneck]:
+    out: list[Bottleneck] = []
+    open_ids = open_metrics(ir, task)
+    metric_of = {o.objective_id: o.metric_port for o in task.objectives}
+    metric_of.update({k.constraint_id: k.metric_port for k in task.constraints})
+    for mid in open_ids:
+        out.append(Bottleneck(f"B1:{mid}", 1, 100.0, "NEW_SUBSYSTEM_MODEL",
+                              f"no certified component produces {metric_of[mid]} (needed by {mid})",
+                              {"metric_id": mid, "metric_port": metric_of[mid]}))
+    produced = {f"{c.component_id}.{p.name}" for c in (ir.components if ir else ()) for p in c.ports} | \
+               {p.name for c in (ir.components if ir else ()) for p in c.ports}
+    for law in task.conservation_laws:
+        missing = [p for p in (*law.inlet_ports, *law.outlet_ports) if p not in produced
+                   and p not in {d.name for d in task.design_variables}]
+        if missing:
+            out.append(Bottleneck(f"B1:{law.law_id}", 1, 100.0, "NEW_SUBSYSTEM_MODEL",
+                                  f"conservation law {law.law_id} lacks producers for {missing}", {"missing": missing}))
+    if ir is None or open_ids:
+        return sorted(out, key=lambda b: (-b.score, b.bottleneck_id))
+    front = certified_front(opt)
+    alerts = list((opt or {}).get("extrapolation_alerts") or ())
+    seen_ports: set[str] = set()
+    for a in alerts:
+        gain = _objective_gain(task, a, front) if front else 1.0
+        if gain <= DOMINANCE_GAIN:
+            continue
+        for v in a.get("violations") or ():
+            key = f"{v['component_id']}.{v['port_name']}"
+            if key in seen_ports:
+                continue
+            seen_ports.add(key)
+            obs = float(v["observed"])
+            lo, hi = float(v["certified_lo"]), float(v["certified_hi"])
+            out.append(Bottleneck(f"B2:{key}", 2, 80.0 + min(19.0, 100.0 * gain), "EXTEND_VALIDITY_DOMAIN",
+                                  f"optimizer wants {key} = {obs:.6g} outside certified [{lo:.6g}, {hi:.6g}] "
+                                  f"(objective gain {gain:+.2%})",
+                                  {"component_id": v["component_id"], "port_name": v["port_name"],
+                                   "needed_lo": min(lo, obs), "needed_hi": max(hi, obs), "gain": gain}))
+    if not front:
+        worst = None
+        for p in (opt or {}).get("pareto") or ():
+            for cid, s in (p.get("slacks") or {}).items():
+                s = _finite(s)
+                if s is not None and s < 0 and (worst is None or s < worst[1]):
+                    worst = (cid, s)
+        sev = 0.0 if worst is None else min(1.0, abs(worst[1]) / max(1.0, abs(next(
+            (k.threshold for k in task.constraints if k.constraint_id == worst[0]), 1.0))))
+        intent = "TEST_GLOBAL_INFEASIBILITY" if empty_feasible_streak >= 2 else "NEW_SUBSYSTEM_MODEL"
+        out.append(Bottleneck(f"B3:{worst[0] if worst else 'feasible_set'}", 3, 60.0 + 20.0 * sev, intent,
+                              "certified feasible set is empty" + (f"; most violated {worst[0]} by {worst[1]:.6g}"
+                                                                    if worst else ""),
+                              {"most_violated": worst[0] if worst else None, "violation": worst[1] if worst else None,
+                               "empty_streak": empty_feasible_streak}))
+    examined = set(examined_upgrades)
+    elasticity: dict[str, float] = {}
+    for s in sensitivities:
+        e = _finite(s.get("normalized_elasticity"))
+        if e is not None and s.get("output_symbol") in {o.objective_id for o in task.objectives}:
+            elasticity[s["param_symbol"]] = max(elasticity.get(s["param_symbol"], 0.0), abs(e))
+    for c in ir.components:
+        if c.fidelity_tier != FidelityTier.CONSTANT_PROPERTY_0D or c.component_id in examined:
+            continue
+        dvs = _consumed_design_vars(ir, c.component_id)
+        e = max((elasticity.get(d, 0.0) for d in dvs), default=0.0)
+        if e > ELASTICITY_THRESHOLD:
+            out.append(Bottleneck(f"B4:{c.component_id}", 4, 40.0 + 20.0 * min(1.0, e), "UPGRADE_MODEL_FIDELITY",
+                                  f"{c.component_id} is constant-property (tier 1) with objective elasticity {e:.3f}",
+                                  {"component_id": c.component_id, "elasticity": e}))
+    if front and not seen_ports and all(int(c.fidelity_tier) >= 2 for c in ir.components) and not upper_bound_certified:
+        for o in task.objectives:
+            vals = [_finite((p.get("objectives") or {}).get(o.objective_id)) for p in front]
+            vals = [v for v in vals if v is not None]
+            best = (max(vals) if o.direction == "MAXIMIZE" else min(vals)) if vals else None
+            out.append(Bottleneck(f"B5:{o.objective_id}", 5, 20.0, "CERTIFY_PHYSICAL_UPPER_BOUND",
+                                  f"certify the physical ceiling of {o.objective_id} (best certified {best})",
+                                  {"objective_id": o.objective_id, "best": best, "direction": o.direction}))
+    return sorted(out, key=lambda b: (-b.score, b.bottleneck_id))
+
+
+def phase_for(top: Bottleneck | None) -> str:
+    if top is None:
+        return "CERTIFY_OPTIMALITY"
+    return {1: "EXPLORE_SUBSYSTEM", 2: "EXTEND_CERTIFIED_DOMAIN", 4: "UPGRADE_FIDELITY", 5: "CERTIFY_OPTIMALITY"}.get(
+        top.tier, "TEST_INFEASIBILITY" if top.intent == "TEST_GLOBAL_INFEASIBILITY" else "EXPLORE_SUBSYSTEM")

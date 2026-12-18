@@ -1,0 +1,429 @@
+{
+ "schema": "falsum.audit.draws.v1",
+ "name": "authored_monte_carlo_probability_contrast",
+ "target_id": "MONTE_CARLO_PROBABILITY_CONTRAST",
+ "origin": "authored",
+ "prompt": "24 detectors each fire with probability 0.3 in mode a and 0.5 in mode b, independently. Claim: P(count > 9) is higher in mode b than in mode a by at least 0.4.",
+ "draws": [
+  {
+   "label": "correct",
+   "payload": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "detector count contrast",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [],
+    "draws": [
+     {
+      "name": "C_a",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.3"
+     },
+     {
+      "name": "C_b",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.5"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_a",
+      "target": "C_a",
+      "level": "9",
+      "event_quote": ""
+     },
+     {
+      "name": "P_b",
+      "target": "C_b",
+      "level": "9",
+      "event_quote": ""
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_b",
+     "negative": "P_a",
+     "op": ">=",
+     "threshold": "0.4",
+     "source_quote": "P(count > 9) is higher in mode b than in mode a by at least 0.4"
+    }
+   }
+  },
+  {
+   "label": "comparator-dash",
+   "payload": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "detector count contrast",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [],
+    "draws": [
+     {
+      "name": "C_a",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.3"
+     },
+     {
+      "name": "C_b",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.5"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_a",
+      "target": "C_a",
+      "level": "9",
+      "event_quote": ""
+     },
+     {
+      "name": "P_b",
+      "target": "C_b",
+      "level": "9",
+      "event_quote": ""
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_b",
+     "negative": "P_a",
+     "op": "-",
+     "threshold": "0.4",
+     "source_quote": "P(count > 9) is higher in mode b than in mode a by at least 0.4"
+    }
+   },
+   "reask": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "detector count contrast",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [],
+    "draws": [
+     {
+      "name": "C_a",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.3"
+     },
+     {
+      "name": "C_b",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.5"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_a",
+      "target": "C_a",
+      "level": "9",
+      "event_quote": ""
+     },
+     {
+      "name": "P_b",
+      "target": "C_b",
+      "level": "9",
+      "event_quote": ""
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_b",
+     "negative": "P_a",
+     "op": ">=",
+     "threshold": "0.4",
+     "source_quote": "P(count > 9) is higher in mode b than in mode a by at least 0.4"
+    }
+   }
+  },
+  {
+   "label": "pmf-sum-by-hand",
+   "payload": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "detector count contrast",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [],
+    "draws": [
+     {
+      "name": "C_a",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.3"
+     },
+     {
+      "name": "C_b",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.5"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_a",
+      "target": "sum_{k=10}^{24} (binom_pmf(k, 24, 0.3))",
+      "level": "9",
+      "event_quote": ""
+     },
+     {
+      "name": "P_b",
+      "target": "C_b",
+      "level": "9",
+      "event_quote": ""
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_b",
+     "negative": "P_a",
+     "op": ">=",
+     "threshold": "0.4",
+     "source_quote": "P(count > 9) is higher in mode b than in mode a by at least 0.4"
+    }
+   },
+   "reask": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "detector count contrast",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [],
+    "draws": [
+     {
+      "name": "C_a",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.3"
+     },
+     {
+      "name": "C_b",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.5"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_a",
+      "target": "C_a",
+      "level": "9",
+      "event_quote": ""
+     },
+     {
+      "name": "P_b",
+      "target": "C_b",
+      "level": "9",
+      "event_quote": ""
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_b",
+     "negative": "P_a",
+     "op": ">=",
+     "threshold": "0.4",
+     "source_quote": "P(count > 9) is higher in mode b than in mode a by at least 0.4"
+    }
+   }
+  },
+  {
+   "label": "contrast-no-claim",
+   "payload": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "detector count contrast",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [],
+    "draws": [
+     {
+      "name": "C_a",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.3"
+     },
+     {
+      "name": "C_b",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.5"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_a",
+      "target": "C_a",
+      "level": "9",
+      "event_quote": ""
+     },
+     {
+      "name": "P_b",
+      "target": "C_b",
+      "level": "9",
+      "event_quote": ""
+     }
+    ],
+    "contrast_claim": {
+     "positive": "",
+     "negative": "P_a",
+     "op": ">=",
+     "threshold": "0.4",
+     "source_quote": "P(count > 9) is higher in mode b than in mode a by at least 0.4"
+    }
+   },
+   "reask": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "detector count contrast",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [],
+    "draws": [
+     {
+      "name": "C_a",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.3"
+     },
+     {
+      "name": "C_b",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.5"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_a",
+      "target": "C_a",
+      "level": "9",
+      "event_quote": ""
+     },
+     {
+      "name": "P_b",
+      "target": "C_b",
+      "level": "9",
+      "event_quote": ""
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_b",
+     "negative": "P_a",
+     "op": ">=",
+     "threshold": "0.4",
+     "source_quote": "P(count > 9) is higher in mode b than in mode a by at least 0.4"
+    }
+   }
+  },
+  {
+   "label": "contrast-undeclared-target",
+   "payload": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "detector count contrast",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [],
+    "draws": [
+     {
+      "name": "C_a",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.3"
+     },
+     {
+      "name": "C_b",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.5"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_a",
+      "target": "C_a",
+      "level": "9",
+      "event_quote": ""
+     },
+     {
+      "name": "P_b",
+      "target": "count_gain",
+      "level": "9",
+      "event_quote": ""
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_b",
+     "negative": "P_a",
+     "op": ">=",
+     "threshold": "0.4",
+     "source_quote": "P(count > 9) is higher in mode b than in mode a by at least 0.4"
+    }
+   },
+   "reask": {
+    "schema_version": "invar.form.mc_contrast.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "detector count contrast",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "parameters": [],
+    "draws": [
+     {
+      "name": "C_a",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.3"
+     },
+     {
+      "name": "C_b",
+      "family": "Binomial",
+      "arg1": "24",
+      "arg2": "0.5"
+     }
+    ],
+    "derived_counts": [],
+    "estimands": [
+     {
+      "name": "P_a",
+      "target": "C_a",
+      "level": "9",
+      "event_quote": ""
+     },
+     {
+      "name": "P_b",
+      "target": "C_b",
+      "level": "9",
+      "event_quote": ""
+     }
+    ],
+    "contrast_claim": {
+     "positive": "P_b",
+     "negative": "P_a",
+     "op": ">=",
+     "threshold": "0.4",
+     "source_quote": "P(count > 9) is higher in mode b than in mode a by at least 0.4"
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,190 @@
+{
+ "schema": "falsum.audit.draws.v1",
+ "name": "authored_fixed_point_boundary",
+ "target_id": "FIXED_POINT_BOUNDARY",
+ "origin": "authored",
+ "prompt": "Equilibria satisfy p = 6*x - x^3 for x in [0.2, 2.4]. Locate the drive p at which the branch stops being stable, i.e. 6 - 3*x^2 > 0 fails.",
+ "draws": [
+  {
+   "label": "correct",
+   "payload": {
+    "schema_version": "invar.form.boundary.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "stability limit of an equilibrium branch",
+    "scientific_domain": "MATHEMATICS",
+    "swept": {
+     "name": "x",
+     "unit": "1",
+     "low": "0.2",
+     "high": "2.4",
+     "sign": "unspecified"
+    },
+    "parameters": [],
+    "formulas": [
+     {
+      "name": "p",
+      "unit": "1",
+      "expr": "6 * x - x^3",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "S",
+      "unit": "1",
+      "expr": "6 - 3 * x^2",
+      "origin": "user_explicit"
+     }
+    ],
+    "requirement": {
+     "lhs": "S",
+     "op": ">",
+     "rhs": "0"
+    },
+    "claim_unit": "1",
+    "source_quote": "6 - 3*x^2 > 0 fails",
+    "report": [
+     {
+      "quantity": "p",
+      "source_quote": "Locate the drive p at which the branch stops being stable"
+     }
+    ]
+   }
+  },
+  {
+   "label": "quote-not-verbatim",
+   "payload": {
+    "schema_version": "invar.form.boundary.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "stability limit of an equilibrium branch",
+    "scientific_domain": "MATHEMATICS",
+    "swept": {
+     "name": "x",
+     "unit": "1",
+     "low": "0.2",
+     "high": "2.4",
+     "sign": "unspecified"
+    },
+    "parameters": [],
+    "formulas": [
+     {
+      "name": "p",
+      "unit": "1",
+      "expr": "6 * x - x^3",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "S",
+      "unit": "1",
+      "expr": "6 - 3 * x^2",
+      "origin": "user_explicit"
+     }
+    ],
+    "requirement": {
+     "lhs": "S",
+     "op": ">",
+     "rhs": "0"
+    },
+    "claim_unit": "1",
+    "source_quote": "a paraphrase that is not in the prompt 123",
+    "report": [
+     {
+      "quantity": "p",
+      "source_quote": "Locate the drive p at which the branch stops being stable"
+     }
+    ]
+   }
+  },
+  {
+   "label": "comparator-dash",
+   "payload": {
+    "schema_version": "invar.form.boundary.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "stability limit of an equilibrium branch",
+    "scientific_domain": "MATHEMATICS",
+    "swept": {
+     "name": "x",
+     "unit": "1",
+     "low": "0.2",
+     "high": "2.4",
+     "sign": "unspecified"
+    },
+    "parameters": [],
+    "formulas": [
+     {
+      "name": "p",
+      "unit": "1",
+      "expr": "6 * x - x^3",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "S",
+      "unit": "1",
+      "expr": "6 - 3 * x^2",
+      "origin": "user_explicit"
+     }
+    ],
+    "requirement": {
+     "lhs": "S",
+     "op": "-",
+     "rhs": "0"
+    },
+    "claim_unit": "1",
+    "source_quote": "6 - 3*x^2 > 0 fails",
+    "report": [
+     {
+      "quantity": "p",
+      "source_quote": "Locate the drive p at which the branch stops being stable"
+     }
+    ]
+   },
+   "reask": {
+    "schema_version": "invar.form.boundary.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "stability limit of an equilibrium branch",
+    "scientific_domain": "MATHEMATICS",
+    "swept": {
+     "name": "x",
+     "unit": "1",
+     "low": "0.2",
+     "high": "2.4",
+     "sign": "unspecified"
+    },
+    "parameters": [],
+    "formulas": [
+     {
+      "name": "p",
+      "unit": "1",
+      "expr": "6 * x - x^3",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "S",
+      "unit": "1",
+      "expr": "6 - 3 * x^2",
+      "origin": "user_explicit"
+     }
+    ],
+    "requirement": {
+     "lhs": "S",
+     "op": ">",
+     "rhs": "0"
+    },
+    "claim_unit": "1",
+    "source_quote": "6 - 3*x^2 > 0 fails",
+    "report": [
+     {
+      "quantity": "p",
+      "source_quote": "Locate the drive p at which the branch stops being stable"
+     }
+    ]
+   }
+  }
+ ]
+}

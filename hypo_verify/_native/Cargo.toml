@@ -1,0 +1,28 @@
+[package]
+name = "hypo_verify_native"
+version = "0.1.0"
+edition = "2021"
+description = "PyO3 native core for Falsum: SciIR v2, sealing, solvers and epistemic certificates"
+license = "MIT"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Enabled by maturin (see [tool.maturin] in pyproject.toml). Left off for `cargo test`
+# so the test binaries link against libpython instead of leaving symbols unresolved.
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+pyo3 = { version = "0.22" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+blake3 = "1.5"
+hex = "0.4"
+regex = "1.10"
+egg = { version = "0.9", features = ["serde-1"] }
+ordered-float = "3"
+nalgebra = { version = "0.33", features = ["sparse"] }
+rayon = "1"

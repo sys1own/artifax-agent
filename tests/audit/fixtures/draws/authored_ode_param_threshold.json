@@ -1,0 +1,278 @@
+{
+ "schema": "falsum.audit.draws.v1",
+ "name": "authored_ode_param_threshold",
+ "target_id": "ODE_PARAM_THRESHOLD",
+ "origin": "authored",
+ "prompt": "A block cools as dT_b/dt = -h_c*(T_b - T_env) with T_b(0) = 350 K and T_env = 290 K. For every h_c in [0.01, 0.04] 1/s, T_b at t = 40 s is at least 300 K.",
+ "draws": [
+  {
+   "label": "correct",
+   "payload": {
+    "schema_version": "invar.form.ode.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "trajectory question",
+    "scientific_domain": "PHYSICS_THERMO",
+    "time_name": "t",
+    "time_unit": "s",
+    "t_start": "0",
+    "t_end": "40",
+    "parameters": [
+     {
+      "name": "T_env",
+      "unit": "K",
+      "value": "290",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [
+     {
+      "name": "h_c",
+      "unit": "1/s",
+      "low": "0.01",
+      "high": "0.04",
+      "sign": "unspecified"
+     }
+    ],
+    "states": [
+     {
+      "name": "T_b",
+      "unit": "K",
+      "initial": "350",
+      "sign": "positive"
+     }
+    ],
+    "rates": [
+     {
+      "state": "T_b",
+      "expr": "-h_c * (T_b - T_env)",
+      "guard": ""
+     }
+    ],
+    "formulas": [],
+    "functionals": [
+     {
+      "name": "T_end",
+      "op": "final",
+      "of": "T_b",
+      "window_low": "",
+      "window_high": ""
+     }
+    ],
+    "quantifier": "forall_domain",
+    "conditions": [
+     {
+      "lhs": "T_end",
+      "op": ">=",
+      "rhs": "300"
+     }
+    ],
+    "claim_unit": "K",
+    "source_quote": "For every h_c in [0.01, 0.04] 1/s, T_b at t = 40 s is at least 300 K"
+   }
+  },
+  {
+   "label": "quote-not-verbatim",
+   "payload": {
+    "schema_version": "invar.form.ode.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "trajectory question",
+    "scientific_domain": "PHYSICS_THERMO",
+    "time_name": "t",
+    "time_unit": "s",
+    "t_start": "0",
+    "t_end": "40",
+    "parameters": [
+     {
+      "name": "T_env",
+      "unit": "K",
+      "value": "290",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [
+     {
+      "name": "h_c",
+      "unit": "1/s",
+      "low": "0.01",
+      "high": "0.04",
+      "sign": "unspecified"
+     }
+    ],
+    "states": [
+     {
+      "name": "T_b",
+      "unit": "K",
+      "initial": "350",
+      "sign": "positive"
+     }
+    ],
+    "rates": [
+     {
+      "state": "T_b",
+      "expr": "-h_c * (T_b - T_env)",
+      "guard": ""
+     }
+    ],
+    "formulas": [],
+    "functionals": [
+     {
+      "name": "T_end",
+      "op": "final",
+      "of": "T_b",
+      "window_low": "",
+      "window_high": ""
+     }
+    ],
+    "quantifier": "forall_domain",
+    "conditions": [
+     {
+      "lhs": "T_end",
+      "op": ">=",
+      "rhs": "300"
+     }
+    ],
+    "claim_unit": "K",
+    "source_quote": "a paraphrase that is not in the prompt 123"
+   }
+  },
+  {
+   "label": "comparator-dash",
+   "payload": {
+    "schema_version": "invar.form.ode.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "trajectory question",
+    "scientific_domain": "PHYSICS_THERMO",
+    "time_name": "t",
+    "time_unit": "s",
+    "t_start": "0",
+    "t_end": "40",
+    "parameters": [
+     {
+      "name": "T_env",
+      "unit": "K",
+      "value": "290",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [
+     {
+      "name": "h_c",
+      "unit": "1/s",
+      "low": "0.01",
+      "high": "0.04",
+      "sign": "unspecified"
+     }
+    ],
+    "states": [
+     {
+      "name": "T_b",
+      "unit": "K",
+      "initial": "350",
+      "sign": "positive"
+     }
+    ],
+    "rates": [
+     {
+      "state": "T_b",
+      "expr": "-h_c * (T_b - T_env)",
+      "guard": ""
+     }
+    ],
+    "formulas": [],
+    "functionals": [
+     {
+      "name": "T_end",
+      "op": "final",
+      "of": "T_b",
+      "window_low": "",
+      "window_high": ""
+     }
+    ],
+    "quantifier": "forall_domain",
+    "conditions": [
+     {
+      "lhs": "T_end",
+      "op": "-",
+      "rhs": "300"
+     }
+    ],
+    "claim_unit": "K",
+    "source_quote": "For every h_c in [0.01, 0.04] 1/s, T_b at t = 40 s is at least 300 K"
+   },
+   "reask": {
+    "schema_version": "invar.form.ode.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "trajectory question",
+    "scientific_domain": "PHYSICS_THERMO",
+    "time_name": "t",
+    "time_unit": "s",
+    "t_start": "0",
+    "t_end": "40",
+    "parameters": [
+     {
+      "name": "T_env",
+      "unit": "K",
+      "value": "290",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [
+     {
+      "name": "h_c",
+      "unit": "1/s",
+      "low": "0.01",
+      "high": "0.04",
+      "sign": "unspecified"
+     }
+    ],
+    "states": [
+     {
+      "name": "T_b",
+      "unit": "K",
+      "initial": "350",
+      "sign": "positive"
+     }
+    ],
+    "rates": [
+     {
+      "state": "T_b",
+      "expr": "-h_c * (T_b - T_env)",
+      "guard": ""
+     }
+    ],
+    "formulas": [],
+    "functionals": [
+     {
+      "name": "T_end",
+      "op": "final",
+      "of": "T_b",
+      "window_low": "",
+      "window_high": ""
+     }
+    ],
+    "quantifier": "forall_domain",
+    "conditions": [
+     {
+      "lhs": "T_end",
+      "op": ">=",
+      "rhs": "300"
+     }
+    ],
+    "claim_unit": "K",
+    "source_quote": "For every h_c in [0.01, 0.04] 1/s, T_b at t = 40 s is at least 300 K"
+   }
+  }
+ ]
+}

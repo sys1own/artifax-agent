@@ -1,0 +1,307 @@
+{
+ "schema": "falsum.audit.draws.v1",
+ "name": "authored_param_sweep_existence",
+ "target_id": "PARAM_SWEEP_EXISTENCE",
+ "origin": "authored",
+ "prompt": "A rod has length L = a + b + h in dm with a in [2, 4] dm, b in [1, 3] dm and h = 5 dm. Does there exist (a, b) with L >= 9?",
+ "draws": [
+  {
+   "label": "correct",
+   "payload": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "exists_domain",
+    "parameters": [
+     {
+      "name": "h",
+      "unit": "dm",
+      "value": "5",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [
+     {
+      "name": "a",
+      "unit": "dm",
+      "low": "2",
+      "high": "4",
+      "sign": "unspecified"
+     },
+     {
+      "name": "b",
+      "unit": "dm",
+      "low": "1",
+      "high": "3",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "L",
+      "unit": "dm",
+      "expr": "a + b + h",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [],
+    "conditions": [
+     {
+      "lhs": "L",
+      "op": ">=",
+      "rhs": "9"
+     }
+    ],
+    "claim_unit": "dm",
+    "source_quote": "Does there exist (a, b) with L >= 9"
+   }
+  },
+  {
+   "label": "quote-not-verbatim",
+   "payload": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "exists_domain",
+    "parameters": [
+     {
+      "name": "h",
+      "unit": "dm",
+      "value": "5",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [
+     {
+      "name": "a",
+      "unit": "dm",
+      "low": "2",
+      "high": "4",
+      "sign": "unspecified"
+     },
+     {
+      "name": "b",
+      "unit": "dm",
+      "low": "1",
+      "high": "3",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "L",
+      "unit": "dm",
+      "expr": "a + b + h",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [],
+    "conditions": [
+     {
+      "lhs": "L",
+      "op": ">=",
+      "rhs": "9"
+     }
+    ],
+    "claim_unit": "dm",
+    "source_quote": "a paraphrase that is not in the prompt 123"
+   }
+  },
+  {
+   "label": "comparator-dash",
+   "payload": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "exists_domain",
+    "parameters": [
+     {
+      "name": "h",
+      "unit": "dm",
+      "value": "5",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [
+     {
+      "name": "a",
+      "unit": "dm",
+      "low": "2",
+      "high": "4",
+      "sign": "unspecified"
+     },
+     {
+      "name": "b",
+      "unit": "dm",
+      "low": "1",
+      "high": "3",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "L",
+      "unit": "dm",
+      "expr": "a + b + h",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [],
+    "conditions": [
+     {
+      "lhs": "L",
+      "op": "-",
+      "rhs": "9"
+     }
+    ],
+    "claim_unit": "dm",
+    "source_quote": "Does there exist (a, b) with L >= 9"
+   },
+   "reask": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "exists_domain",
+    "parameters": [
+     {
+      "name": "h",
+      "unit": "dm",
+      "value": "5",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [
+     {
+      "name": "a",
+      "unit": "dm",
+      "low": "2",
+      "high": "4",
+      "sign": "unspecified"
+     },
+     {
+      "name": "b",
+      "unit": "dm",
+      "low": "1",
+      "high": "3",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "L",
+      "unit": "dm",
+      "expr": "a + b + h",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [],
+    "conditions": [
+     {
+      "lhs": "L",
+      "op": ">=",
+      "rhs": "9"
+     }
+    ],
+    "claim_unit": "dm",
+    "source_quote": "Does there exist (a, b) with L >= 9"
+   }
+  },
+  {
+   "label": "repair-guesses-lhs-id",
+   "payload": {
+    "schema_version": "invar.form.sweep.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "box question",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "quantifier": "exists_domain",
+    "parameters": [
+     {
+      "name": "h",
+      "unit": "dm",
+      "value": "5",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [
+     {
+      "name": "a",
+      "unit": "dm",
+      "low": "2",
+      "high": "4",
+      "sign": "unspecified"
+     },
+     {
+      "name": "b",
+      "unit": "dm",
+      "low": "1",
+      "high": "3",
+      "sign": "unspecified"
+     }
+    ],
+    "formulas": [
+     {
+      "name": "L",
+      "unit": "dm",
+      "expr": "a + b + h_undeclared",
+      "origin": "user_explicit"
+     }
+    ],
+    "extrema": [],
+    "conditions": [
+     {
+      "lhs": "L",
+      "op": ">=",
+      "rhs": "9"
+     }
+    ],
+    "claim_unit": "dm",
+    "source_quote": "Does there exist (a, b) with L >= 9"
+   },
+   "repairs": [
+    {
+     "schema_version": "invar.edit_script.v1",
+     "edits": [
+      {
+       "operation": "RewriteEquation",
+       "target_id": "L",
+       "unit": "",
+       "role": "",
+       "value_expr": "",
+       "domain_low": "",
+       "domain_high": "",
+       "new_lhs": "",
+       "new_rhs": "a + b + h",
+       "new_guard": "",
+       "functional_op": "",
+       "functional_target": "",
+       "window_low": "",
+       "window_high": "",
+       "form": "",
+       "rationale": "replay"
+      }
+     ],
+     "residual_clarification": []
+    }
+   ]
+  }
+ ]
+}

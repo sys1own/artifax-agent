@@ -1,0 +1,207 @@
+{
+ "schema": "falsum.audit.fixture.v1",
+ "id": "B_optimum_design",
+ "draw": 0,
+ "origin": "authored",
+ "prompt_sha256": "95defc11eea41318",
+ "stage2_mode": "core",
+ "calls": [
+  {
+   "stage": "nl_stage1",
+   "ok": true,
+   "raw_text": "authored derivation",
+   "parsed": null,
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  },
+  {
+   "stage": "nl_stage2_core",
+   "ok": true,
+   "raw_text": "",
+   "parsed": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "UNIVERSAL",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Heat sink mass and conductance over a design box",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "PARAM_SWEEP",
+    "quantities": [
+     {
+      "name": "L",
+      "description": "L",
+      "unit": "cm",
+      "role": "sweep_param",
+      "value_expr": "",
+      "domain_low": "5",
+      "domain_high": "20",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "W",
+      "description": "W",
+      "unit": "cm",
+      "role": "sweep_param",
+      "value_expr": "",
+      "domain_low": "2",
+      "domain_high": "10",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "t",
+      "description": "t",
+      "unit": "cm",
+      "role": "sweep_param",
+      "value_expr": "",
+      "domain_low": "0.2",
+      "domain_high": "2",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "c_m",
+      "description": "c_m",
+      "unit": "unknown",
+      "role": "parameter",
+      "value_expr": "0.4",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "c_G",
+      "description": "c_G",
+      "unit": "unknown",
+      "role": "parameter",
+      "value_expr": "3.0",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "m",
+      "description": "m",
+      "unit": "g",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "G",
+      "description": "G",
+      "unit": "W/K",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "G_min",
+      "description": "G_min",
+      "unit": "W/K",
+      "role": "parameter",
+      "value_expr": "0.5",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "m_max",
+      "description": "m_max",
+      "unit": "g",
+      "role": "parameter",
+      "value_expr": "150",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "equations": [
+     {
+      "name": "mass",
+      "form": "algebraic_explicit",
+      "lhs": "m",
+      "rhs": "c_m * L * W * t",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "conductance",
+      "form": "algebraic_explicit",
+      "lhs": "G",
+      "rhs": "c_G * W * t / L",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "G >= G_min and m <= m_max",
+      "op": "",
+      "rhs": "",
+      "quantifier": "exists_domain",
+      "time_scope": "always",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "G is at least 0.5 and m is at most 150"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   },
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  }
+ ],
+ "recorded": {
+  "ok": true,
+  "outcome": "SEALED",
+  "reason": "",
+  "early": null,
+  "repairs": 0,
+  "claim_lock": "04e50df3cdbeaf90a3fdc2f4c0edc486b0c38b82a5ab9f536b337ef18a341257",
+  "blueprint_digest": "8ee2eb84569562523a59ed27bed1f26a67753e3f1f8c26c8ef052578f604dd88",
+  "downstream": "INCONCLUSIVE_UNVERIFIED",
+  "input_tokens": 0,
+  "output_tokens": 0
+ }
+}

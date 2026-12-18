@@ -1,0 +1,125 @@
+"""Minimal outer-LLM output contracts (Layer 0). Every schema forbids unknown fields and carries no code."""
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+TargetId = Literal[
+    "PARAM_SWEEP_UNIVERSAL", "PARAM_SWEEP_EXISTENCE", "PARAM_SWEEP_GLOBAL_EXTREMUM", "FIXED_POINT_STABILITY",
+    "FIXED_POINT_BOUNDARY", "ODE_TRAJECTORY_CLAIM", "ODE_PARAM_THRESHOLD",
+]
+
+
+class HypothesisProposal(BaseModel):
+    """Schema 1: The ONLY interface for proposing physics laws, domain extensions, or infeasibility checks."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    target_subsystem: str = Field(..., pattern=r"^[a-z][a-z0-9_]{1,47}$")
+    candidate_component_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{1,47}$")
+    hypothesis_intent: Literal[
+        "NEW_SUBSYSTEM_MODEL",
+        "EXTEND_VALIDITY_DOMAIN",
+        "UPGRADE_MODEL_FIDELITY",
+        "CERTIFY_PHYSICAL_UPPER_BOUND",
+        "TEST_GLOBAL_INFEASIBILITY",
+    ]
+    falsum_mode: Literal["MODE_A_NL", "MODE_B_STRUCTURED"]
+    falsum_target_id: TargetId
+    fidelity_tier: Literal[1, 2, 3, 4] = 2
+    nl_hypothesis_brief: str | None = Field(default=None, max_length=1500)
+    structured_target_form: dict[str, Any] | None = None
+    supersedes_component_id: str | None = None
+    addresses_bottleneck_id: str
+    engineering_rationale: str = Field(..., max_length=400)
+
+
+class PortWireMapping(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    src_ref: str  # "<comp_id>.<port>" | "$DESIGN_VAR.<name>" | "$GLOBAL_CONST.<name>"
+    dst_ref: str  # "<comp_id>.<port>" | "$OBJECTIVE.<id>" | "$CONSTRAINT.<id>"
+
+
+class WiringIntent(BaseModel):
+    """Schema 2: Declarative port connections only; SI conversion computed deterministically."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    candidate_component_id: str
+    wires: tuple[PortWireMapping, ...] = Field(..., min_length=1, max_length=32)
+    fidelity_tier: Literal[1, 2, 3, 4]
+
+
+class AssumptionReconciliation(BaseModel):
+    """Schema 3: Invoked strictly on Level 3 Cross-Model Contradiction."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    action: Literal["SUPERSEDE_OLD", "SPLIT_REGIME_DOMAIN", "REJECT_CANDIDATE"]
+    conflicting_old_component_id: str
+    regime_split_predicate: str | None = None
+    physical_justification: str = Field(..., max_length=400)
+
+
+class FeasibilityAssessment(BaseModel):
+    """Schema 4: Formulates a formal Z3/Interval global infeasibility query."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    suspected_infeasible: bool
+    conflicting_constraint_ids: tuple[str, ...]
+    proposed_infeasibility_target_form: dict[str, Any] | None = None
+    rationale: str = Field(..., max_length=400)
+
+
+class ReasoningArtifact(BaseModel):
+    """Call-1 output of the two-stage pipeline: free-form natural-language reasoning, persisted for audit."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    step: Literal["INIT_LOCK", "PROPOSE_HYPOTHESIS", "RECONCILE_CONTRADICTION", "FEASIBILITY_ASSESSMENT"]
+    cycle_id: int
+    model_id: str
+    text: str
+    input_tokens: int
+    output_tokens: int
+    reservation_id: str
+
+
+class DesignVariableDraft(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    name: str = Field(..., pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")
+    unit_expr: str
+    lo: float
+    hi: float
+
+
+class ObjectiveDraft(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    objective_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,47}$")
+    metric_port: str
+    direction: Literal["MAXIMIZE", "MINIMIZE"]
+    unit_expr: str = "1"
+    hypervolume_ref: float = 0.0
+    target_value: float | None = None
+
+
+class ConstraintDraft(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    constraint_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,47}$")
+    description: str = Field(..., max_length=200)
+    metric_port: str
+    comparator: Literal["<=", ">=", "<", ">"]
+    threshold: float
+    unit_expr: str = "1"
+
+
+class ConstantDraft(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    name: str = Field(..., pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")
+    value: float
+    unit_expr: str
+
+
+class TaskSpecDraft(BaseModel):
+    """INIT_LOCK translation target: everything the locked TaskSpec needs except digests and SI signatures, which
+    are computed deterministically (Falsum's exact unit algebra) before sealing under tag 0x10."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    task_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]{1,47}$")
+    physical_regime: str = Field(..., max_length=400)
+    required_subsystems: tuple[str, ...]
+    design_variables: tuple[DesignVariableDraft, ...] = Field(..., min_length=1)
+    objectives: tuple[ObjectiveDraft, ...] = Field(..., min_length=1)
+    constraints: tuple[ConstraintDraft, ...] = ()
+    global_constants: tuple[ConstantDraft, ...] = ()

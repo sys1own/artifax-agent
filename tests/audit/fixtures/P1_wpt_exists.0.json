@@ -1,0 +1,225 @@
+{
+ "schema": "falsum.audit.fixture.v1",
+ "id": "P1_wpt_exists",
+ "draw": 0,
+ "origin": "authored",
+ "prompt_sha256": "53ecf9fa6febf874",
+ "stage2_mode": "core",
+ "calls": [
+  {
+   "stage": "nl_stage1",
+   "ok": true,
+   "raw_text": "authored derivation",
+   "parsed": null,
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  },
+  {
+   "stage": "nl_stage2_core",
+   "ok": true,
+   "raw_text": "",
+   "parsed": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "UNIVERSAL",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Inductive link efficiency versus power",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "PARAM_SWEEP",
+    "quantities": [
+     {
+      "name": "V_s",
+      "description": "V_s",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "10",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "R_s",
+      "description": "R_s",
+      "unit": "ohm",
+      "role": "parameter",
+      "value_expr": "1.0",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "R_2",
+      "description": "R_2",
+      "unit": "ohm",
+      "role": "parameter",
+      "value_expr": "0.5",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "X_M",
+      "description": "X_M",
+      "unit": "ohm",
+      "role": "sweep_param",
+      "value_expr": "",
+      "domain_low": "0.5",
+      "domain_high": "5",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "R_L",
+      "description": "R_L",
+      "unit": "ohm",
+      "role": "sweep_param",
+      "value_expr": "",
+      "domain_low": "0.1",
+      "domain_high": "100",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "I_1",
+      "description": "I_1",
+      "unit": "A",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "P_L",
+      "description": "P_L",
+      "unit": "W",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "eta",
+      "description": "eta",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "equations": [
+     {
+      "name": "source_current",
+      "form": "algebraic_explicit",
+      "lhs": "I_1",
+      "rhs": "V_s / (R_s + X_M^2 / (R_2 + R_L))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "load_power",
+      "form": "algebraic_explicit",
+      "lhs": "P_L",
+      "rhs": "X_M^2 * I_1^2 * R_L / (R_2 + R_L)^2",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "efficiency",
+      "form": "algebraic_explicit",
+      "lhs": "eta",
+      "rhs": "P_L / (V_s * I_1)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_Lmax",
+      "op": "global_max",
+      "target": "P_L",
+      "window_low": "",
+      "window_high": "",
+      "box": [
+       {
+        "symbol": "X_M",
+        "low": "0.5",
+        "high": "5"
+       },
+       {
+        "symbol": "R_L",
+        "low": "0.1",
+        "high": "100"
+       }
+      ],
+      "level": ""
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "eta >= 0.60 and P_L >= 0.80 * P_Lmax",
+      "op": "",
+      "rhs": "",
+      "quantifier": "exists_domain",
+      "time_scope": "always",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "Does there exist a pair in that box with $\\eta \\ge 0.60$ and $P_L \\ge 0.80\\,P_{L,\\max}$?"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   },
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  }
+ ],
+ "recorded": {
+  "ok": true,
+  "outcome": "SEALED",
+  "reason": "",
+  "early": null,
+  "repairs": 0,
+  "claim_lock": "d9eca2d332090a8dd7fe512bb7560c2b30ee070b15f1210d018c448ad45de89a",
+  "blueprint_digest": "a0a7471d7f9e447f0896a38d6c17e417c86aa801fa925dbf4bd6563056df119c",
+  "downstream": "VERIFIED_DISCOVERY",
+  "input_tokens": 0,
+  "output_tokens": 0
+ }
+}

@@ -1,0 +1,367 @@
+{
+ "schema": "falsum.audit.draws.v1",
+ "name": "authored_ode_trajectory_claim",
+ "target_id": "ODE_TRAJECTORY_CLAIM",
+ "origin": "authored",
+ "prompt": "A block cools as dT_b/dt = -h_c*(T_b - T_env) with T_b(0) = 350 K, h_c = 0.05 1/s and T_env = 290 K. Claim: T_b stays above 295 K for all t in [0, 40] s.",
+ "draws": [
+  {
+   "label": "correct",
+   "payload": {
+    "schema_version": "invar.form.ode.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "trajectory question",
+    "scientific_domain": "PHYSICS_THERMO",
+    "time_name": "t",
+    "time_unit": "s",
+    "t_start": "0",
+    "t_end": "40",
+    "parameters": [
+     {
+      "name": "h_c",
+      "unit": "1/s",
+      "value": "0.05",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "T_env",
+      "unit": "K",
+      "value": "290",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [],
+    "states": [
+     {
+      "name": "T_b",
+      "unit": "K",
+      "initial": "350",
+      "sign": "positive"
+     }
+    ],
+    "rates": [
+     {
+      "state": "T_b",
+      "expr": "-h_c * (T_b - T_env)",
+      "guard": ""
+     }
+    ],
+    "formulas": [],
+    "functionals": [
+     {
+      "name": "T_low",
+      "op": "min",
+      "of": "T_b",
+      "window_low": "",
+      "window_high": ""
+     }
+    ],
+    "quantifier": "forall_domain",
+    "conditions": [
+     {
+      "lhs": "T_low",
+      "op": ">",
+      "rhs": "295"
+     }
+    ],
+    "claim_unit": "K",
+    "source_quote": "T_b stays above 295 K for all t in [0, 40] s"
+   }
+  },
+  {
+   "label": "quote-not-verbatim",
+   "payload": {
+    "schema_version": "invar.form.ode.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "trajectory question",
+    "scientific_domain": "PHYSICS_THERMO",
+    "time_name": "t",
+    "time_unit": "s",
+    "t_start": "0",
+    "t_end": "40",
+    "parameters": [
+     {
+      "name": "h_c",
+      "unit": "1/s",
+      "value": "0.05",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "T_env",
+      "unit": "K",
+      "value": "290",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [],
+    "states": [
+     {
+      "name": "T_b",
+      "unit": "K",
+      "initial": "350",
+      "sign": "positive"
+     }
+    ],
+    "rates": [
+     {
+      "state": "T_b",
+      "expr": "-h_c * (T_b - T_env)",
+      "guard": ""
+     }
+    ],
+    "formulas": [],
+    "functionals": [
+     {
+      "name": "T_low",
+      "op": "min",
+      "of": "T_b",
+      "window_low": "",
+      "window_high": ""
+     }
+    ],
+    "quantifier": "forall_domain",
+    "conditions": [
+     {
+      "lhs": "T_low",
+      "op": ">",
+      "rhs": "295"
+     }
+    ],
+    "claim_unit": "K",
+    "source_quote": "a paraphrase that is not in the prompt 123"
+   }
+  },
+  {
+   "label": "comparator-dash",
+   "payload": {
+    "schema_version": "invar.form.ode.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "trajectory question",
+    "scientific_domain": "PHYSICS_THERMO",
+    "time_name": "t",
+    "time_unit": "s",
+    "t_start": "0",
+    "t_end": "40",
+    "parameters": [
+     {
+      "name": "h_c",
+      "unit": "1/s",
+      "value": "0.05",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "T_env",
+      "unit": "K",
+      "value": "290",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [],
+    "states": [
+     {
+      "name": "T_b",
+      "unit": "K",
+      "initial": "350",
+      "sign": "positive"
+     }
+    ],
+    "rates": [
+     {
+      "state": "T_b",
+      "expr": "-h_c * (T_b - T_env)",
+      "guard": ""
+     }
+    ],
+    "formulas": [],
+    "functionals": [
+     {
+      "name": "T_low",
+      "op": "min",
+      "of": "T_b",
+      "window_low": "",
+      "window_high": ""
+     }
+    ],
+    "quantifier": "forall_domain",
+    "conditions": [
+     {
+      "lhs": "T_low",
+      "op": "-",
+      "rhs": "295"
+     }
+    ],
+    "claim_unit": "K",
+    "source_quote": "T_b stays above 295 K for all t in [0, 40] s"
+   },
+   "reask": {
+    "schema_version": "invar.form.ode.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "trajectory question",
+    "scientific_domain": "PHYSICS_THERMO",
+    "time_name": "t",
+    "time_unit": "s",
+    "t_start": "0",
+    "t_end": "40",
+    "parameters": [
+     {
+      "name": "h_c",
+      "unit": "1/s",
+      "value": "0.05",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "T_env",
+      "unit": "K",
+      "value": "290",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [],
+    "states": [
+     {
+      "name": "T_b",
+      "unit": "K",
+      "initial": "350",
+      "sign": "positive"
+     }
+    ],
+    "rates": [
+     {
+      "state": "T_b",
+      "expr": "-h_c * (T_b - T_env)",
+      "guard": ""
+     }
+    ],
+    "formulas": [],
+    "functionals": [
+     {
+      "name": "T_low",
+      "op": "min",
+      "of": "T_b",
+      "window_low": "",
+      "window_high": ""
+     }
+    ],
+    "quantifier": "forall_domain",
+    "conditions": [
+     {
+      "lhs": "T_low",
+      "op": ">",
+      "rhs": "295"
+     }
+    ],
+    "claim_unit": "K",
+    "source_quote": "T_b stays above 295 K for all t in [0, 40] s"
+   }
+  },
+  {
+   "label": "repair-guesses-state-id",
+   "payload": {
+    "schema_version": "invar.form.ode.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "trajectory question",
+    "scientific_domain": "PHYSICS_THERMO",
+    "time_name": "t",
+    "time_unit": "s",
+    "t_start": "0",
+    "t_end": "40",
+    "parameters": [
+     {
+      "name": "h_c",
+      "unit": "1/s",
+      "value": "0.05",
+      "sign": "positive",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "T_env",
+      "unit": "K",
+      "value": "290",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [],
+    "states": [
+     {
+      "name": "T_b",
+      "unit": "K",
+      "initial": "350",
+      "sign": "positive"
+     }
+    ],
+    "rates": [
+     {
+      "state": "T_b",
+      "expr": "-h_coef * (T_b - T_env)",
+      "guard": ""
+     }
+    ],
+    "formulas": [],
+    "functionals": [
+     {
+      "name": "T_low",
+      "op": "min",
+      "of": "T_b",
+      "window_low": "",
+      "window_high": ""
+     }
+    ],
+    "quantifier": "forall_domain",
+    "conditions": [
+     {
+      "lhs": "T_low",
+      "op": ">",
+      "rhs": "295"
+     }
+    ],
+    "claim_unit": "K",
+    "source_quote": "T_b stays above 295 K for all t in [0, 40] s"
+   },
+   "repairs": [
+    {
+     "schema_version": "invar.edit_script.v1",
+     "edits": [
+      {
+       "operation": "RewriteEquation",
+       "target_id": "eq_T_b",
+       "unit": "",
+       "role": "",
+       "value_expr": "",
+       "domain_low": "",
+       "domain_high": "",
+       "new_lhs": "",
+       "new_rhs": "-h_c * (T_b - T_env)",
+       "new_guard": "",
+       "functional_op": "",
+       "functional_target": "",
+       "window_low": "",
+       "window_high": "",
+       "form": "",
+       "rationale": "replay"
+      }
+     ],
+     "residual_clarification": []
+    }
+   ]
+  }
+ ]
+}

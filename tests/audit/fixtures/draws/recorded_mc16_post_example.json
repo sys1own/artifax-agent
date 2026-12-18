@@ -1,0 +1,5389 @@
+{
+ "schema": "falsum.audit.draws.v1",
+ "name": "recorded_mc16_post_example",
+ "target_id": "MONTE_CARLO_PROBABILITY_CONTRAST",
+ "origin": "recorded-live",
+ "recorded": "2026-12-12, deepseek-v4-pro, thinking off, full IntentCore contract, after the Stage 2 worked example (ea22875)",
+ "prompt": "Target: MONTE_CARLO_PROBABILITY_CONTRAST\n\n## Objective & Quantitative Targets\n\nTwo estimands, each a probability that a single-shot comparison of the active count at the strong signal against the active count at the weak signal succeeds, one per noise setting:\n\n- the estimand P_high at sigma_high = 0.20 V, in [0, 1], dimensionless\n- the estimand P_low at sigma_low = 0.02 V, in [0, 1], dimensionless\n\nThe readout C(s) is the number of active comparators, dimensionless count in [0, 16]. Each C(s) is one Binomial draw with n = 16 trials.\n\n## Governing Formulation\n\nArray size M = 16 comparators. Hard threshold theta = 0.50 V. Signal levels s1 = 0.25 V and s2 = 0.40 V. Per-comparator independent Gaussian noise xi with mean 0 V and standard deviation sigma, in V, identical across comparators and measurements. Comparator output y_i = 1 when s + xi_i > theta and 0 otherwise. Active count C(s) = sum over i = 1 to 16 of y_i.\n\nFor a signal s and noise sigma, the per-comparator activation probability is\n p(s, sigma) = 1 - norm_cdf((theta - s) / sigma)\nwith theta, s and sigma in V. The count C(s) is then Binomial(16, p(s, sigma)).\n\nSetting values: sigma_high = 0.20 V gives p_high = p(0.40 V, 0.20 V) and p_low_signal = p(0.25 V, 0.20 V); sigma_low = 0.02 V gives p_high_low_noise = p(0.40 V, 0.02 V) and p_low_signal_low_noise = p(0.25 V, 0.02 V).\n\nThe two non-identical count draws per setting are one draw from Binomial(16, p_high) and one independent draw from Binomial(16, p_low_signal) for the high-noise setting, and one draw from Binomial(16, p_high_low_noise) and one independent draw from Binomial(16, p_low_signal_low_noise) for the low-noise setting.\n\nDefine the estimand for a setting as\n P_setting = sum over k = 0 to 16 of [ Binomial(16, k; p_high_setting) * Binomial(16, m; p_low_setting) summed over m = 0 to k-1 with m < k ]\nwhere Binomial(16, k; p) is the probability of exactly k successes. Equivalently, with C_strong and C_weak independent Binomial draws at the setting's activation probabilities, P_setting is the probability that C_strong is strictly larger than C_weak. Apply this with the high-noise activation probabilities for P_high and with the low-noise activation probabilities for P_low.\n\n## Literature Retrieval Directives\n\n- stochastic resonance threshold array\n- binary sensor array detection probability\n- dithering quantizer threshold crossing\n- independent Gaussian noise comparator array\n- binomial count discrimination subthreshold signal\n\n## Verification Protocol\n\nQuantifier: for-all over the declared draws. Two settings compared; each estimand is one Monte Carlo probability over independent Binomial count draws. Report each estimand as a certified statistical interval; the contrast is advisory, not a verified verdict.\n\nClaim: P_high - P_low is at least 0.50.\n\nThe claim fails if the computed value contradicts it.",
+ "draws": [
+  {
+   "label": "0",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute P_high and P_low, the probabilities that an independent Binomial(16, p_strong) draw strictly exceeds an independent Binomial(16, p_weak) draw for two noise settings; test P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size, number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_high",
+      "description": "Active count for strong signal at high noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_high)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_high",
+      "description": "Active count for weak signal at high noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_low_signal)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_low",
+      "description": "Active count for strong signal at low noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_high_low_noise)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_low",
+      "description": "Active count for weak signal at low noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_low_signal_low_noise)",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that strong active count exceeds weak active count at high noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that strong active count exceeds weak active count at low noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - norm_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - norm_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - norm_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - norm_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high_func",
+      "op": "prob_exceed",
+      "target": "C_strong_high - C_weak_high",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "P_low_func",
+      "op": "prob_exceed",
+      "target": "C_strong_low - C_weak_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high",
+      "op": "-",
+      "rhs": "P_low",
+      "quantifier": "forall_domain",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50."
+     },
+     {
+      "name": "claim_2",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_strong_high - C_weak_high",
+      "op": ">",
+      "rhs": "0",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "C_strong is strictly larger than C_weak"
+     },
+     {
+      "name": "claim_3",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_strong_low - C_weak_low",
+      "op": ">",
+      "rhs": "0",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "C_strong is strictly larger than C_weak"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "1",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compare probabilities that a Binomial(16, p_strong) draw exceeds an independent Binomial(16, p_weak) draw under two noise settings, and test P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Per-comparator activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Per-comparator activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Per-comparator activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Per-comparator activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_high",
+      "description": "Strong signal count at high noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "Binomial(16, 1 - normal_cdf((0.50 - 0.40) / 0.20))",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_high",
+      "description": "Weak signal count at high noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "Binomial(16, 1 - normal_cdf((0.50 - 0.25) / 0.20))",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_low",
+      "description": "Strong signal count at low noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "Binomial(16, 1 - normal_cdf((0.50 - 0.40) / 0.02))",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_low",
+      "description": "Weak signal count at low noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "Binomial(16, 1 - normal_cdf((0.50 - 0.25) / 0.02))",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_def",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_def",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise_def",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise_def",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high",
+      "op": "prob_exceed",
+      "target": "C_strong_high - C_weak_high",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "P_low",
+      "op": "prob_exceed",
+      "target": "C_strong_low - C_weak_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_contrast",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "forall_domain",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "2",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute two probabilities that a Binomial(16, p_strong) draw strictly exceeds an independent Binomial(16, p_weak) draw for two noise settings, and test claim P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size, number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Per-comparator activation probability for strong signal, high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Per-comparator activation probability for weak signal, high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Per-comparator activation probability for strong signal, low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Per-comparator activation probability for weak signal, low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that strong-signal count exceeds weak-signal count, high noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that strong-signal count exceeds weak-signal count, low noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "eq_p_high",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "eq_p_low_signal",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "eq_p_high_low_noise",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "eq_p_low_signal_low_noise",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "eq_P_high",
+      "form": "algebraic_explicit",
+      "lhs": "P_high",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high) * sum_{m=0}^{k-1} (binom_pmf(m, 16, p_low_signal)))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "eq_P_low",
+      "form": "algebraic_explicit",
+      "lhs": "P_low",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high_low_noise) * sum_{m=0}^{k-1} (binom_pmf(m, 16, p_low_signal_low_noise)))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high_interval",
+      "op": "prob_exceed",
+      "target": "C_high - C_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": ""
+     },
+     {
+      "name": "P_low_interval",
+      "op": "prob_exceed",
+      "target": "C_high_low_noise - C_low_low_noise",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": ""
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "forall_domain",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "Claim: P_high - P_low is at least 0.50."
+     },
+     {
+      "name": "req_P_high",
+      "role": "REQUESTED_QUANTITY",
+      "lhs": "P_high",
+      "op": "",
+      "rhs": "",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "the estimand P_high at sigma_high = 0.20 V, in [0, 1], dimensionless"
+     },
+     {
+      "name": "req_P_low",
+      "role": "REQUESTED_QUANTITY",
+      "lhs": "P_low",
+      "op": "",
+      "rhs": "",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "the estimand P_low at sigma_low = 0.02 V, in [0, 1], dimensionless"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "3",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute two probabilities P_high and P_low that a Binomial(16, p_strong) draw strictly exceeds an independent Binomial(16, p_weak) draw, for two noise settings; and test the claim P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size, number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "C_high_strong",
+      "description": "Active count for strong signal at high noise (Binomial(16, p_high))",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, 1 - normal_cdf((0.50 - 0.40) / 0.20))",
+      "origin": "derived"
+     },
+     {
+      "name": "C_high_weak",
+      "description": "Active count for weak signal at high noise (Binomial(16, p_low_signal))",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, 1 - normal_cdf((0.50 - 0.25) / 0.20))",
+      "origin": "derived"
+     },
+     {
+      "name": "C_low_strong",
+      "description": "Active count for strong signal at low noise (Binomial(16, p_high_low_noise))",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, 1 - normal_cdf((0.50 - 0.40) / 0.02))",
+      "origin": "derived"
+     },
+     {
+      "name": "C_low_weak",
+      "description": "Active count for weak signal at low noise (Binomial(16, p_low_signal_low_noise))",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, 1 - normal_cdf((0.50 - 0.25) / 0.02))",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_def",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_def",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise_def",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise_def",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high_functional",
+      "op": "prob_exceed",
+      "target": "C_high_strong - C_high_weak",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "P_low_functional",
+      "op": "prob_exceed",
+      "target": "C_low_strong - C_low_weak",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "definition_event_high",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_high_strong - C_high_weak",
+      "op": ">",
+      "rhs": "0",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "with C_strong and C_weak independent Binomial draws, P_setting is the probability that C_strong is strictly larger than C_weak"
+     },
+     {
+      "name": "claim_contrast",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high_functional - P_low_functional",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "4",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "MATHEMATICS",
+    "problem_summary": "Compute the probabilities that a Binomial(16, p_strong) draw exceeds an independent Binomial(16, p_weak) draw for high and low noise settings, and test whether P_high - P_low is at least 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size, number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Per-comparator activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Per-comparator activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Per-comparator activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Per-comparator activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that strong-signal count exceeds weak-signal count at high noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that strong-signal count exceeds weak-signal count at low noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high_eq",
+      "form": "monte_carlo_estimand",
+      "lhs": "P_high",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high) * sum_{m=0}^{k-1} binom_pmf(m, 16, p_low_signal))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low_eq",
+      "form": "monte_carlo_estimand",
+      "lhs": "P_low",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high_low_noise) * sum_{m=0}^{k-1} binom_pmf(m, 16, p_low_signal_low_noise))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "prob_high_gt_low",
+      "op": "prob_exceed",
+      "target": "C_high - C_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_contrast",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "forall_domain",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "Claim: P_high - P_low is at least 0.50."
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "5",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute probabilities that a Binomial(16, p_strong) draw exceeds an independent Binomial(16, p_weak) draw for two noise settings, and test P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "nonnegative",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "C_high_strong",
+      "description": "Active count for strong signal at high noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_high)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_high_weak",
+      "description": "Active count for weak signal at high noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_low_signal)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_low_strong",
+      "description": "Active count for strong signal at low noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_high_low_noise)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_low_weak",
+      "description": "Active count for weak signal at low noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_low_signal_low_noise)",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high",
+      "op": "prob_exceed",
+      "target": "C_high_strong - C_high_weak",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "P_low",
+      "op": "prob_exceed",
+      "target": "C_low_strong - C_low_weak",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50"
+     },
+     {
+      "name": "claim_2",
+      "role": "REQUESTED_QUANTITY",
+      "lhs": "P_high",
+      "op": "",
+      "rhs": "",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "the estimand P_high at sigma_high = 0.20 V, in [0, 1], dimensionless"
+     },
+     {
+      "name": "claim_3",
+      "role": "REQUESTED_QUANTITY",
+      "lhs": "P_low",
+      "op": "",
+      "rhs": "",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "the estimand P_low at sigma_low = 0.02 V, in [0, 1], dimensionless"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "6",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute probabilities P_high and P_low that one Binomial(16,p_strong) draw exceeds another independent Binomial(16,p_weak) draw for two noise settings, and test the claim P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size, number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that strong-signal count exceeds weak-signal count at high noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that strong-signal count exceeds weak-signal count at low noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "P_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "P_high",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high) * sum_{m=0}^{k-1} (binom_pmf(m, 16, p_low_signal)))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "P_low_eq",
+      "form": "algebraic_explicit",
+      "lhs": "P_low",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high_low_noise) * sum_{m=0}^{k-1} (binom_pmf(m, 16, p_low_signal_low_noise)))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high_functional",
+      "op": "prob_exceed",
+      "target": "C_high_strong - C_high_weak",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "P_low_functional",
+      "op": "prob_exceed",
+      "target": "C_low_strong - C_low_weak",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "forall_domain",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "Claim: P_high - P_low is at least 0.50."
+     },
+     {
+      "name": "claim_2",
+      "role": "REQUESTED_QUANTITY",
+      "lhs": "P_high",
+      "op": "",
+      "rhs": "",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "the estimand P_high at sigma_high = 0.20 V, in [0, 1], dimensionless"
+     },
+     {
+      "name": "claim_3",
+      "role": "REQUESTED_QUANTITY",
+      "lhs": "P_low",
+      "op": "",
+      "rhs": "",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "the estimand P_low at sigma_low = 0.02 V, in [0, 1], dimensionless"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "7",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ECON_COMPLEX",
+    "problem_summary": "Two probabilities that a Binomial(16, p_strong) draw exceeds an independent Binomial(16, p_weak) draw, one per noise setting, and test the difference claim.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Per-comparator activation probability at strong signal, high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Per-comparator activation probability at weak signal, high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Per-comparator activation probability at strong signal, low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Per-comparator activation probability at weak signal, low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability strong count exceeds weak count, high noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability strong count exceeds weak count, low noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "prob_high",
+      "op": "prob_exceed",
+      "target": "C_strong_high - C_weak_high",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "prob_low",
+      "op": "prob_exceed",
+      "target": "C_strong_low - C_weak_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "8",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute P_high and P_low as probabilities that an independent Binomial(16, p_strong) draw exceeds an independent Binomial(16, p_weak) draw for high and low noise settings, and test whether P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Activation probability at s2 with high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Activation probability at s1 with high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Activation probability at s2 with low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Activation probability at s1 with low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_high",
+      "description": "Binomially distributed active count at strong signal with high noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_high)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_high",
+      "description": "Binomially distributed active count at weak signal with high noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_low_signal)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_low",
+      "description": "Binomially distributed active count at strong signal with low noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_high_low_noise)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_low",
+      "description": "Binomially distributed active count at weak signal with low noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_low_signal_low_noise)",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that strong count exceeds weak count under high noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that strong count exceeds weak count under low noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high_def",
+      "form": "algebraic_explicit",
+      "lhs": "P_high",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high) * sum_{m=0}^{k-1} (binom_pmf(m, 16, p_low_signal)))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low_def",
+      "form": "algebraic_explicit",
+      "lhs": "P_low",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high_low_noise) * sum_{m=0}^{k-1} (binom_pmf(m, 16, p_low_signal_low_noise)))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high_prob",
+      "op": "prob_exceed",
+      "target": "C_strong_high - C_weak_high",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "P_low_prob",
+      "op": "prob_exceed",
+      "target": "C_strong_low - C_weak_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_contrast",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high_prob - P_low_prob",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "forall_domain",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "Claim: P_high - P_low is at least 0.50."
+     },
+     {
+      "name": "identity_counts_exceed",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_strong_high - C_weak_high",
+      "op": ">",
+      "rhs": "0",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "with C_strong and C_weak independent Binomial draws at the setting's activation probabilities, P_setting is the probability that C_strong is strictly larger than C_weak."
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "9",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "MATHEMATICS",
+    "problem_summary": "Compute two probabilities P_high and P_low that a Binomial(16, p_strong) draw strictly exceeds an independent Binomial(16, p_weak) draw, for two noise settings; test the claim P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size, number of comparators, dimensionless count in [0, 16]",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Per-comparator activation probability at s2 and sigma_high",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Per-comparator activation probability at s1 and sigma_high",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Per-comparator activation probability at s2 and sigma_low",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Per-comparator activation probability at s1 and sigma_low",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that a Binomial(16, p_high) draw exceeds a Binomial(16, p_low_signal) draw",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that a Binomial(16, p_high_low_noise) draw exceeds a Binomial(16, p_low_signal_low_noise) draw",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high_func",
+      "op": "prob_exceed",
+      "target": "C_strong_high - C_weak_high",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "P_low_func",
+      "op": "prob_exceed",
+      "target": "C_strong_low - C_weak_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_contrast",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "10",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute probabilities that Binomial(16, p_strong) exceeds independent Binomial(16, p_weak) for high and low noise, and test contrast claim.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size, number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that strong count exceeds weak count at high noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that strong count exceeds weak count at low noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "P_high",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high) * sum_{m=0}^{k-1} binom_pmf(m, 16, p_low_signal))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low_eq",
+      "form": "algebraic_explicit",
+      "lhs": "P_low",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high_low_noise) * sum_{m=0}^{k-1} binom_pmf(m, 16, p_low_signal_low_noise))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [],
+    "claims": [
+     {
+      "name": "prob_contrast_claim",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50"
+     },
+     {
+      "name": "def_success_event",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_strong - C_weak",
+      "op": ">",
+      "rhs": "0",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_setting is the probability that C_strong is strictly larger than C_weak"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "11",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "MATHEMATICS",
+    "problem_summary": "Compute two probabilities P_high and P_low that a Binomial(16, p_strong) draw strictly exceeds an independent Binomial(16, p_weak) draw, for two noise settings; and test the claim P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size, number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Per-comparator activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Per-comparator activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Per-comparator activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Per-comparator activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that strong-signal count exceeds weak-signal count at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that strong-signal count exceeds weak-signal count at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - norm_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - norm_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - norm_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - norm_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "P_high_eq",
+      "form": "monte_carlo_estimand",
+      "lhs": "P_high",
+      "rhs": "sum_{k=0}^{M} (binom_pmf(k, M, p_high) * sum_{m=0}^{k-1} (binom_pmf(m, M, p_low_signal)))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "P_low_eq",
+      "form": "monte_carlo_estimand",
+      "lhs": "P_low",
+      "rhs": "sum_{k=0}^{M} (binom_pmf(k, M, p_high_low_noise) * sum_{m=0}^{k-1} (binom_pmf(m, M, p_low_signal_low_noise)))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "prob_contrast_high",
+      "op": "prob_exceed",
+      "target": "C_strong_high - C_weak_high",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "prob_contrast_low",
+      "op": "prob_exceed",
+      "target": "C_strong_low - C_weak_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_contrast",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "forall_domain",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "Claim: P_high - P_low is at least 0.50."
+     },
+     {
+      "name": "def_strong_high",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_strong_high",
+      "op": "==",
+      "rhs": "Binomial(16, p_high)",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "one draw from Binomial(16, p_high)"
+     },
+     {
+      "name": "def_weak_high",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_weak_high",
+      "op": "==",
+      "rhs": "Binomial(16, p_low_signal)",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "one draw from Binomial(16, p_low_signal)"
+     },
+     {
+      "name": "def_strong_low",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_strong_low",
+      "op": "==",
+      "rhs": "Binomial(16, p_high_low_noise)",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "one draw from Binomial(16, p_high_low_noise)"
+     },
+     {
+      "name": "def_weak_low",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_weak_low",
+      "op": "==",
+      "rhs": "Binomial(16, p_low_signal_low_noise)",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "one draw from Binomial(16, p_low_signal_low_noise)"
+     },
+     {
+      "name": "requested_high",
+      "role": "REQUESTED_QUANTITY",
+      "lhs": "P_high",
+      "op": "",
+      "rhs": "",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "the estimand P_high"
+     },
+     {
+      "name": "requested_low",
+      "role": "REQUESTED_QUANTITY",
+      "lhs": "P_low",
+      "op": "",
+      "rhs": "",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "the estimand P_low"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "12",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute two probabilities P_high and P_low that a Binomial(16, p_strong) draw strictly exceeds an independent Binomial(16, p_weak) draw, for two noise settings; and test the claim P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size (number of comparators)",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that strong count exceeds weak count at high noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that strong count exceeds weak count at low noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - norm_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - norm_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - norm_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - norm_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "P_high_eq",
+      "form": "monte_carlo_estimand",
+      "lhs": "P_high",
+      "rhs": "0",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "P_low_eq",
+      "form": "monte_carlo_estimand",
+      "lhs": "P_low",
+      "rhs": "0",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high_prob",
+      "op": "prob_exceed",
+      "target": "C_strong_high - C_weak_high",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "P_low_prob",
+      "op": "prob_exceed",
+      "target": "C_strong_low - C_weak_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high_prob - P_low_prob",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "forall_domain",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50."
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "13",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute two probabilities P_high and P_low that a Binomial(16, p_strong) draw strictly exceeds an independent Binomial(16, p_weak) draw, for two noise settings; and test the claim P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size, number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Per-comparator activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Per-comparator activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Per-comparator activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Per-comparator activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that strong-signal count exceeds weak-signal count at high noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that strong-signal count exceeds weak-signal count at low noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_def",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((0.50 - 0.40) / 0.20)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_def",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((0.50 - 0.25) / 0.20)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high_low_noise_def",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((0.50 - 0.40) / 0.02)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_low_noise_def",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((0.50 - 0.25) / 0.02)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "P_high_def",
+      "form": "algebraic_explicit",
+      "lhs": "P_high",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high) * sum_{m=0}^{k-1} (binom_pmf(m, 16, p_low_signal)))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "P_low_def",
+      "form": "algebraic_explicit",
+      "lhs": "P_low",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high_low_noise) * sum_{m=0}^{k-1} (binom_pmf(m, 16, p_low_signal_low_noise)))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [],
+    "claims": [
+     {
+      "name": "contrast_claim",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "14",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compare two probabilities that a strong-signal binomial count exceeds a weak-signal binomial count under high and low noise, and test whether their difference is at least 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size, number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Per-comparator activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Per-comparator activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Per-comparator activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Per-comparator activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_high",
+      "description": "Strong signal comparator count at high noise (binomial draw)",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_high)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_high",
+      "description": "Weak signal comparator count at high noise (binomial draw)",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_low_signal)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_low",
+      "description": "Strong signal comparator count at low noise (binomial draw)",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_high_low_noise)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_low",
+      "description": "Weak signal comparator count at low noise (binomial draw)",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_low_signal_low_noise)",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that strong signal count exceeds weak signal count at high noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that strong signal count exceeds weak signal count at low noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_equation",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_equation",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise_equation",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise_equation",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high_functional",
+      "op": "prob_exceed",
+      "target": "C_strong_high - C_weak_high",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "P_low_functional",
+      "op": "prob_exceed",
+      "target": "C_strong_low - C_weak_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high_functional - P_low_functional",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "forall_domain",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "15",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute two probabilities P_high and P_low that a Binomial(16, p_strong) draw strictly exceeds an independent Binomial(16, p_weak) draw, for two noise settings; and test the claim P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size, number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Per-comparator activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Per-comparator activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Per-comparator activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Per-comparator activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that strong-signal count exceeds weak-signal count at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that strong-signal count exceeds weak-signal count at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "P_high",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high) * sum_{m=0}^{k-1} (binom_pmf(m, 16, p_low_signal)))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low_eq",
+      "form": "algebraic_explicit",
+      "lhs": "P_low",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high_low_noise) * sum_{m=0}^{k-1} (binom_pmf(m, 16, p_low_signal_low_noise)))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "exists_domain",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50."
+     },
+     {
+      "name": "claim_2",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_strong - C_weak",
+      "op": ">",
+      "rhs": "0",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_setting is the probability that C_strong is strictly larger than C_weak."
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "16",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute P(C_strong > C_weak) for two noise settings and test P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Per-comparator activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Per-comparator activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Per-comparator activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Per-comparator activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_high",
+      "description": "Active count for strong signal at high noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_high)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_high",
+      "description": "Active count for weak signal at high noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_low_signal)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_low",
+      "description": "Active count for strong signal at low noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_high_low_noise)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_low",
+      "description": "Active count for weak signal at low noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "16",
+      "sign": "nonnegative",
+      "distribution": "Binomial(16, p_low_signal_low_noise)",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high",
+      "op": "prob_exceed",
+      "target": "C_strong_high - C_weak_high",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "P_low",
+      "op": "prob_exceed",
+      "target": "C_strong_low - C_weak_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_contrast",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "Claim: P_high - P_low is at least 0.50."
+     },
+     {
+      "name": "def_C_strong_weak_high",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_strong_high - C_weak_high",
+      "op": ">",
+      "rhs": "0",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_setting is the probability that C_strong is strictly larger than C_weak"
+     },
+     {
+      "name": "def_C_strong_weak_low",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_strong_low - C_weak_low",
+      "op": ">",
+      "rhs": "0",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_setting is the probability that C_strong is strictly larger than C_weak"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "17",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "BIOCHEM_SYSTEMS",
+    "problem_summary": "Compute probabilities P_high and P_low that a Binomial(16, p_strong) draw exceeds an independent Binomial(16, p_weak) draw for two noise settings; test claim P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size, number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Per-comparator activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Per-comparator activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Per-comparator activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Per-comparator activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability that strong count exceeds weak count at high noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability that strong count exceeds weak count at low noise",
+      "unit": "1",
+      "role": "observable",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_high",
+      "form": "monte_carlo_estimand",
+      "lhs": "C_strong_high",
+      "rhs": "Binomial(16, p_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_high",
+      "form": "monte_carlo_estimand",
+      "lhs": "C_weak_high",
+      "rhs": "Binomial(16, p_low_signal)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_low",
+      "form": "monte_carlo_estimand",
+      "lhs": "C_strong_low",
+      "rhs": "Binomial(16, p_high_low_noise)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_low",
+      "form": "monte_carlo_estimand",
+      "lhs": "C_weak_low",
+      "rhs": "Binomial(16, p_low_signal_low_noise)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "derived"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high_prob",
+      "op": "prob_exceed",
+      "target": "C_strong_high - C_weak_high",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "P_low_prob",
+      "op": "prob_exceed",
+      "target": "C_strong_low - C_weak_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_contrast",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high_prob - P_low_prob",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50"
+     },
+     {
+      "name": "def_C_strong_gt_C_weak_high",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_strong_high - C_weak_high",
+      "op": ">",
+      "rhs": "0",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P(C_strong > C_weak)"
+     },
+     {
+      "name": "def_C_strong_gt_C_weak_low",
+      "role": "DEFINITIONAL_IDENTITY",
+      "lhs": "C_strong_low - C_weak_low",
+      "op": ">",
+      "rhs": "0",
+      "quantifier": "none",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P(C_strong > C_weak)"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "18",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "MIXED",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute two probabilities that a Binomial(16, p_strong) draw strictly exceeds an independent Binomial(16, p_weak) draw, for two noise settings; and test the claim P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Array size",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "1",
+      "domain_high": "16",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Hard threshold",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Signal level weak",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Signal level strong",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "Noise standard deviation high",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Noise standard deviation low",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Activation probability strong signal high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Activation probability weak signal high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Activation probability strong signal low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Activation probability weak signal low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_high",
+      "description": "Probability C_strong > C_weak for high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "P_low",
+      "description": "Probability C_strong > C_weak for low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "0",
+      "domain_high": "1",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "P_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "P_high",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high) * sum_{m=0}^{k-1} binom_pmf(m, 16, p_low_signal))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "P_low_eq",
+      "form": "algebraic_explicit",
+      "lhs": "P_low",
+      "rhs": "sum_{k=0}^{16} (binom_pmf(k, 16, p_high_low_noise) * sum_{m=0}^{k-1} binom_pmf(m, 16, p_low_signal_low_noise))",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [],
+    "claims": [
+     {
+      "name": "claim_contrast",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "forall_domain",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  },
+  {
+   "label": "19",
+   "payload": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "COMPUTE",
+    "scientific_domain": "ENGINEERING_CTRL",
+    "problem_summary": "Compute P_high and P_low: probabilities that one Binomial(16, p_strong) draw exceeds an independent Binomial(16, p_weak) draw under two noise settings, then claim P_high - P_low >= 0.50.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "archetype_hint": "MONTE_CARLO",
+    "quantities": [
+     {
+      "name": "M",
+      "description": "Number of comparators",
+      "unit": "1",
+      "role": "parameter",
+      "value_expr": "16",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "theta",
+      "description": "Comparator threshold voltage",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.50",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s1",
+      "description": "Weak signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "s2",
+      "description": "Strong signal level",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.40",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_high",
+      "description": "High noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.20",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "sigma_low",
+      "description": "Low noise standard deviation",
+      "unit": "V",
+      "role": "parameter",
+      "value_expr": "0.02",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high",
+      "description": "Per-comparator activation probability for strong signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal",
+      "description": "Per-comparator activation probability for weak signal at high noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_high_low_noise",
+      "description": "Per-comparator activation probability for strong signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "p_low_signal_low_noise",
+      "description": "Per-comparator activation probability for weak signal at low noise",
+      "unit": "1",
+      "role": "derived",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_high",
+      "description": "Count of active comparators for strong signal at high noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "Binomial(16, p_high)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_high",
+      "description": "Count of active comparators for weak signal at high noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "Binomial(16, p_low_signal)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_strong_low",
+      "description": "Count of active comparators for strong signal at low noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "Binomial(16, p_high_low_noise)",
+      "origin": "derived"
+     },
+     {
+      "name": "C_weak_low",
+      "description": "Count of active comparators for weak signal at low noise",
+      "unit": "1",
+      "role": "random_var",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "Binomial(16, p_low_signal_low_noise)",
+      "origin": "derived"
+     }
+    ],
+    "equations": [
+     {
+      "name": "p_high_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_high)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_high_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_high_low_noise",
+      "rhs": "1 - normal_cdf((theta - s2) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "p_low_signal_low_noise_eq",
+      "form": "algebraic_explicit",
+      "lhs": "p_low_signal_low_noise",
+      "rhs": "1 - normal_cdf((theta - s1) / sigma_low)",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "P_high",
+      "op": "prob_exceed",
+      "target": "C_strong_high - C_weak_high",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     },
+     {
+      "name": "P_low",
+      "op": "prob_exceed",
+      "target": "C_strong_low - C_weak_low",
+      "window_low": "",
+      "window_high": "",
+      "box": [],
+      "level": "0"
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_contrast",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "P_high - P_low",
+      "op": ">=",
+      "rhs": "0.50",
+      "quantifier": "forall_domain",
+      "time_scope": "none",
+      "claim_unit": "1",
+      "config_key": "none",
+      "source_quote": "P_high - P_low is at least 0.50"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   }
+  }
+ ]
+}

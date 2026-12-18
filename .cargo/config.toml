@@ -1,0 +1,5 @@
+# Windows MSVC: C sources compiled through the `cc` crate (blake3 SIMD backends) may exceed the default COFF
+# section limit; /bigobj lifts it. Rust codegen itself needs no flag. Harmless on every other target.
+[env]
+CFLAGS_x86_64_pc_windows_msvc = "/bigobj"
+CXXFLAGS_x86_64_pc_windows_msvc = "/bigobj"

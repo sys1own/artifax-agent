@@ -1,0 +1,258 @@
+{
+ "schema_version": "invar.intent.v1",
+ "feasibility_verdict": "OPTIMAL_DIRECT",
+ "question_kind": "DESIGN",
+ "scientific_domain": "PHYSICS_THERMO",
+ "problem_summary": "Find the critical current boundary separating locally stable thermal equilibria from thermal runaway for a semiconductor die with temperature-dependent Joule heating and conductive–radiative cooling.",
+ "independent_var": "I",
+ "horizon_low": "8.0",
+ "horizon_high": "22.0",
+ "symbols": [
+  {
+   "name": "T",
+   "role": "state",
+   "unit": "K",
+   "value_expr": "",
+   "domain_low": "300",
+   "domain_high": "550",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "derived",
+   "description": "Die temperature"
+  },
+  {
+   "name": "I",
+   "role": "parameter",
+   "unit": "A",
+   "value_expr": "",
+   "domain_low": "8.0",
+   "domain_high": "22.0",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "Current flowing through the die"
+  },
+  {
+   "name": "R_0",
+   "role": "constant",
+   "unit": "Ω",
+   "value_expr": "0.05",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "Reference resistance"
+  },
+  {
+   "name": "gamma",
+   "role": "constant",
+   "unit": "1/K",
+   "value_expr": "0.012",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "Temperature coefficient of resistance"
+  },
+  {
+   "name": "T_a",
+   "role": "constant",
+   "unit": "K",
+   "value_expr": "300",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "Ambient sink temperature"
+  },
+  {
+   "name": "R_th",
+   "role": "constant",
+   "unit": "K/W",
+   "value_expr": "6.0",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "Thermal resistance to ambient"
+  },
+  {
+   "name": "epsilon",
+   "role": "constant",
+   "unit": "1",
+   "value_expr": "0.85",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "Emissivity"
+  },
+  {
+   "name": "A",
+   "role": "constant",
+   "unit": "m^2",
+   "value_expr": "0.02",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "user_explicit",
+   "description": "Radiating area"
+  },
+  {
+   "name": "sigma_SB",
+   "role": "constant",
+   "unit": "W/(m^2*K^4)",
+   "value_expr": "5.670374419e-08",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "literature_standard",
+   "description": "Stefan-Boltzmann constant"
+  },
+  {
+   "name": "P_in",
+   "role": "auxiliary",
+   "unit": "W",
+   "value_expr": "",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "derived",
+   "description": "Joule heating power"
+  },
+  {
+   "name": "P_out",
+   "role": "auxiliary",
+   "unit": "W",
+   "value_expr": "",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "positive",
+   "discrete_values": [],
+   "provenance": "derived",
+   "description": "Heat rejection power (conduction + radiation)"
+  },
+  {
+   "name": "slope",
+   "role": "auxiliary",
+   "unit": "W/K",
+   "value_expr": "",
+   "domain_low": "",
+   "domain_high": "",
+   "positivity": "unspecified",
+   "discrete_values": [],
+   "provenance": "derived",
+   "description": "Derivative of (P_out - P_in) with respect to T"
+  }
+ ],
+ "equations": [
+  {
+   "id": "eq_P_in",
+   "form": "algebraic_explicit",
+   "lhs": "P_in",
+   "rhs": "I^2 * R_0 * exp(gamma * (T - T_a))",
+   "solve_for": "",
+   "regime_condition": "",
+   "provenance": "user_explicit"
+  },
+  {
+   "id": "eq_P_out",
+   "form": "algebraic_explicit",
+   "lhs": "P_out",
+   "rhs": "(T - T_a)/R_th + epsilon * sigma_SB * A * (T^4 - T_a^4)",
+   "solve_for": "",
+   "regime_condition": "",
+   "provenance": "user_explicit"
+  },
+  {
+   "id": "eq_slope",
+   "form": "algebraic_explicit",
+   "lhs": "slope",
+   "rhs": "1/R_th + 4 * epsilon * sigma_SB * A * T^3 - I^2 * R_0 * gamma * exp(gamma * (T - T_a))",
+   "solve_for": "",
+   "regime_condition": "",
+   "provenance": "derived"
+  },
+  {
+   "id": "eq_fixed_point",
+   "form": "implicit_residual",
+   "lhs": "0",
+   "rhs": "P_out - P_in",
+   "solve_for": "T",
+   "regime_condition": "",
+   "provenance": "derived"
+  },
+  {
+   "id": "eq_critical_slope",
+   "form": "implicit_residual",
+   "lhs": "0",
+   "rhs": "slope",
+   "solve_for": "I_crit",
+   "regime_condition": "",
+   "provenance": "derived"
+  }
+ ],
+ "families": [],
+ "conservation_pools": [],
+ "functionals": [],
+ "intent_items": [
+  {
+   "id": "claim_stability",
+   "role": "HYPOTHESIS_CLAIM",
+   "predicate_expr": "slope > 0 and T >= 300 and T <= 550",
+   "quantifier": "boundary_threshold",
+   "time_scope": "none",
+   "unit": "",
+   "config_key": "none",
+   "provenance": "user_explicit",
+   "source_quote": "d(P_{\\text{out}} - P_{\\text{in}})/dT > 0 and T \\in [300, 550]\\ \\text{K}"
+  },
+  {
+   "id": "request_I_crit",
+   "role": "REQUESTED_QUANTITY",
+   "predicate_expr": "I_crit",
+   "quantifier": "none",
+   "time_scope": "none",
+   "unit": "A",
+   "config_key": "none",
+   "provenance": "user_explicit",
+   "source_quote": "Locate the exact critical current boundary \\(I_{\\text{crit}}\\)"
+  }
+ ],
+ "analyses": [],
+ "assumptions_ledger": [
+  {
+   "id": "asm_steady_state",
+   "symbol_or_eq_ref": "eq_fixed_point",
+   "assumption_text": "System is in steady state; thermal capacitance dynamics are ignored.",
+   "justification": "The prompt asks for equilibrium/runaway boundary, not transient simulation."
+  },
+  {
+   "id": "asm_constant_params",
+   "symbol_or_eq_ref": "R_0, gamma, T_a, R_th, epsilon, A, sigma_SB",
+   "assumption_text": "All parameters are constant with respect to T and I.",
+   "justification": "User supplied constant values."
+  },
+  {
+   "id": "asm_saddle_node",
+   "symbol_or_eq_ref": "eq_critical_slope",
+   "assumption_text": "The critical boundary is a saddle-node bifurcation where the stable and unstable fixed points coincide.",
+   "justification": "Standard for one-state thermal models; prompt's stability condition supports this."
+  },
+  {
+   "id": "asm_bounds",
+   "symbol_or_eq_ref": "T, I",
+   "assumption_text": "The bifurcation occurs inside T in [300, 550] K and I in [8.0, 22.0] A.",
+   "justification": "User explicitly confines the search."
+  }
+ ],
+ "clarification_needed": []
+}

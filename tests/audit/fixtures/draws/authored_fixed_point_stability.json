@@ -1,0 +1,190 @@
+{
+ "schema": "falsum.audit.draws.v1",
+ "name": "authored_fixed_point_stability",
+ "target_id": "FIXED_POINT_STABILITY",
+ "origin": "authored",
+ "prompt": "Does there exist a stable equilibrium x in [0, 4] with x >= 1.5 of 0 = a*x - x^3, where a = 4?",
+ "draws": [
+  {
+   "label": "correct",
+   "payload": {
+    "schema_version": "invar.form.fixed_point.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "stable equilibrium question",
+    "scientific_domain": "MATHEMATICS",
+    "parameters": [
+     {
+      "name": "a",
+      "unit": "1",
+      "value": "4",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [],
+    "unknowns": [
+     {
+      "name": "x",
+      "unit": "1",
+      "low": "0",
+      "high": "4"
+     }
+    ],
+    "balances": [
+     {
+      "unknown": "x",
+      "kind": "zero_balance",
+      "expr": "a * x - x^3"
+     }
+    ],
+    "formulas": [],
+    "conditions": [
+     {
+      "lhs": "x",
+      "op": ">=",
+      "rhs": "1.5"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "Does there exist a stable equilibrium x in [0, 4] with x >= 1.5"
+   }
+  },
+  {
+   "label": "quote-not-verbatim",
+   "payload": {
+    "schema_version": "invar.form.fixed_point.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "stable equilibrium question",
+    "scientific_domain": "MATHEMATICS",
+    "parameters": [
+     {
+      "name": "a",
+      "unit": "1",
+      "value": "4",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [],
+    "unknowns": [
+     {
+      "name": "x",
+      "unit": "1",
+      "low": "0",
+      "high": "4"
+     }
+    ],
+    "balances": [
+     {
+      "unknown": "x",
+      "kind": "zero_balance",
+      "expr": "a * x - x^3"
+     }
+    ],
+    "formulas": [],
+    "conditions": [
+     {
+      "lhs": "x",
+      "op": ">=",
+      "rhs": "1.5"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "a paraphrase that is not in the prompt 123"
+   }
+  },
+  {
+   "label": "comparator-dash",
+   "payload": {
+    "schema_version": "invar.form.fixed_point.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "stable equilibrium question",
+    "scientific_domain": "MATHEMATICS",
+    "parameters": [
+     {
+      "name": "a",
+      "unit": "1",
+      "value": "4",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [],
+    "unknowns": [
+     {
+      "name": "x",
+      "unit": "1",
+      "low": "0",
+      "high": "4"
+     }
+    ],
+    "balances": [
+     {
+      "unknown": "x",
+      "kind": "zero_balance",
+      "expr": "a * x - x^3"
+     }
+    ],
+    "formulas": [],
+    "conditions": [
+     {
+      "lhs": "x",
+      "op": "-",
+      "rhs": "1.5"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "Does there exist a stable equilibrium x in [0, 4] with x >= 1.5"
+   },
+   "reask": {
+    "schema_version": "invar.form.fixed_point.v1",
+    "reasoning_notes": "",
+    "verdict": "FORMALISED",
+    "note": "",
+    "problem_summary": "stable equilibrium question",
+    "scientific_domain": "MATHEMATICS",
+    "parameters": [
+     {
+      "name": "a",
+      "unit": "1",
+      "value": "4",
+      "sign": "unspecified",
+      "origin": "user_explicit"
+     }
+    ],
+    "searched": [],
+    "unknowns": [
+     {
+      "name": "x",
+      "unit": "1",
+      "low": "0",
+      "high": "4"
+     }
+    ],
+    "balances": [
+     {
+      "unknown": "x",
+      "kind": "zero_balance",
+      "expr": "a * x - x^3"
+     }
+    ],
+    "formulas": [],
+    "conditions": [
+     {
+      "lhs": "x",
+      "op": ">=",
+      "rhs": "1.5"
+     }
+    ],
+    "claim_unit": "1",
+    "source_quote": "Does there exist a stable equilibrium x in [0, 4] with x >= 1.5"
+   }
+  }
+ ]
+}

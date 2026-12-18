@@ -1,0 +1,300 @@
+{
+ "schema": "falsum.audit.fixture.v1",
+ "id": "T1_polar_bio",
+ "draw": 0,
+ "origin": "authored",
+ "prompt_sha256": "a811b08e7ab890e5",
+ "stage2_mode": "legacy",
+ "calls": [
+  {
+   "stage": "nl_stage1",
+   "ok": true,
+   "raw_text": "stub derivation",
+   "parsed": null,
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  },
+  {
+   "stage": "nl_stage2",
+   "ok": true,
+   "raw_text": "",
+   "parsed": {
+    "schema_version": "invar.intent.v1",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "POLAR",
+    "scientific_domain": "BIOCHEM_SYSTEMS",
+    "problem_summary": "Evaluate the thermodynamic driving force for ATP synthesis when membrane potential is halved.",
+    "independent_var": "",
+    "horizon_low": "",
+    "horizon_high": "",
+    "symbols": [
+     {
+      "name": "delta_psi_base",
+      "role": "constant",
+      "unit": "mV",
+      "value_expr": "150.0",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "literature_standard",
+      "description": "delta_psi_base"
+     },
+     {
+      "name": "delta_psi_half",
+      "role": "auxiliary",
+      "unit": "mV",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "derived",
+      "description": "delta_psi_half"
+     },
+     {
+      "name": "delta_pH",
+      "role": "constant",
+      "unit": "1",
+      "value_expr": "0.6",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "literature_standard",
+      "description": "delta_pH"
+     },
+     {
+      "name": "T",
+      "role": "constant",
+      "unit": "K",
+      "value_expr": "310.15",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "literature_standard",
+      "description": "T"
+     },
+     {
+      "name": "R",
+      "role": "constant",
+      "unit": "J/(mol*K)",
+      "value_expr": "8.314462618",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "literature_standard",
+      "description": "R"
+     },
+     {
+      "name": "F_far",
+      "role": "constant",
+      "unit": "C/mol",
+      "value_expr": "96485.33212",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "literature_standard",
+      "description": "F_far"
+     },
+     {
+      "name": "n_H",
+      "role": "constant",
+      "unit": "1",
+      "value_expr": "4.0",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "literature_standard",
+      "description": "n_H"
+     },
+     {
+      "name": "dG_ATP",
+      "role": "constant",
+      "unit": "kJ/mol",
+      "value_expr": "50.101",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "literature_standard",
+      "description": "dG_ATP"
+     },
+     {
+      "name": "PMF_half",
+      "role": "output_metric",
+      "unit": "V",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "derived",
+      "description": "PMF_half"
+     },
+     {
+      "name": "net_drive_half",
+      "role": "output_metric",
+      "unit": "J/mol",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "derived",
+      "description": "net_drive_half"
+     }
+    ],
+    "equations": [
+     {
+      "id": "eq_half",
+      "form": "algebraic_explicit",
+      "lhs": "delta_psi_half",
+      "rhs": "0.5 * delta_psi_base",
+      "solve_for": "",
+      "regime_condition": "",
+      "provenance": "user_explicit"
+     },
+     {
+      "id": "eq_pmf",
+      "form": "algebraic_explicit",
+      "lhs": "PMF_half",
+      "rhs": "delta_psi_half + (ln(10) * R * T / F_far) * delta_pH",
+      "solve_for": "",
+      "regime_condition": "",
+      "provenance": "literature_standard"
+     },
+     {
+      "id": "eq_drive",
+      "form": "algebraic_explicit",
+      "lhs": "net_drive_half",
+      "rhs": "n_H * F_far * PMF_half - dG_ATP",
+      "solve_for": "",
+      "regime_condition": "",
+      "provenance": "literature_standard"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "functionals": [],
+    "intent_items": [
+     {
+      "id": "q_drive",
+      "role": "REQUESTED_QUANTITY",
+      "predicate_expr": "net_drive_half",
+      "quantifier": "none",
+      "time_scope": "none",
+      "unit": "",
+      "config_key": "none",
+      "provenance": "derived_from_user",
+      "source_quote": "cutting mitochondrial inner membrane potential in half stop ATP synthesis"
+     }
+    ],
+    "analyses": [],
+    "assumptions_ledger": [
+     {
+      "id": "asm_delta_psi_base",
+      "symbol_or_eq_ref": "delta_psi_base",
+      "assumption_text": "delta_psi_base uses a textbook physiological default",
+      "justification": "mammalian OXPHOS physiology"
+     },
+     {
+      "id": "asm_delta_psi_half",
+      "symbol_or_eq_ref": "delta_psi_half",
+      "assumption_text": "delta_psi_half uses a textbook physiological default",
+      "justification": "mammalian OXPHOS physiology"
+     },
+     {
+      "id": "asm_delta_pH",
+      "symbol_or_eq_ref": "delta_pH",
+      "assumption_text": "delta_pH uses a textbook physiological default",
+      "justification": "mammalian OXPHOS physiology"
+     },
+     {
+      "id": "asm_T",
+      "symbol_or_eq_ref": "T",
+      "assumption_text": "T uses a textbook physiological default",
+      "justification": "mammalian OXPHOS physiology"
+     },
+     {
+      "id": "asm_R",
+      "symbol_or_eq_ref": "R",
+      "assumption_text": "R uses a textbook physiological default",
+      "justification": "mammalian OXPHOS physiology"
+     },
+     {
+      "id": "asm_F_far",
+      "symbol_or_eq_ref": "F_far",
+      "assumption_text": "F_far uses a textbook physiological default",
+      "justification": "mammalian OXPHOS physiology"
+     },
+     {
+      "id": "asm_n_H",
+      "symbol_or_eq_ref": "n_H",
+      "assumption_text": "n_H uses a textbook physiological default",
+      "justification": "mammalian OXPHOS physiology"
+     },
+     {
+      "id": "asm_dG_ATP",
+      "symbol_or_eq_ref": "dG_ATP",
+      "assumption_text": "dG_ATP uses a textbook physiological default",
+      "justification": "mammalian OXPHOS physiology"
+     },
+     {
+      "id": "asm_PMF_half",
+      "symbol_or_eq_ref": "PMF_half",
+      "assumption_text": "PMF_half uses a textbook physiological default",
+      "justification": "mammalian OXPHOS physiology"
+     },
+     {
+      "id": "asm_net_drive_half",
+      "symbol_or_eq_ref": "net_drive_half",
+      "assumption_text": "net_drive_half uses a textbook physiological default",
+      "justification": "mammalian OXPHOS physiology"
+     },
+     {
+      "id": "asm_eq_pmf",
+      "symbol_or_eq_ref": "eq_pmf",
+      "assumption_text": "eq_pmf uses a textbook physiological default",
+      "justification": "mammalian OXPHOS physiology"
+     },
+     {
+      "id": "asm_eq_drive",
+      "symbol_or_eq_ref": "eq_drive",
+      "assumption_text": "eq_drive uses a textbook physiological default",
+      "justification": "mammalian OXPHOS physiology"
+     }
+    ],
+    "clarification_needed": []
+   },
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  }
+ ],
+ "recorded": {
+  "ok": true,
+  "outcome": "SEALED",
+  "reason": "",
+  "early": null,
+  "repairs": 0,
+  "claim_lock": "f8a84d2eadc71f56ed3a676f08534c2f3efa91c2a11111a2f04a9545a94976cc",
+  "blueprint_digest": "bf72c6f400c9cff9f883cb6c3916386fa6cb3890c4334c72393b8fae9c93d81e",
+  "downstream": "COMPUTED_NO_CLAIM",
+  "input_tokens": 0,
+  "output_tokens": 0
+ }
+}

@@ -1,0 +1,181 @@
+{
+ "schema": "falsum.audit.fixture.v1",
+ "id": "A_damped_oscillator_claim",
+ "draw": 0,
+ "origin": "authored",
+ "prompt_sha256": "98141a89a619aaa7",
+ "stage2_mode": "core",
+ "calls": [
+  {
+   "stage": "nl_stage1",
+   "ok": true,
+   "raw_text": "authored derivation",
+   "parsed": null,
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  },
+  {
+   "stage": "nl_stage2_core",
+   "ok": true,
+   "raw_text": "",
+   "parsed": {
+    "schema_version": "invar.intent_core.v2",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "UNIVERSAL",
+    "scientific_domain": "PHYSICS_THERMO",
+    "problem_summary": "Damped oscillator window amplitude",
+    "independent_var": "t",
+    "horizon_low": "0",
+    "horizon_high": "10",
+    "archetype_hint": "ODE_PDE",
+    "quantities": [
+     {
+      "name": "t",
+      "description": "t",
+      "unit": "s",
+      "role": "independent_var",
+      "value_expr": "0",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "x",
+      "description": "x",
+      "unit": "m",
+      "role": "state",
+      "value_expr": "0.10",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "v",
+      "description": "v",
+      "unit": "m/s",
+      "role": "state",
+      "value_expr": "0",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "unspecified",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "m",
+      "description": "m",
+      "unit": "kg",
+      "role": "parameter",
+      "value_expr": "1.0",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "k",
+      "description": "k",
+      "unit": "N/m",
+      "role": "parameter",
+      "value_expr": "25",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "c",
+      "description": "c",
+      "unit": "N*s/m",
+      "role": "parameter",
+      "value_expr": "0.6",
+      "domain_low": "",
+      "domain_high": "",
+      "sign": "positive",
+      "distribution": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "equations": [
+     {
+      "name": "kin",
+      "form": "ode",
+      "lhs": "d(x)/dt",
+      "rhs": "v",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     },
+     {
+      "name": "dyn",
+      "form": "ode",
+      "lhs": "d(v)/dt",
+      "rhs": "-(k * x + c * v) / m",
+      "solve_for": "",
+      "guard": "",
+      "origin": "user_explicit"
+     }
+    ],
+    "functionals": [
+     {
+      "name": "A_win",
+      "op": "abs_max",
+      "target": "x",
+      "window_low": "3",
+      "window_high": "10",
+      "box": [],
+      "level": ""
+     }
+    ],
+    "claims": [
+     {
+      "name": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "lhs": "A_win",
+      "op": "<",
+      "rhs": "0.02",
+      "quantifier": "forall_domain",
+      "time_scope": "always",
+      "claim_unit": "m",
+      "config_key": "none",
+      "source_quote": "the displacement amplitude max |x(t)| over the window t in [3, 10] s stays below 0.02 m"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [],
+    "analyses": [],
+    "clarification_needed": []
+   },
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  }
+ ],
+ "recorded": {
+  "ok": true,
+  "outcome": "SEALED",
+  "reason": "",
+  "early": null,
+  "repairs": 0,
+  "claim_lock": "402f86b592d9f931a61814b812cc8afbc90683951897e0c0a92b1571ead4662a",
+  "blueprint_digest": "8ca9aadef4fef0000edda17750ccbab0e8d5dba372a6c016a89b39598fc0a8bd",
+  "downstream": "VERIFIED_FALSIFICATION",
+  "input_tokens": 0,
+  "output_tokens": 0
+ }
+}

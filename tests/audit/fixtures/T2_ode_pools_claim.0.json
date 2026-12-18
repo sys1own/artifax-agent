@@ -1,0 +1,327 @@
+{
+ "schema": "falsum.audit.fixture.v1",
+ "id": "T2_ode_pools_claim",
+ "draw": 0,
+ "origin": "authored",
+ "prompt_sha256": "1e3bfbef1f94f563",
+ "stage2_mode": "legacy",
+ "calls": [
+  {
+   "stage": "nl_stage1",
+   "ok": true,
+   "raw_text": "stub derivation",
+   "parsed": null,
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  },
+  {
+   "stage": "nl_stage2",
+   "ok": true,
+   "raw_text": "",
+   "parsed": {
+    "schema_version": "invar.intent.v1",
+    "feasibility_verdict": "OPTIMAL_DIRECT",
+    "question_kind": "UNIVERSAL",
+    "scientific_domain": "BIOCHEM_SYSTEMS",
+    "problem_summary": "Conserved ATP/ADP pools under a piecewise hydrolysis workload.",
+    "independent_var": "t",
+    "horizon_low": "0",
+    "horizon_high": "60",
+    "symbols": [
+     {
+      "name": "t",
+      "role": "independent",
+      "unit": "s",
+      "value_expr": "0",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "user_explicit",
+      "description": "t"
+     },
+     {
+      "name": "A",
+      "role": "state",
+      "unit": "mM",
+      "value_expr": "8.0",
+      "domain_low": "0",
+      "domain_high": "10.0",
+      "positivity": "nonnegative",
+      "discrete_values": [],
+      "provenance": "user_explicit",
+      "description": "A"
+     },
+     {
+      "name": "D",
+      "role": "state",
+      "unit": "mM",
+      "value_expr": "2.0",
+      "domain_low": "0",
+      "domain_high": "10.0",
+      "positivity": "nonnegative",
+      "discrete_values": [],
+      "provenance": "user_explicit",
+      "description": "D"
+     },
+     {
+      "name": "V_max",
+      "role": "constant",
+      "unit": "mM/s",
+      "value_expr": "2.0",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "user_explicit",
+      "description": "V_max"
+     },
+     {
+      "name": "K_m",
+      "role": "constant",
+      "unit": "mM",
+      "value_expr": "0.5",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "user_explicit",
+      "description": "K_m"
+     },
+     {
+      "name": "K_a",
+      "role": "constant",
+      "unit": "mM",
+      "value_expr": "0.2",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "user_explicit",
+      "description": "K_a"
+     },
+     {
+      "name": "T_C",
+      "role": "constant",
+      "unit": "degC",
+      "value_expr": "37",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "user_explicit",
+      "description": "T_C"
+     },
+     {
+      "name": "T_K",
+      "role": "auxiliary",
+      "unit": "K",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "derived",
+      "description": "T_K"
+     },
+     {
+      "name": "u",
+      "role": "input_signal",
+      "unit": "mM/s",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "user_explicit",
+      "description": "u"
+     },
+     {
+      "name": "v_syn",
+      "role": "auxiliary",
+      "unit": "mM/s",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "derived",
+      "description": "v_syn"
+     },
+     {
+      "name": "v_hyd",
+      "role": "auxiliary",
+      "unit": "mM/s",
+      "value_expr": "",
+      "domain_low": "",
+      "domain_high": "",
+      "positivity": "unspecified",
+      "discrete_values": [],
+      "provenance": "derived",
+      "description": "v_hyd"
+     }
+    ],
+    "equations": [
+     {
+      "id": "eq_u1",
+      "form": "algebraic_explicit",
+      "lhs": "u",
+      "rhs": "0.5",
+      "solve_for": "",
+      "regime_condition": "t < 10",
+      "provenance": "user_explicit"
+     },
+     {
+      "id": "eq_u2",
+      "form": "algebraic_explicit",
+      "lhs": "u",
+      "rhs": "2.4",
+      "solve_for": "",
+      "regime_condition": "10 <= t and t < 30",
+      "provenance": "user_explicit"
+     },
+     {
+      "id": "eq_u3",
+      "form": "algebraic_explicit",
+      "lhs": "u",
+      "rhs": "0.5",
+      "solve_for": "",
+      "regime_condition": "t >= 30",
+      "provenance": "user_explicit"
+     },
+     {
+      "id": "eq_v_syn",
+      "form": "algebraic_explicit",
+      "lhs": "v_syn",
+      "rhs": "V_max * D / (K_m + D)",
+      "solve_for": "",
+      "regime_condition": "",
+      "provenance": "user_explicit"
+     },
+     {
+      "id": "eq_v_hyd",
+      "form": "algebraic_explicit",
+      "lhs": "v_hyd",
+      "rhs": "u * A / (K_a + A)",
+      "solve_for": "",
+      "regime_condition": "",
+      "provenance": "user_explicit"
+     },
+     {
+      "id": "eq_TK",
+      "form": "algebraic_explicit",
+      "lhs": "T_K",
+      "rhs": "T_C + 273.15",
+      "solve_for": "",
+      "regime_condition": "",
+      "provenance": "user_explicit"
+     },
+     {
+      "id": "eq_dA",
+      "form": "ode",
+      "lhs": "d(A)/dt",
+      "rhs": "v_syn - v_hyd",
+      "solve_for": "",
+      "regime_condition": "",
+      "provenance": "derived"
+     },
+     {
+      "id": "eq_dD",
+      "form": "ode",
+      "lhs": "d(D)/dt",
+      "rhs": "-v_syn + v_hyd",
+      "solve_for": "",
+      "regime_condition": "",
+      "provenance": "derived"
+     }
+    ],
+    "families": [],
+    "conservation_pools": [
+     {
+      "id": "pool_AD",
+      "members": [
+       "A",
+       "D"
+      ],
+      "coefficients": [
+       "1",
+       "1"
+      ],
+      "total_expr": "10.0"
+     }
+    ],
+    "functionals": [
+     {
+      "id": "A_min",
+      "op": "min",
+      "target": "A",
+      "window_low": "",
+      "window_high": ""
+     }
+    ],
+    "intent_items": [
+     {
+      "id": "claim_1",
+      "role": "HYPOTHESIS_CLAIM",
+      "predicate_expr": "A_min >= 4.0",
+      "quantifier": "forall_domain",
+      "time_scope": "always",
+      "unit": "mM",
+      "config_key": "none",
+      "provenance": "user_explicit",
+      "source_quote": "A(t) remains >= 4.0 mM for all t in [0, 60] s"
+     },
+     {
+      "id": "cfg_steps",
+      "role": "SIMULATION_CONFIG",
+      "predicate_expr": "N_steps >= 2000",
+      "quantifier": "none",
+      "time_scope": "none",
+      "unit": "",
+      "config_key": "min_steps",
+      "provenance": "user_explicit",
+      "source_quote": "Use at least N_steps >= 2000 steps"
+     },
+     {
+      "id": "id_temp",
+      "role": "DEFINITIONAL_IDENTITY",
+      "predicate_expr": "T_K == T_C + 273.15",
+      "quantifier": "none",
+      "time_scope": "none",
+      "unit": "",
+      "config_key": "none",
+      "provenance": "user_explicit",
+      "source_quote": "T_K = T_C + 273.15"
+     }
+    ],
+    "analyses": [],
+    "assumptions_ledger": [],
+    "clarification_needed": []
+   },
+   "error": "",
+   "refused": false,
+   "refusal_reason": "",
+   "tier_used": "authored",
+   "input_tokens": 0,
+   "output_tokens": 0,
+   "finish_reason": null
+  }
+ ],
+ "recorded": {
+  "ok": true,
+  "outcome": "SEALED",
+  "reason": "",
+  "early": null,
+  "repairs": 0,
+  "claim_lock": "fd3cbdff6c8ad1c14eada9ab44e9886f56841f97d9d660207ced53ffa322b49b",
+  "blueprint_digest": "55431622d31b2f645476515ae3fec43ef4c45ae0278d5eac3e9aeb18ad8809b2",
+  "downstream": "VERIFIED_FALSIFICATION",
+  "input_tokens": 0,
+  "output_tokens": 0
+ }
+}
