@@ -1,0 +1,3 @@
+# Check out every text file with LF on all platforms: the frozen-core gate hashes exact bytes,
+# and Vault fixtures and emitted sources are byte-sensitive.
+* text=auto eol=lf
