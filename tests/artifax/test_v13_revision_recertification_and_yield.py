@@ -59,7 +59,7 @@ def _init_ws(ws: Path, task, run_id: str, limits: BudgetLimits) -> tuple[StateDB
     return db, ledger, gov
 
 
-def test_linked_revision_recertifies_parent_component_at_zero_llm_tokens(tmp_path: Path) -> None:
+def test_linked_revision_recertifies_parent_component_at_zero_llm_tokens(tmp_path: Path, sim_target_dir: Path) -> None:
     parent_ws = tmp_path / "parent"
     child_ws = tmp_path / "child"
 
@@ -94,6 +94,7 @@ def test_linked_revision_recertifies_parent_component_at_zero_llm_tokens(tmp_pat
     pfsm = ArtifaxFSM(
         parent_ws, db=pdb, governor=pgov, task=parent_task, run_id="run_parent",
         agent=_NoCallAgent(), falsum=FalsumSeam(parent_ws / ".artifax" / "falsum", budget_hook=pgov),
+        cargo_target_dir=sim_target_dir,
     )
     # Parent commits def_drag_proxy via Mode B
     assert pfsm._diagnose() == "RUN_FALSUM"
@@ -131,7 +132,7 @@ def test_linked_revision_recertifies_parent_component_at_zero_llm_tokens(tmp_pat
     cfsm = ArtifaxFSM(
         child_ws, db=cdb, governor=cgov, task=child_task, run_id="run_child",
         agent=_NoCallAgent(), falsum=FalsumSeam(child_ws / ".artifax" / "falsum", budget_hook=cgov),
-        inherited=inherited,
+        inherited=inherited, cargo_target_dir=sim_target_dir,
     )
     assert cfsm._diagnose() == "RUN_FALSUM"
     assert cfsm._run_falsum() == "PROPOSE_WIRING"

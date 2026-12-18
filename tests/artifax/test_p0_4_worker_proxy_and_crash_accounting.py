@@ -29,7 +29,7 @@ def test_worker_env_preserves_proxy_and_ca_variables_and_strips_unrelated_secret
     keep = {"HTTPS_PROXY": "http://proxy.invalid:3128", "HTTP_PROXY": "http://proxy.invalid:3128",
             "NO_PROXY": "localhost,127.0.0.1", "ALL_PROXY": "socks5://proxy.invalid:1080",
             "https_proxy": "http://proxy.invalid:3128", "http_proxy": "http://proxy.invalid:3128",
-            "no_proxy": "localhost", "all_proxy": "socks5://proxy.invalid:1080",
+            "no_proxy": "localhost,127.0.0.1", "all_proxy": "socks5://proxy.invalid:1080",
             "SSL_CERT_FILE": "/etc/ssl/ca.pem", "REQUESTS_CA_BUNDLE": "/etc/ssl/ca.pem", "CURL_CA_BUNDLE": "/etc/ssl/ca.pem"}
     drop = {"GITHUB_TOKEN": "ghp_" + "x" * 30, "AWS_SECRET_ACCESS_KEY": "y" * 20, "SLACK_BOT_TOKEN": "z" * 20}
     for k, v in {**keep, **drop}.items():
