@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -25,6 +26,7 @@ MAX_STREAMS_TOTAL = 16
 REPLAY_LINE_CAP = 5000
 REPLAY_BYTE_CAP = 1024 * 1024
 MIN_POLL_S = 0.05
+_RESUME_CURSOR = re.compile(r"(\d+):([A-Za-z0-9_-]+):(\d+):([01])")
 
 
 def format_sse(
@@ -35,7 +37,7 @@ def format_sse(
     eid: str | None,
     ts: str,
     data: dict[str, Any],
-    sse_id: int | None = None,
+    sse_id: int | str | None = None,
 ) -> str:
     payload = {
         "event_version": "2.0",
@@ -123,7 +125,7 @@ def _read_budget_and_cycles(ws: Path) -> tuple[dict[str, Any] | None, list[dict[
             }
             cycles = []
             for cr in db.query(
-                "SELECT cycle_id, outcome, hypervolume, cost_usd FROM cycles WHERE run_id=? AND outcome IS NOT NULL "
+                "SELECT * FROM cycles WHERE run_id=? AND outcome IS NOT NULL "
                 "ORDER BY cycle_id",
                 (rid,),
             ):
@@ -159,7 +161,7 @@ async def stream_project_events(
     store: ProjectStore,
     run_manager: RunManager,
     registry: StreamRegistry,
-    last_event_id: int = 0,
+    last_event_id: int | str = 0,
     heartbeat_s: float = 15.0,
     poll_s: float = 0.25,
     once: bool = False,
@@ -184,11 +186,17 @@ async def stream_project_events(
     last_send = time.monotonic()
     last_poll_1s = 0.0
     terminal_sent = False
+    resume = _RESUME_CURSOR.fullmatch(str(last_event_id))
+    if resume and resume[2] != ctx.run_id:
+        resume, last_event_id = None, 0
+    resume_line = int(resume[1]) if resume else int(last_event_id) if str(last_event_id).isdigit() else 0
+    acknowledged = (int(resume[3]), int(resume[4])) if resume else (0, 0)
+    delivered = acknowledged
 
-    def _flush_closed(through: int, fallback_ts: str) -> list[str]:
-        """P2-6: `Cycle N done` is emitted the moment anything after cycle N shows up (the next cycle's first event or the
-        terminal frames), never after them, and it carries the timestamp of cycle N's own last event so the log stays
-        chronological even when the poll runs late. A failed SQLite read leaves the flush pending for the next event."""
+    def _cursor(line: int) -> int | str:
+        return f"{line}:{ctx.run_id}:{delivered[0]}:{delivered[1]}" if delivered[0] else line
+
+    def _flush_closed(through: int, line: int) -> list[str]:
         if through <= ctx.flushed_through:
             return []
         budget, rows, units = _read_budget_and_cycles(ws)
@@ -200,36 +208,39 @@ async def stream_project_events(
         for crow in rows:
             cid = int(crow.get("cycle_id") or 0)
             if cid <= through:
-                ts = ctx.cycle_last_ts.get(cid) or fallback_ts
-                out.extend(_emit_closed(project_closed_cycle(ts, crow, ctx), cid))
+                out.extend(_emit_closed(crow, line))
         return out
 
-    def _emit_closed(frames: list[ProjectedFrame], cid: int) -> list[str]:
-        """Closed-cycle frames carry a deterministic per-(run, cycle) identity, so the client (and a reconnecting stream)
-        can never render the same `Cycle N done` twice; ordinary frames keep their `line:idx` identity."""
-        return [format_sse(event_type=fr.event_type, project_id=project_id, run_id=ctx.run_id,
-                           eid=f"cycle:{ctx.run_id}:{cid}:{i}", ts=fr.ts, data=fr.data)
-                for i, fr in enumerate(_dedupe(frames))]
+    def _emit_closed(row: Mapping[str, Any], line: int) -> list[str]:
+        nonlocal delivered
+        cid = int(row["cycle_id"])
+        if row["run_id"] != ctx.run_id:
+            return []
+        ts = row.get("completed_at_utc") or ctx.cycle_last_ts.get(cid)
+        if not ts:
+            return []  # old workspace without a journal entry for this cycle
+        out: list[str] = []
+        for i, fr in enumerate(project_closed_cycle(ts, row, ctx)):
+            if (cid, i) <= acknowledged:
+                continue
+            delivered = max(delivered, (cid, i))
+            out.append(format_sse(event_type=fr.event_type, project_id=project_id, run_id=ctx.run_id,
+                                  eid=f"cycle:{ctx.run_id}:{cid}:{i}", ts=fr.ts, data=fr.data, sse_id=_cursor(line)))
+        return out
 
-    def _closed_ts(cid: int) -> str:
-        """The cycle's real completion time: the timestamp of its own last journal event, never the poll's `now()`. Only a
-        cycle with no journal event at all (an empty or rotated journal) falls back to the last event time seen."""
-        return ctx.cycle_last_ts.get(cid) or ctx.last_event_ts or utc_now()
-
-    def _closed_before_event(obj: Mapping[str, Any]) -> list[str]:
+    def _closed_before_event(obj: Mapping[str, Any], line: int) -> list[str]:
         """Closed-cycle frames that must precede `obj`: earlier cycles before a later cycle's first event, every cycle
         before the finalize / terminal frames."""
-        ev_ts = str(obj.get("ts") or "") or utc_now()
         ev_cycle = obj.get("cycle")
         kind, state = obj.get("kind"), obj.get("state")
         if kind == "WEB_RUN_ENDED" or (kind == "STATE" and (state == "FINALIZE_DOSSIER" or state in TERMINAL_STATES)):
-            return _flush_closed(int(ev_cycle) if isinstance(ev_cycle, int) else ctx.last_cycle, ev_ts)
+            return _flush_closed(int(ev_cycle) if isinstance(ev_cycle, int) else ctx.last_cycle, line)
         if kind == "STATE" and state == "DIAGNOSE_SIM_BOTTLENECK" and isinstance(ev_cycle, int) and ev_cycle >= 1:
             # this STATE is persisted after cycle `ev_cycle` closed and before the next cycle's counter advances: `Cycle N
             # done` must precede `Cycle N+1 · diagnosing`
-            return _flush_closed(ev_cycle, ev_ts)
+            return _flush_closed(ev_cycle, line)
         if isinstance(ev_cycle, int) and ev_cycle > 1:
-            return _flush_closed(ev_cycle - 1, ev_ts)
+            return _flush_closed(ev_cycle - 1, line)
         return []
 
     def _dedupe(frames: list[ProjectedFrame]) -> list[ProjectedFrame]:
@@ -261,27 +272,30 @@ async def stream_project_events(
                     eid=f"{cur_line}:{idx}",
                     ts=fr.ts,
                     data=fr.data,
-                    sse_id=cur_line if is_last else None,
+                    sse_id=_cursor(cur_line) if is_last else None,
                 )
             )
         return out
 
     try:
         # Phase 1: Initial replay from events.jsonl
-        if events_path.is_file():
+        try:
             st = events_path.stat()
-            inode = st.st_ino
             raw_bytes = events_path.read_bytes()
+        except OSError:
+            pass
+        else:
+            inode = st.st_ino
             # Hold back trailing partial line without newline
             last_nl = raw_bytes.rfind(b"\n")
             complete = raw_bytes[: last_nl + 1] if last_nl >= 0 else b""
             byte_offset = len(complete)
             all_lines = complete.decode("utf-8", errors="replace").splitlines()
             total_lines = len(all_lines)
-            start_idx = max(0, last_event_id)
+            start_idx = min(resume_line, total_lines)
             if total_lines - start_idx > REPLAY_LINE_CAP:
                 hidden = (total_lines - REPLAY_LINE_CAP) - start_idx
-                if last_event_id > 0:
+                if resume_line > 0:
                     yield format_sse(
                         event_type="error",
                         project_id=project_id,
@@ -314,14 +328,15 @@ async def stream_project_events(
             # Resume (Last-Event-ID): the skipped lines were already delivered. Replay them silently so the context knows
             # the cycles they closed and their real timestamps; otherwise the first poll would re-announce every closed
             # cycle stamped with the current time.
-            for raw_line in all_lines[:start_idx]:
+            for skipped_line, raw_line in enumerate(all_lines[:start_idx]):
                 if not raw_line.strip():
                     continue
                 try:
                     skipped = json.loads(raw_line)
                 except ValueError:
                     continue
-                _closed_before_event(skipped)
+                if not resume:
+                    _closed_before_event(skipped, skipped_line)
                 project_event(skipped, ctx)
             ctx.last_log_key = None
             line_no = start_idx
@@ -333,7 +348,7 @@ async def stream_project_events(
                     obj = json.loads(raw_line)
                 except ValueError:
                     continue
-                for extra in _closed_before_event(obj):
+                for extra in _closed_before_event(obj, line_no - 1):
                     yield extra
                 frames = project_event(obj, ctx)
                 for chunk in _emit_group(frames, line_no):
@@ -345,6 +360,10 @@ async def stream_project_events(
         # Phase 2: Emit initial ephemeral snapshot (budget + artifacts)
         budget, cycles, obj_units = _read_budget_and_cycles(ws)
         ctx.objective_units.update(obj_units)
+        for crow in cycles:
+            for chunk in _emit_closed(crow, line_no):
+                yield chunk
+                last_send = time.monotonic()
         if budget is not None:
             last_budget = budget
             yield format_sse(
@@ -408,7 +427,7 @@ async def stream_project_events(
                                     obj = json.loads(raw_line)
                                 except ValueError:
                                     continue
-                                for extra in _closed_before_event(obj):
+                                for extra in _closed_before_event(obj, line_no - 1):
                                     yield extra
                                 frames = project_event(obj, ctx)
                                 for out_chunk in _emit_group(frames, line_no):
@@ -426,8 +445,7 @@ async def stream_project_events(
                 budget, cycles, obj_units = _read_budget_and_cycles(ws)
                 ctx.objective_units.update(obj_units)
                 for crow in cycles:
-                    cid = int(crow.get("cycle_id") or 0)
-                    for chunk in _emit_closed(project_closed_cycle(_closed_ts(cid), crow, ctx), cid):
+                    for chunk in _emit_closed(crow, line_no):
                         yield chunk
                         last_send = time.monotonic()
                 if budget is not None and budget != last_budget:

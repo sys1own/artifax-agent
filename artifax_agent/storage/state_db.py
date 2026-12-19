@@ -52,6 +52,9 @@ class StateDB:
             self.journal_mode = journal_mode_for(self.path.parent)
             conn = self._conn()
             conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+            with self.begin_immediate() as cur:
+                if not any(row["name"] == "completed_at_utc" for row in cur.execute("PRAGMA table_info(cycles)")):
+                    cur.execute("ALTER TABLE cycles ADD COLUMN completed_at_utc TEXT")
         else:
             if not self.path.is_file():
                 raise FileNotFoundError(self.path)

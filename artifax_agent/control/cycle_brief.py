@@ -189,15 +189,12 @@ def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Map
             d_text = d_text + f"\nParent starting-point hints (advisory only): {hint_str}"
     c_text = block_c(bottlenecks, l3_notes)
     rej = block_rejections(rejections)
-    rec = _fit(recovery, RECOVERY_CAP) if recovery else ""   # the loop controller's RECOVERY DIRECTIVE, never truncated away
-    if rej or rec:
-        c_text = _fit(c_text, BLOCK_CAPS["C"] - (REJECTION_CAP if rej else 0) - (RECOVERY_CAP if rec else 0))
-        c_text = "\n".join(x for x in (c_text, rec, rej) if x)
-    if shbt_context and task.physics_profile != "STANDARD":
-        shbt_slice = _fit(shbt_context, 900)
-        # Keep Block C (including the <=900-token SHBT slice) within its cap so total brief stays <= 6,000 tokens
-        c_cap = max(300, BLOCK_CAPS["C"] - estimate_tokens(shbt_slice))
-        c_text = _fit(c_text, c_cap) + "\n" + shbt_slice
+    rec = _fit(recovery, RECOVERY_CAP) if recovery else ""
+    shbt_slice = _fit(shbt_context, 900 if not rec else 400) if shbt_context and task.physics_profile != "STANDARD" else ""
+    other = [x for x in (rec, rej, shbt_slice) if x]
+    if other:
+        room = BLOCK_CAPS["C"] - sum(estimate_tokens(x) + 1 for x in other)
+        c_text = "\n".join([_fit(c_text, room), *other])
     blocks = {"A": a, "B": _fit(b_text, BLOCK_CAPS["B"]),
               "C": _fit(c_text, BLOCK_CAPS["C"]), "D": _fit(d_text, BLOCK_CAPS["D"]),
               "E": _fit(block_e(phase, directive), BLOCK_CAPS["E"])}

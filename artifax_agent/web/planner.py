@@ -12,6 +12,7 @@ from typing import Any, Callable, Literal, Mapping
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from hypo_verify.config import Tier
+from hypo_verify.ir.units import UnitError, parse_unit
 from hypo_verify.llm.clients import ChatLLMClient
 from hypo_verify.llm.deepseek import DeepSeekChatClient
 from hypo_verify.llm.errors import redact_secrets
@@ -31,6 +32,7 @@ from ..schemas.llm_io import (
 )
 from ..service.lineage import build_inherited_context
 from ..service.lock import draft_to_task_spec
+from ..service.lock_domain import check_domain_wellposedness
 from ..service.readonly import latest_run, open_db
 from ..storage.billing_ledger import BillingLedger
 from ..storage.state_db import StateDB, utc_now
@@ -194,6 +196,31 @@ def open_ended_closure_lint(d: Any) -> list[str]:
             out.append(f"Design variable {dv.name} has a bound at or across zero [{dv.lo:g}, {dv.hi:g}]; use strictly "
                        "interior bounds if it is ever a divisor, ratio, length, area or mass.")
     return out
+
+
+_DELEGATED_SCOPE = re.compile(
+    r"\b(?:open[- ]ended|no (?:additional |other )?constraints|fill in|"
+    r"(?:make|choose|assume|use) reasonable (?:assumptions|defaults)|"
+    r"(?:as )?you see fit|(?:up|leave it) to you)\b", re.I
+)
+
+
+def _open_ended_errors(d: PlannerDirectiveLLM) -> list[str]:
+    board = (len(d.objectives), len(d.design_variables), len(d.constraints))
+    errors = []
+    if not (2 <= board[0] <= 3 and 3 <= board[1] <= 5 and 1 <= board[2] <= 3):
+        errors.append(f"Use 2–3 objectives, 3–5 design variables and 1–3 physical sanity constraints; got {board}.")
+    for dv in d.design_variables:
+        if dv.lo <= 0 <= dv.hi:
+            errors.append(f"{dv.name}: use a strictly interior box that does not touch or cross zero.")
+    for item in (*d.design_variables, *d.constants):
+        try:
+            u = parse_unit(item.unit_expr)
+            if u.scale != 1 or u.offset:
+                errors.append(f"{item.name}: express values and bounds in coherent SI, not {item.unit_expr}.")
+        except UnitError:
+            errors.append(f"{item.name}: declare a valid SI unit.")
+    return errors
 
 
 def normalize_task_id(v: Any) -> Any:
@@ -696,6 +723,8 @@ class PlannerService:
             messages.append({"role": m.role, "content": _sanitize_context_str(m.text)})
         if not req.messages:
             messages.append({"role": "user", "content": _sanitize_context_str(req.draft) or "Help structure this directive."})
+        user_goal = req.draft or next((m.text for m in reversed(req.messages) if m.role == "user"), "")
+        delegated = req.mode == "draft" and not project_context and bool(_DELEGATED_SCOPE.search(user_goal))
 
         db, gov, _ = self._open_governor()
         total_in = 0
@@ -757,7 +786,9 @@ class PlannerService:
                     rec_profile = "standard"
 
                 def _try_validate_draft(cand: PlannerDirectiveLLM) -> tuple[dict[str, Any] | None, list[str]]:
-                    errs: list[str] = []
+                    errs = _open_ended_errors(cand) if delegated else []
+                    if errs:
+                        return None, errs
                     try:
                         tsd = TaskSpecDraft(
                             task_id=cand.task_id,
@@ -769,7 +800,11 @@ class PlannerService:
                             global_constants=tuple(cand.constants),
                             governing_equations=tuple(cand.governing_equations),
                         )
-                        task = draft_to_task_spec(tsd, clean_prompt_text(cand.directive_text))
+                        directive = clean_prompt_text(cand.directive_text)
+                        task = draft_to_task_spec(tsd, directive)
+                        if delegated:
+                            report = check_domain_wellposedness(task, user_goal)
+                            errs.extend(f"{i.kind} in {i.where}: {i.detail}" for i in (*report.issues, *report.residual))
                         errs.extend(self_infeasibility_errors(task))
                         if errs:
                             return None, errs
@@ -779,7 +814,7 @@ class PlannerService:
                         return None, errs
 
                 hard_errors: list[str] = []
-                if req.want_task_spec_draft:
+                if req.want_task_spec_draft or delegated:
                     draft_dict, dry_errs = _try_validate_draft(d)
                     for _repair_round in range(2):
                         if not dry_errs:
@@ -806,11 +841,13 @@ class PlannerService:
                         warnings.extend(dry_errs[:4])
                         hard_errors = list(dry_errs) if draft_dict is None else []
 
-                if hard_errors:
-                    # no executable draft: the directive is locked from text alone, so it must state every constant's value
+                if delegated or hard_errors:
                     fixed = "; ".join(f"{c.name} = {c.value:g} {c.unit_expr}" for c in d.constants)
                     if fixed and fixed not in cleaned_text:
-                        cleaned_text = cleaned_text.rstrip() + "\n\nFixed constants (SI): " + fixed + "."
+                        appendix = "\n\nFixed constants (SI): " + fixed + "."
+                        cleaned_text = cleaned_text[:max(0, 3300 - len(appendix))].rstrip() + appendix
+                if not req.want_task_spec_draft:
+                    draft_dict = None
                 warnings.extend(open_ended_closure_lint(d))
                 # Deterministic consistency lint
                 declared_names = {dv.name for dv in d.design_variables} | {c.name for c in d.constants}
@@ -884,7 +921,8 @@ class PlannerService:
             u = gov.usage()
             return PlannerResponse(
                 kind=out.kind,
-                message_md=redact_secrets(out.message_md)[:2400],
+                message_md=("The draft still needs revision before it can run." if proposal and proposal.draft_errors
+                            else redact_secrets(out.message_md)[:2400]),
                 questions=list(out.questions)[:4],
                 proposal=proposal,
                 usage=PlannerUsage(

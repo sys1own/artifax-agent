@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from artifax_agent.control.form_projection import binding_from_inventory, preflight_form, render_repair_feedback
 from tests.artifax.campaign import sweep
 
@@ -49,8 +51,22 @@ def test_a_falsified_claim_is_negative_evidence_not_a_component_so_it_still_reac
     f = sweep("combustor exit temperature", [("T_x", "K", "500"), ("dT", "K", "2776")], [("phi", "1", "0.35", "0.8")],
               [("T4", "K", "T_x + phi*dT")], [("T4", "<=", "2000")], "K")    # false at phi = 0.8 (2720.8 K)
     assert preflight_form(f, target_id="PARAM_SWEEP_UNIVERSAL", deep=True, refutation_ok=True, binding=b) is None
+    f["parameters"][0]["name"] = "T0"
+    f["parameters"][0]["value"] = "216.65"
+    f["formulas"][0]["expr"] = "T0 + phi*dT"
     assert "FALSIFIED" in str(preflight_form(f, target_id="PARAM_SWEEP_UNIVERSAL", deep=True, binding=b))
     json.dumps(LOCKED)
+
+
+def test_unbound_pins_are_rejected_before_running_the_local_verifier(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("the fast path must not run for an unbound pin in a constructive proposal")
+
+    monkeypatch.setattr("artifax_agent.control.form_projection.run_structured_fastpath", unexpected)
+    b = binding_from_inventory(LOCKED)
+    bad = form(extra=[("T_w", "K", "500"), ("T_guard", "K", "600")])
+    diag = preflight_form(bad, target_id="PARAM_SWEEP_UNIVERSAL", deep=True, binding=b)
+    assert diag.symbols == ("T_w", "T_guard")
 
 
 # ------------------------------------------------------------------------------------- the Call 2 retry (agent level)

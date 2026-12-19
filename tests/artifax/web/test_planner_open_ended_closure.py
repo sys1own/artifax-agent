@@ -4,13 +4,17 @@ from __future__ import annotations
 import json
 
 import pytest
+from fastapi.testclient import TestClient
 
 from artifax_agent.schemas.errors import ConfigError
 from artifax_agent.service.lock import draft_to_task_spec
+from artifax_agent.web.config import WebConfig
 from artifax_agent.web.log_projector import ProjectorContext, project_event
 from artifax_agent.web.planner import PLANNER_SYSTEM_PROMPT, PlannerDirectiveLLM, open_ended_closure_lint
+from artifax_agent.web.server import create_app
 
-from .conftest import sample_task_draft
+from .conftest import PRICING_FIXTURE, sample_task_draft
+from .test_planner_and_exports import _FakePlannerClient
 
 
 def _directive(**over):
@@ -41,6 +45,48 @@ def test_lint_flags_oversized_unconstrained_and_zero_touching_drafts_and_passes_
                                                        for i in range(7)])
     msgs = " ".join(open_ended_closure_lint(bad))
     assert "large" in msgs and "No physical sanity constraint" in msgs and "strictly interior" in msgs and "v0" in msgs
+
+
+def test_delegated_draft_retries_bad_scope_bounds_and_units_before_it_is_runnable(tmp_path, monkeypatch):
+    for provider_key in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(provider_key, raising=False)
+
+    good = _directive(
+        objectives=[
+            {"objective_id": "usable", "metric_port": "usable", "direction": "MAXIMIZE",
+             "unit_expr": "m^3", "hypervolume_ref": 0.0, "definition_expr": "length*width*depth"},
+            {"objective_id": "mass", "metric_port": "mass", "direction": "MINIMIZE",
+             "unit_expr": "kg", "hypervolume_ref": 10.0, "definition_expr": "rho*length*width*depth"},
+        ],
+        design_variables=[{"name": name, "unit_expr": "m", "lo": 0.1, "hi": 0.2}
+                          for name in ("length", "width", "depth")],
+        constraints=[{"constraint_id": "depth_cap", "description": "Depth limit", "metric_port": "depth",
+                      "comparator": "<=", "threshold": 0.25, "unit_expr": "m"}],
+        constants=[{"name": "rho", "value": 800, "unit_expr": "kg/m^3"}],
+    ).model_dump(mode="json")
+    bad = {**good, "constraints": [], "design_variables": [
+        {**good["design_variables"][0], "lo": 0, "unit_expr": "cm"}, *good["design_variables"][1:]]}
+    replies = [json.dumps({"kind": "directive", "message_md": "Draft", "questions": [], "directive": d})
+               for d in (bad, good)]
+    clients = []
+
+    def factory(**kw):
+        clients.append(_FakePlannerClient(replies, **{key: kw[key] for key in ("tier", "model", "budget_hook")}))
+        return clients[-1]
+
+    cfg = WebConfig(projects_dir=tmp_path / "projects", provider="test", reasoning_model="fake-pro",
+                    fast_model="fake-flash", pricing=PRICING_FIXTURE, runner="thread")
+    app = create_app(cfg, planner_client_factory=factory)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        ret = client.post("/api/v1/planner/plan", json={"draft": "Optimize a storage vessel; fill in reasonable defaults.",
+                                                       "want_task_spec_draft": True})
+        assert ret.status_code == 200
+    assert len(clients) == 2
+    feedback = str(clients[1].seen_messages)
+    assert "physical sanity constraints" in feedback and "strictly interior" in feedback and "coherent SI" in feedback
+    proposal = ret.json()["proposal"]
+    assert proposal["draft_errors"] == []
+    assert proposal["task_spec_draft"]["global_constants"] == good["constants"]
 
 
 def test_lock_rejects_a_directive_whose_governing_equation_uses_an_undeclared_symbol_and_accepts_the_closed_one():

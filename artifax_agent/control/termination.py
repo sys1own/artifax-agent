@@ -48,6 +48,7 @@ class TerminationState:
     coverage_ok: bool = True  # v1.5: nothing constraint-feasible lies outside the certified region (sim.coverage)
     coverage_note: str = ""
     stall_causes: Mapping[str, int] = field(default_factory=dict)  # zero-progress cycles of the current streak by cause
+    recovery_pending: bool = False
 
 
 def _best(front: Sequence[Mapping[str, Any]], objective_id: str, direction: str) -> float | None:
@@ -127,6 +128,8 @@ def evaluate_termination(s: TerminationState) -> tuple[str | None, str]:
                 rel = (window[-1] - window[0]) / max(abs(window[0]), 1e-12)
                 if rel < pol.hv_plateau_rel_eps:
                     return "PARETO_CONVERGED_CERTIFIED", f"hypervolume plateau over {w} cycles ({rel:+.4%})"
+    if s.recovery_pending:
+        return None, ""
     recent = [c for c in s.duplicate_cycles if c > s.current_cycle - DUPLICATE_WINDOW]
     if len(recent) >= DUPLICATE_LIMIT:
         return "STALLED_CIRCUIT_BREAKER", f"{len(recent)} duplicate fingerprints within {DUPLICATE_WINDOW} cycles"

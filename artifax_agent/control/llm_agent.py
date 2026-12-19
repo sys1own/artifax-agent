@@ -122,6 +122,7 @@ class TranslationFailed(Exception):
     def __init__(self, step: str, error: str, *, fingerprint: str = "", code: str = "") -> None:
         super().__init__(f"{step}: {error}")
         self.step, self.error, self.fingerprint, self.code = step, error, fingerprint, code
+        self.proposal: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -457,9 +458,12 @@ class OuterLLMAgent:
         if was_mode_a and not proposal.nl_hypothesis_brief:
             return proposal
         form = proposal.structured_target_form if not was_mode_a else None
-        if form is not None and preflight_form(form, target_id=proposal.falsum_target_id, deep=True,
-                                                refutation_ok=True, binding=binding_from_inventory(inventory)) is None:
-            return proposal  # the translation already produced a form that dry-compiles: no extra call
+        initial_problem = None
+        if form is not None:
+            initial_problem = preflight_form(form, target_id=proposal.falsum_target_id, deep=True,
+                                             refutation_ok=True, binding=binding_from_inventory(inventory))
+            if initial_problem is None:
+                return proposal  # the translation already produced a form that dry-compiles: no extra call
         key = self._mode_key(proposal)
         refused_armed = False
         if self.projection_failures.get(key, 0) >= MODE_A_FALLBACK_AFTER:
@@ -474,7 +478,7 @@ class OuterLLMAgent:
                 art.text, proposal.falsum_target_id, inventory, cycle_id=cycle_id,
                 reserve_tokens=MODE_A_FALLBACK_MAX_TOKENS if self.projection_failures.get(key, 0) + 1 >= MODE_A_FALLBACK_AFTER
                 and proposal.falsum_target_id in MODE_B_TARGETS else 0,
-                avoid=tuple(self.projection_memory.get(key, ())))
+                avoid=tuple(self.projection_memory.get(key, ())), initial_problem=initial_problem, initial_form=form)
         except TranslationFailed as exc:
             # The prose route costs an order of magnitude more verifier tokens than a structured retry, so it is the fallback
             # only for a bottleneck whose structured projection already failed MODE_A_FALLBACK_AFTER times (the first
@@ -489,6 +493,8 @@ class OuterLLMAgent:
                 fallback = self._mode_a_fallback(proposal, art.text, inventory, key, cycle_id, armed=False)
                 if fallback is not None:
                     return fallback
+            exc.proposal = {"mode": "MODE_B_STRUCTURED", "intent": proposal.hypothesis_intent,
+                            "target_id": proposal.falsum_target_id, "bottleneck": proposal.addresses_bottleneck_id}
             raise
         self.projection_failures.pop(key, None)
         self.projection_memory.pop(key, None)
@@ -551,7 +557,8 @@ class OuterLLMAgent:
 
     # ------------------------------------------------------------------------- Call 2 (Mode B target-form projection)
     def project_target_form(self, reasoning_text: str, target_id: str, inventory: Mapping[str, Any], *,
-                            cycle_id: int, reserve_tokens: int = 0, avoid: tuple[str, ...] = ()) -> dict[str, Any]:
+                            cycle_id: int, reserve_tokens: int = 0, avoid: tuple[str, ...] = (),
+                            initial_problem: str | None = None, initial_form: dict[str, Any] | None = None) -> dict[str, Any]:
         """Fast-tier projection of the engineer's derivation into Falsum's target-conditioned micro-schema.
 
         Each attempt is gated by the zero-token deterministic dry compile (`preflight_form`: the same lifters, assembler,
@@ -568,7 +575,9 @@ class OuterLLMAgent:
         schema = target_schema(target_id)
         version = expected_schema_version(target_id)
         inv = json.dumps(inventory, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
-        error, previous, problem = "", "", None
+        problem = initial_problem
+        error = render_repair_feedback(problem) if problem else ""
+        previous = json.dumps(initial_form, ensure_ascii=True, separators=(",", ":"))[:3000] if problem else ""
         seen: set[str] = set()
         last_tokens = DEFAULT_PROJECTION_ATTEMPT_TOKENS
         avoid_txt = ("\n\nINVALID PATTERNS ALREADY REJECTED IN EARLIER CYCLES (do not produce them again): "

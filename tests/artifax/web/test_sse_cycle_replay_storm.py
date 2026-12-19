@@ -11,6 +11,8 @@ import json
 import re
 from pathlib import Path
 
+from fastapi.testclient import TestClient
+
 from artifax_agent.service import ART, DB_NAME
 from artifax_agent.storage.state_db import StateDB
 from artifax_agent.web.config import WebConfig
@@ -38,6 +40,8 @@ def _build(tmp_path: Path):
             for c in range(3, 6):
                 cur.execute("INSERT INTO cycles (run_id, cycle_id, phase, bottleneck_json, outcome, hypervolume, cost_usd) "
                             "VALUES (?,?,?,?,?,?,?)", (run_id, c, "MODEL_BUILD", "[]", "COMMITTED", 0.5, 0.01))
+            for c in range(1, 6):
+                cur.execute("UPDATE cycles SET completed_at_utc=? WHERE run_id=? AND cycle_id=?", (_cycle_ts(c), run_id, c))
             cur.execute("INSERT INTO cycles (run_id, cycle_id, phase, bottleneck_json) VALUES (?,?,?,?)",
                         (run_id, 6, "MODEL_BUILD", "[]"))      # cycle 6 in progress: no outcome yet
             cur.execute("UPDATE runs SET current_cycle=6 WHERE run_id=?", (run_id,))
@@ -45,8 +49,8 @@ def _build(tmp_path: Path):
         db.close()
     lines = [{"ts": "2026-12-18T13:20:00.000000Z", "kind": "WEB_RUN_STARTED", "intent": "start"}]
     for c in range(1, 6):
-        lines.append({"ts": _cycle_ts(c), "kind": "STATE", "state": "PROPOSE_HYPOTHESIS", "cycle": c})
-        lines.append({"ts": _cycle_ts(c), "kind": "STATE", "state": "EVALUATE_TERMINATION", "cycle": c})
+        lines.append({"ts": "2026-12-18T13:20:01Z", "kind": "STATE", "state": "PROPOSE_HYPOTHESIS", "cycle": c})
+        lines.append({"ts": "2026-12-18T13:20:02Z", "kind": "STATE", "state": "EVALUATE_TERMINATION", "cycle": c})
     lines.append({"ts": "2026-12-18T13:27:21.000000Z", "kind": "STATE", "state": "PROPOSE_WIRING", "cycle": 6})
     (ws / ART / "events.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
     app = create_app(cfg)
@@ -111,3 +115,22 @@ def test_mid_stream_resume_delivers_only_undelivered_cycles_with_true_timestamps
     assert cycles == [3, 4, 5], cycles
     for f in _done(resumed):
         assert f["ts"] == _cycle_ts(f["data"]["cycle"])
+
+
+def test_resume_right_after_done_keeps_only_the_rest_of_that_milestone(tmp_path: Path) -> None:
+    app, _ = _build(tmp_path)
+    path = app.state.store.resolve_dir(PID) / ART / "events.jsonl"
+    path.write_text("\n".join(path.read_text(encoding="utf-8").splitlines()[:-1]) + "\n", encoding="utf-8")
+    url = f"/api/v1/projects/{PID}/stream?once=true"
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        response = client.get(url)
+        frames = [block for block in response.text.split("\n\n") if block]
+        done = next(block for block in frames if "Cycle 5 done" in block)
+        resume = next(line[4:] for line in done.splitlines() if line.startswith("id: "))
+        resumed = client.get(url, headers={"Last-Event-ID": resume})
+        payloads = [json.loads(line[6:]) for line in resumed.text.splitlines() if line.startswith("data: ")]
+        assert _done(payloads) == []
+        assert [f["data"]["cycle"] for f in payloads if f["type"] == "cycle_update" and f["data"]["closed"]] == [5]
+        closed = next(block for block in frames if '"closed":true' in block and '"cycle":5' in block)
+        caught_up = next(line[4:] for line in closed.splitlines() if line.startswith("id: "))
+        assert "Cycle 5 done" not in client.get(url, headers={"Last-Event-ID": caught_up}).text

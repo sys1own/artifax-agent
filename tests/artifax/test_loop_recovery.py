@@ -5,7 +5,7 @@ import pytest
 
 from artifax_agent.control.bottleneck import Bottleneck
 from artifax_agent.control.cycle_brief import MAX_BRIEF_TOKENS
-from artifax_agent.control.fsm import CycleRecord
+from artifax_agent.control.fsm import ArtifaxFSM, CycleRecord
 from artifax_agent.control.loop_recovery import INFEASIBILITY_INTENT, LoopController
 from artifax_agent.storage.state_db import utc_now
 from tests.artifax.test_p3_plateau_and_state_events import _closed_fsm
@@ -180,6 +180,31 @@ def test_fsm_fails_closed_through_the_circuit_breaker_with_the_loop_reason(tmp_p
             break
     assert verdict == "STALLED_CIRCUIT_BREAKER" and cyc <= 5
     assert "stagnation" in fsm.ctx["terminal_reason"] or "consecutive cycles" in fsm.ctx["terminal_reason"]
+
+
+def test_fsm_rotates_to_other_open_work_before_stopping_and_returns_after_progress(tmp_path, monkeypatch):
+    fsm = _closed_fsm(tmp_path)
+    fsm.ctx["last_opt"] = None
+    a = Bottleneck("B1_a", 1, 100.0, "NEW_SUBSYSTEM_MODEL", "a")
+    b = Bottleneck("B1_b", 1, 90.0, "NEW_SUBSYSTEM_MODEL", "b")
+    ranked = [a, b]
+    monkeypatch.setattr(fsm, "_ranked_bottlenecks", lambda ir: ranked)
+    monkeypatch.setattr(fsm, "_bottlenecks", lambda ir: ArtifaxFSM._bottlenecks(fsm, ir))
+    for cycle in range(1, 5):
+        assert _end_cycle(fsm, cycle, "FALSUM_INCONCLUSIVE_UNVERIFIED", bn=a.bottleneck_id) == "DIAGNOSE_SIM_BOTTLENECK"
+    assert fsm.loop.plan.focus_bottleneck_id == b.bottleneck_id
+    fsm.ctx["cycle_id"] = 5
+    assert fsm._bottlenecks(fsm.active_ir())[0] == b
+    assert "B1_b" in fsm._recovery_block(fsm.active_ir())
+
+    previous = {"open": ["b"], "best": {}}
+    monkeypatch.setattr(fsm, "_progress_snapshot", lambda ir: {"open": [], "best": {"mass": -1}})
+    fsm.ctx["progress_before"] = previous
+    ranked.remove(b)
+    assert _end_cycle(fsm, 5, "COMMITTED", bn=b.bottleneck_id, progress=True) == "DIAGNOSE_SIM_BOTTLENECK"
+    assert fsm.loop.history[-1]["model_progress_delta"] == {"closed": ["b"], "objectives": ["mass"]}
+    fsm.ctx["cycle_id"] = 6
+    assert fsm._bottlenecks(fsm.active_ir())[0] == a
 
 
 def test_a_converging_closed_model_is_never_treated_as_a_loop(tmp_path):

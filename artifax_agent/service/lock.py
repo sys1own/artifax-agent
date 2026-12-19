@@ -63,11 +63,20 @@ def undefined_symbols(task: Any) -> dict[str, list[str]]:
         declared.add(port)
         declared.add(port.rsplit(".", 1)[-1])
     eqs = list(getattr(task, "governing_equations", ()) or ())
+    aliases = []
     for eq in eqs:
-        for side in (eq.lhs_expr, eq.rhs_expr):
-            m = _BARE_SYMBOL_RE.match(side or "")
-            if m:
-                declared.add(m.group(1))
+        left, right = (_BARE_SYMBOL_RE.fullmatch(s or "") for s in (eq.lhs_expr, eq.rhs_expr))
+        if left and right:
+            aliases.append((left[1], right[1]))
+        elif left or right:
+            declared.add((left or right)[1])
+    changed = True
+    while changed:
+        before = len(declared)
+        for left, right in aliases:
+            if left in declared or right in declared:
+                declared.update((left, right))
+        changed = len(declared) > before
     out: dict[str, list[str]] = {}
 
     def scan(where: str, text: str | None) -> None:

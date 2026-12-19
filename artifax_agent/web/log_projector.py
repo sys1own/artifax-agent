@@ -116,7 +116,6 @@ class ProjectorContext:
     closed_cycles_emitted: set[int] = field(default_factory=set)
     objective_units: dict[str, str] = field(default_factory=dict)
     flushed_through: int = 0
-    last_event_ts: str = ""
     last_log_key: tuple[Any, Any] | None = None
     finalize_logged: set[str] = field(default_factory=set)   # v1.6: the terminal verdict line is shown once per stream
 
@@ -213,8 +212,6 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         ctx.last_cycle = cycle_raw
         if ts:
             ctx.cycle_last_ts[cycle_raw] = ts
-    if ts:
-        ctx.last_event_ts = ts
     if line_obj.get("run_id"):
         ctx.run_id = str(line_obj["run_id"])
 

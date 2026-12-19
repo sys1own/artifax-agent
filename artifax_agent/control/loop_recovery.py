@@ -42,7 +42,7 @@ _PROJECTION_CLASSES = ("PROPOSAL_UNTRANSLATABLE", "RECONCILIATION_UNTRANSLATABLE
 def failure_class(outcome: str) -> str:
     """The class of a non-progress outcome (the outcome code itself: REJECTED_L1_UNBOUND_PINNED_PARAMETER,
     PROPOSAL_UNTRANSLATABLE, FALSUM_INCONCLUSIVE_UNVERIFIED, INFEASIBILITY_NOT_PROVEN, FALSUM_CYCLE_TOKEN_CAP, ...)."""
-    return str(outcome or "NO_OUTCOME")
+    return "FALSUM_INCONCLUSIVE" if outcome == "FALSUM_INCONCLUSIVE_UNVERIFIED" else str(outcome or "NO_OUTCOME")
 
 
 def is_projection_failure(cls: str) -> bool:
@@ -124,14 +124,14 @@ class LoopController:
     def halt(self) -> str | None:
         return self.state.get("halt")
 
-    def infeasibility_allowed(self, *, has_constraints: bool, evidence: bool, graph_key: Sequence[int]) -> tuple[bool, str]:
+    def infeasibility_allowed(self, *, has_constraints: bool, evidence: bool, graph_key: Sequence[Any]) -> tuple[bool, str]:
         """A TEST_GLOBAL_INFEASIBILITY detour needs hard constraints that could conflict, some evidence of conflict (an empty
         certified feasible set or a recorded refutation) and no active cooldown (the constraint graph must have materially
         changed since the last unproven attempt)."""
         if not has_constraints:
             return False, "the locked task has no hard constraint that could be infeasible"
         cd = self.state["cooldown"].get(INFEASIBILITY_INTENT)
-        if cd is not None and list(cd.get("graph_key") or ()) == [int(x) for x in graph_key]:
+        if cd is not None and list(cd.get("graph_key") or ()) == list(graph_key):
             return False, ("a deterministic proof just found no contradiction and no component or refutation has changed the "
                            "constraint graph since")
         if not evidence:
@@ -150,24 +150,33 @@ class LoopController:
                 b = replace(b, intent="NEW_SUBSYSTEM_MODEL",
                             summary=b.summary + " (model the missing physics; an infeasibility test is on cooldown)")
             out.append(b)
-        plan = self.plan
-        focus = plan.focus_bottleneck_id if plan is not None and plan.pivot == "ROTATE" else None
+        focus = self.rotation_focus(cycle)
         head = [b for b in out if focus and b.bottleneck_id == focus]
         rest = [b for b in out if b not in head]
         fresh = [b for b in rest if b.bottleneck_id not in dep]
         stalled = [b for b in rest if b.bottleneck_id in dep]
         return head + fresh + stalled
 
+    def rotation_focus(self, cycle: int) -> str | None:
+        rotation = self.state.get("rotation") or {}
+        if cycle <= rotation.get("through", 0):
+            return rotation.get("focus")
+        if cycle == rotation.get("through", 0) + 1:
+            return rotation.get("return_to")
+        return None
+
     # ----------------------------------------------------------------------------------------------- recording
     def record(self, *, cycle: int, bottleneck_id: str | None, action: str, mode: str, outcome: str, detail: str,
-               progress: bool, graph_key: Sequence[int], open_bottlenecks: Sequence[str],
-               has_constraints: bool = True) -> tuple[LoopSignal | None, RecoveryPlan | None]:
+               progress: bool, graph_key: Sequence[Any], open_bottlenecks: Sequence[str],
+               has_constraints: bool = True, progress_delta: Mapping[str, Any] | None = None,
+               target: str = "") -> tuple[LoopSignal | None, RecoveryPlan | None]:
         """Append one finished cycle and, when it shows a non-progress pattern, return the signal and the next recovery plan
         (also stored, so the next cycle's brief and ranking apply it). A progress cycle clears the escalation of its own
         bottleneck and any consumed plan."""
         bn = bottleneck_id or "-"
         rec = {"cycle": cycle, "bn": bn, "action": action or "NONE", "mode": mode or "NONE", "outcome": failure_class(outcome),
-               "fp": " ".join(str(detail or "").split())[:200], "progress": bool(progress)}
+               "target": target, "fp": " ".join(str(detail or "").split())[:200], "progress": bool(progress),
+               "model_progress_delta": dict(progress_delta or {})}
         hist = self.state["history"]
         hist.append(rec)
         del hist[:-HISTORY_CAP]
@@ -180,9 +189,13 @@ class LoopController:
         if signal is None:
             return None, None
         if signal.kind == "SPURIOUS_INFEASIBILITY":
-            self.state["cooldown"][INFEASIBILITY_INTENT] = {"graph_key": [int(x) for x in graph_key], "cycle": cycle}
+            self.state["cooldown"][INFEASIBILITY_INTENT] = {"graph_key": list(graph_key), "cycle": cycle}
         esc = self.state["escalation"]
         esc[bn] = int(esc.get(bn, 0)) + 1
+        tail = hist[-2:]
+        if len(tail) == 2 and all(h["bn"] == bn and h["mode"] == "MODE_B_STRUCTURED" and not h["progress"]
+                                  and is_projection_failure(h["outcome"]) for h in tail):
+            esc[bn] = max(int(esc[bn]), 2)
         if signal.kind == "FAILURE_CLASS" and any(a.get("failure_class") == signal.failure_class
                                                   and int(a["cycle"]) > cycle - 2 * WINDOW for a in self.state["applied"]):
             esc[bn] = max(int(esc[bn]), 2)   # this class was already remediated (rung 1) and came back: never repeat rung 1
@@ -193,7 +206,8 @@ class LoopController:
         self.state["applied"] = (self.state["applied"] + [{"cycle": cycle, "rung": plan.rung, "pivot": plan.pivot,
                                                            "bottleneck_id": bn, "failure_class": signal.failure_class}])[-HISTORY_CAP:]
         if plan.pivot == "ROTATE":
-            self.state["deprioritized"][bn] = cycle + 1 + ROTATION_CYCLES
+            self.state["deprioritized"][bn] = cycle + ROTATION_CYCLES
+            self.state["rotation"] = {"focus": plan.focus_bottleneck_id, "return_to": bn, "through": cycle + ROTATION_CYCLES}
         self.state["plan"] = plan.to_dict()
         return signal, plan
 
@@ -203,6 +217,11 @@ class LoopController:
         cls = rec["outcome"]
         if cls == "INFEASIBILITY_NOT_PROVEN" or (rec["action"] == INFEASIBILITY_INTENT and cls.startswith("INFEASIBILITY")):
             return LoopSignal("SPURIOUS_INFEASIBILITY", bn, cls, (rec["cycle"],))
+        last4 = hist[-4:]
+        if (len(last4) == 4 and all(not h["progress"] for h in last4)
+                and last4[0]["outcome"] == last4[2]["outcome"] and last4[1]["outcome"] == last4[3]["outcome"]
+                and last4[0]["outcome"] != last4[1]["outcome"]):
+            return LoopSignal("PING_PONG", bn, cls, tuple(h["cycle"] for h in last4))
         window = hist[-WINDOW:]
         same = [h for h in window if not h["progress"] and h["outcome"] == cls]
         if len(same) >= CLASS_REPEATS:
@@ -214,11 +233,6 @@ class LoopController:
         tail = hist[-FIXATION_CYCLES:]
         if len(tail) == FIXATION_CYCLES and all(not h["progress"] and h["bn"] == bn for h in tail):
             return LoopSignal("BOTTLENECK_FIXATION", bn, cls, tuple(h["cycle"] for h in tail))
-        last4 = hist[-4:]
-        if (len(last4) == 4 and all(not h["progress"] for h in last4)
-                and last4[0]["outcome"] == last4[2]["outcome"] and last4[1]["outcome"] == last4[3]["outcome"]
-                and last4[0]["outcome"] != last4[1]["outcome"]):
-            return LoopSignal("PING_PONG", bn, cls, tuple(h["cycle"] for h in last4))
         return None
 
     def _plan_for(self, sig: LoopSignal, rec: Mapping[str, Any], esc: int, *, cycle: int,
@@ -229,11 +243,11 @@ class LoopController:
             return RecoveryPlan(rung=2, pivot="COOLDOWN_INFEASIBILITY", focus_bottleneck_id=None,
                                 banned_intents=(INFEASIBILITY_INTENT,), **common)
         others = [b for b in open_bottlenecks if b != sig.bottleneck_id
-                  and int(self.state["escalation"].get(b, 0)) < 3
-                  and int(self.state["deprioritized"].get(b, 0)) < cycle + 1]
+                  and int(self.state["escalation"].get(b, 0)) < 3]
+        others.sort(key=lambda b: int(self.state["deprioritized"].get(b, 0)) >= cycle + 1)
         rung = min(MAX_RUNG, esc)
-        if rung >= 3 and not others:
-            rung = MAX_RUNG                               # nothing left to rotate to: every bottleneck is spent
+        if rung >= 3:
+            rung = 3 if others else MAX_RUNG
         if rung == 1:
             return RecoveryPlan(rung=1, pivot="REMEDIATE", focus_bottleneck_id=None, **common)
         if rung == 2:

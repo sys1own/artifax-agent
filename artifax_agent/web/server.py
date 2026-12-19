@@ -949,12 +949,9 @@ def create_app(
         if not stream_registry.acquire(pid):
             raise ArtifaxError("STREAM_CAPACITY", "too many concurrent event streams")
         hdr_eid = request.headers.get("last-event-id")
-        cursor = 0
+        cursor: int | str = 0
         if hdr_eid is not None:
-            try:
-                cursor = max(0, int(hdr_eid.strip()))
-            except ValueError:
-                cursor = 0
+            cursor = hdr_eid.strip()
         elif last_event_id is not None:
             cursor = last_event_id
         gen = stream_project_events(

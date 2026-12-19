@@ -108,10 +108,13 @@ class FormDiagnostic(str):
     field: str
     expression: str
     hint: str
+    symbols: tuple[str, ...]
 
-    def __new__(cls, text: str, *, code: str = "", field: str = "", expression: str = "", hint: str = "") -> "FormDiagnostic":
+    def __new__(cls, text: str, *, code: str = "", field: str = "", expression: str = "", hint: str = "",
+                symbols: tuple[str, ...] = ()) -> "FormDiagnostic":
         obj = super().__new__(cls, text)
         obj.code, obj.field, obj.expression, obj.hint = code, field, expression, hint
+        obj.symbols = symbols
         return obj
 
     def fingerprint(self, limit: int = 170) -> str:
@@ -439,7 +442,7 @@ def binding_from_inventory(inventory: Mapping[str, Any]) -> dict[str, Any]:
         return {}     # the caller did not state the locked symbol set: nothing can be judged unbound
     return {"locked_constants": {str(n): (v[0], v[1]) for n, v in (inventory.get("locked_constant_values") or {}).items()},
             "design_variables": sorted(str(n) for n in (inventory.get("design_variables") or ())),
-            "active_ports": sorted(str(p) for p in (inventory.get("active_ports") or ())),
+            "active_ports": sorted(str(p) for p in (inventory.get("certified_outputs", inventory.get("active_ports")) or ())),
             "scope": str(inventory.get("epistemic_scope") or "STANDARD_PHYSICS")}
 
 
@@ -466,7 +469,8 @@ def pinned_parameter_diagnostic(form: Any, binding: Mapping[str, Any]) -> "FormD
             "an input wired from a design variable or an upstream certified output), never as a fixed parameter.")
     return FormDiagnostic(f"L1_UNBOUND_PINNED_PARAMETER: {pins} is not a locked TaskSpec constant, a universal constant or a "
                           f"design variable. {hint}", code="L1_UNBOUND_PINNED_PARAMETER", field=f"parameters[{bad[0].name}]",
-                          expression=f"{bad[0].name}={bad[0].value:g} {bad[0].unit}", hint=hint)
+                          expression=f"{bad[0].name}={bad[0].value:g} {bad[0].unit}", hint=hint,
+                          symbols=tuple(i.name for i in bad))
 
 
 def preflight_form(form: Any, *, target_id: str | None = None, deep: bool = False,
@@ -482,6 +486,8 @@ def preflight_form(form: Any, *, target_id: str | None = None, deep: bool = Fals
     if target_id is not None and form.get("schema_version") != expected_schema_version(target_id):
         return f"schema_version must be exactly {expected_schema_version(target_id)!r} for target {target_id}"
     pins = pinned_parameter_diagnostic(form, binding) if binding else None
+    if pins is not None and not (deep and refutation_ok):
+        return pins
     try:
         question = render_form_question(form)
         cand = evaluate_payload(0, "artifax_preflight", json.loads(json.dumps(form)), prompt=question)

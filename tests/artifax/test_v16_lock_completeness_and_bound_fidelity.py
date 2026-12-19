@@ -45,6 +45,14 @@ def test_a_symbol_defined_by_its_own_equation_or_a_metric_definition_is_declared
     assert undefined_symbols(task) == {}
 
 
+def test_alias_requires_a_quantity_declared_somewhere_in_the_lock() -> None:
+    with pytest.raises(ConfigError) as exc:
+        draft_to_task_spec(_draft(equations=(("P_a", "P_b", "K"),)), "open balance")
+    assert exc.value.code == "TASK_UNDEFINED_SYMBOL"
+    assert "P_a, P_b" in exc.value.message
+    assert not undefined_symbols(draft_to_task_spec(_draft(equations=(("P_a", "T_a", "K"),)), "closed alias"))
+
+
 def test_an_undefined_symbol_in_a_definition_expr_is_rejected_and_builtin_constants_are_not() -> None:
     with pytest.raises(ConfigError) as exc:
         draft_to_task_spec(_draft(objective_def="rho_cu * L"), "mass = rho_cu * L")

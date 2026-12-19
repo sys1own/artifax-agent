@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS cycles (
     cost_usd            REAL NOT NULL DEFAULT 0.0,
     wall_clock_s        REAL NOT NULL DEFAULT 0.0,
     outcome             TEXT,
+    completed_at_utc    TEXT,
     PRIMARY KEY (run_id, cycle_id)
 );
 

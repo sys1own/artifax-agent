@@ -298,7 +298,7 @@
     var d = payload.data || {};
     var run = payload.run_id || '';
     if (payload.type === 'log' && typeof d.tag === 'string' && d.tag.indexOf('cycle_done:') === 0) {
-      return 'done|' + run + '|' + d.cycle + '|' + d.text;
+      return 'done|' + run + '|' + d.tag;
     }
     if (payload.type === 'cycle_update' && d.closed === true) {
       return 'closed|' + run + '|' + d.cycle + '|' + d.outcome;
