@@ -417,3 +417,9 @@ def test_projection_codes_get_specific_formulation_directives(code):
         if code in ("PLANNING_VALIDATION_FAILED", "TAUTOLOGICAL_TARGET") else None
     if inc is not None:
         assert inc.family == "MECHANICAL" and inc.code == code      # a structural rejection is friction, never a physics verdict
+
+
+def test_jcs_integer_range_is_a_formulation_hint():
+    h = fh.from_outcome_code("FALSUM_INPUT_REJECTED", "RFC 8785 JCS error: integer 10000000000000000 outside exact IEEE-754 safe range",
+                             cycle_id=5, bottleneck_id="B1:m")
+    assert h.code == "JCS_INTEGER_RANGE" and h.family == "MECHANICAL" and "scientific notation" in h.directive

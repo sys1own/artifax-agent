@@ -54,6 +54,7 @@ TABLE: dict[str, Row] = {
     "NEWTON_CENTER_NOT_CONVERGED": Row(K.SOLVER_OR_BUDGET_LIMIT, MECH, "Scale the balance expression so its residual is O(1); same root, same unit.", stage=Stage.PROJECTION),
     "SI_OR_SEMANTIC_MISMATCH": Row(K.SYMBOL_OR_UNIT_ERROR, MECH, "Rename {o} in every entry: the verifier reserves the name.", stage=Stage.PROJECTION),
     "IDENTIFIABILITY_FAILED": Row(K.SCHEMA_OR_AST_ERROR, MECH, "Keep in `searched` only inputs the claimed quantity depends on.", stage=Stage.PROJECTION),
+    "JCS_INTEGER_RANGE": Row(K.SCHEMA_OR_AST_ERROR, MECH, "A number in the form exceeds the exact integer range (2^53): write it in scientific notation as a decimal (1.0e16), or rescale the unit.", "TO_BLOCKED_FORMULATION", Stage.FALSUM_INPUT),
     "E_GAMED_CLAIM_DEMOTION": Row(K.SCHEMA_OR_AST_ERROR, MECH, "The claim was demoted as a restated definition: state the law as an explicit formula over the declared inputs and bound its output by a plain number; never alter the locked target.", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
     "E_NUMERIC_LITERAL_LOST": Row(K.SCHEMA_OR_AST_ERROR, MECH, "A numeric literal of the derivation was lost in projection: write every constant as a plain decimal or as a locked-constant symbol, and quote each number once.", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
     "PLANNING_VALIDATION_FAILED": Row(K.SCHEMA_OR_AST_ERROR, MECH, "The verifier rejected the form structure ({d}): use consistent units, list only used inputs as searched, and leave no free symbol; keep the physics.", "TO_BLOCKED_FORMULATION", Stage.FALSUM_INPUT),
@@ -180,6 +181,9 @@ def from_outcome_code(outcome: str, detail: str = "", *, cycle_id: int, bottlene
     if base == "L4_PORT_SUBSUMPTION_BROKEN" and ":" in code:
         offenders = tuple(offenders) + (code.split(":", 1)[1],)
     row = table_row(code)
+    if "outside exact IEEE-754" in detail or "JCS" in detail:
+        return from_outcome_code("JCS_INTEGER_RANGE", detail, cycle_id=cycle_id, bottleneck_id=bottleneck_id,
+                                 offenders=offenders, evidence=evidence)
     if base == "FALSUM_INCONCLUSIVE":   # a structural verifier code in the reason is formulation friction, not an unproven law
         for known in ("PLANNING_VALIDATION_FAILED", "IDENTIFIABILITY_FAILED", "TAUTOLOGICAL_TARGET"):
             if known in f"{detail} {code}":
