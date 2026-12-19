@@ -1,4 +1,4 @@
-"""FastAPI application factory, security middleware, and 30-route Artifax Web Workspace API (§6, §8.3)."""
+"""FastAPI application factory, security middleware, and 32-route Artifax Web Workspace API (§6, §8.3)."""
 from __future__ import annotations
 
 import hmac
@@ -21,6 +21,7 @@ from starlette.background import BackgroundTask
 from hypo_verify.llm.errors import redact_secrets
 
 from ..docs_writer.reporter import DOSSIER, PROGRESS_LOG
+from ..docs_writer.tech_spec import tech_spec_status
 from ..schemas.errors import ArtifaxError, ConfigError, IntegrityError
 from ..schemas.llm_io import TaskSpecDraft
 from ..service import ART
@@ -35,6 +36,7 @@ from .planner import PlannerService, estimate_budget_fit
 from .preflight import Preflight
 from .project_store import ALLOWED_INTENTS, PROJECT_ID_PATTERN, ProjectStore
 from .run_manager import RunManager
+from . import spec_service
 from .schemas import (
     AuditOut,
     CancelOut,
@@ -63,6 +65,8 @@ from .schemas import (
     RunRequest,
     SimulateOut,
     SimulateRequest,
+    SpecRequest,
+    TechSpecOut,
     TextDocOut,
     TrashListOut,
     TrashPurgeOut,
@@ -204,7 +208,7 @@ def create_app(
     """Create an isolated FastAPI app with all state stored on `app.state` (no module singletons)."""
     store = ProjectStore(config.projects_dir)
     preflight = Preflight(config)
-    run_manager = RunManager(config, store, assembler=assembler)
+    run_manager = RunManager(config, store, assembler=assembler, tech_spec_client_factory=planner_client_factory)
     planner = PlannerService(
         config,
         store,
@@ -293,7 +297,11 @@ def create_app(
                 return _err_resp(
                     429, "RATE_LIMITED", "global rate limit exceeded", retryable=True, request_id=req_id
                 )
-            if path == "/api/v1/planner/plan" and method == "POST" and not app.state.rate_planner.allow():
+            if (
+                (path == "/api/v1/planner/plan" or path.endswith("/spec"))
+                and method == "POST"
+                and not app.state.rate_planner.allow()
+            ):
                 return _err_resp(
                     429, "RATE_LIMITED", "planner rate limit exceeded", retryable=True, request_id=req_id
                 )
@@ -501,6 +509,37 @@ def create_app(
         text = raw.decode("utf-8", errors="replace")
         response.headers["ETag"] = f'"{etag}"'
         return TextDocOut(project_id=project_id, kind="dossier", content=text, etag=etag, bytes=len(raw))
+
+    @app.get("/api/v1/projects/{project_id}/spec", response_model=TechSpecOut)
+    def get_spec(response: Response, project_id: str = FPath(..., pattern=PROJECT_ID_RE)) -> TechSpecOut:
+        """Strictly read-only (0 tokens): the current TECH_SPEC.md, its provenance sidecar and a staleness flag."""
+        response.headers["Cache-Control"] = "no-store"
+        ws = store.resolve_dir(_pid(project_id), must_exist=True)
+        st = tech_spec_status(ws)
+        return TechSpecOut(project_id=project_id, exists=st["exists"], stale=st["stale"], modified=st["modified"],
+                           markdown=st["markdown"], meta=st["meta"])
+
+    @app.post("/api/v1/projects/{project_id}/spec", response_model=TechSpecOut)
+    def post_spec(
+        body: SpecRequest,
+        response: Response,
+        project_id: str = FPath(..., pattern=PROJECT_ID_RE),
+    ) -> TechSpecOut:
+        """Generate or refresh TECH_SPEC.md on demand. Spend is metered on the daily Flash governor (planner ledger)."""
+        response.headers["Cache-Control"] = "no-store"
+        pid = _pid(project_id)
+        ws = store.resolve_dir(pid, must_exist=True)
+        if run_manager.is_running(pid):
+            busy = ArtifaxError("PROJECT_BUSY", "a run is active for this project; the specification is written when it ends")
+            busy.busy_kind = "run"  # type: ignore[attr-defined]
+            raise busy
+        st0, _, _ = store.derive_status(ws)
+        if st0 in ("DRAFT", "INIT_INTERRUPTED", "UNREADABLE"):
+            raise ArtifaxError("INTENT_NOT_ALLOWED", f"no run to specify in status {st0}")
+        res = spec_service.generate_on_demand(ws, planner=planner, preflight=preflight, config=config, force=body.force)
+        usage = planner.usage_today()
+        return TechSpecOut(project_id=project_id, exists=True, stale=False, modified=False, markdown=res["markdown"],
+                           meta=res["meta"], day_spent_usd=usage.day_spent_usd, day_cap_usd=usage.day_cap_usd)
 
     @app.get("/api/v1/projects/{project_id}/progress-log", response_model=TextDocOut)
     def get_progress_log(

@@ -69,7 +69,7 @@ def test_scan3_dom_ids_cross_check() -> None:
     assert not unreferenced, f"index.html has unreferenced dead ids: {unreferenced}"
 
 
-def test_scan5_exact_30_route_inventory(app) -> None:
+def test_scan5_exact_32_route_inventory(app) -> None:
     expected = {
         ("GET", "/api/v1/health"),
         ("GET", "/api/v1/config"),
@@ -81,6 +81,8 @@ def test_scan5_exact_30_route_inventory(app) -> None:
         ("PATCH", "/api/v1/projects/{project_id}"),
         ("DELETE", "/api/v1/projects/{project_id}"),
         ("GET", "/api/v1/projects/{project_id}/dossier"),
+        ("GET", "/api/v1/projects/{project_id}/spec"),
+        ("POST", "/api/v1/projects/{project_id}/spec"),
         ("GET", "/api/v1/projects/{project_id}/progress-log"),
         ("GET", "/api/v1/projects/{project_id}/audit"),
         ("GET", "/api/v1/projects/{project_id}/pareto"),
@@ -111,4 +113,4 @@ def test_scan5_exact_30_route_inventory(app) -> None:
                 if m in ("GET", "POST", "PATCH", "DELETE", "PUT"):
                     actual.add((m, path))
     assert actual == expected, f"extra={actual - expected}, missing={expected - actual}"
-    assert len(actual) == 30
+    assert len(actual) == 32

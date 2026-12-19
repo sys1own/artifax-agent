@@ -45,7 +45,8 @@ def test_outer_fsm_runaway_is_checkpointed_at_the_cap(tmp_path, monkeypatch, cap
 
     # the absorbing checkpoint is final: resume opens no socket and keeps exit 3
     before = runaway.requests
-    assert cli.main(["resume", "-w", str(ws)]) == 3
+    # (`--no-tech-spec`: the optional post-run TECH_SPEC.md writer is separate, metered Flash spend on the new sealed state)
+    assert cli.main(["resume", "-w", str(ws), "--no-tech-spec"]) == 3
     assert runaway.requests == before
 
 

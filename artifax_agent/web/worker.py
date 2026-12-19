@@ -75,12 +75,17 @@ def _next_intents_for(verdict: str | None, *, paused: bool) -> list[str]:
     return list(ALLOWED_INTENTS.get(st, []))
 
 
+def _tech_spec_available(ws: Path) -> bool:
+    return (Path(ws) / "TECH_SPEC.md").is_file()
+
+
 def run_job(
     ws: Path,
     job: Mapping[str, Any],
     *,
     pricing: Mapping[str, ModelPricingRate] | None = None,
     assembler: Callable[..., tuple[Any, Any, Any]] | None = None,
+    tech_spec_client_factory: Callable[..., Any] | None = None,
 ) -> int:
     """Execute one run or resume job described by `.artifax/web/job.json`."""
     ws = Path(ws).resolve()
@@ -110,6 +115,16 @@ def run_job(
         except Exception:
             inherited = None
 
+    from ..service.tech_spec_service import TechSpecOptions
+
+    spec_opts = TechSpecOptions(
+        enabled=bool(job.get("tech_spec", True)),
+        provider=job.get("provider"),
+        fast_model=job.get("fast_model"),
+        pricing=resolved_pricing,
+        cargo_target_dir=job.get("cargo_target_dir"),
+        client_factory=tech_spec_client_factory,
+    )
     asm = assembler or assemble_fsm
     try:
         if intent == "resume":
@@ -125,6 +140,7 @@ def run_job(
                 inherited=inherited,
                 assembler=asm,
                 emit_web_phases=True,
+                tech_spec=spec_opts,
             )
         else:
             limits = BudgetLimits.model_validate(job["limits"])
@@ -143,6 +159,7 @@ def run_job(
                 inherited=inherited,
                 assembler=asm,
                 emit_web_phases=True,
+                tech_spec=spec_opts,
             )
         spent = 0.0
         try:
@@ -161,6 +178,7 @@ def run_job(
                 "cycles": outcome.cycles,
                 "spent_usd": round(spent, 6),
                 "audit": _safe_audit(ws),
+                "tech_spec": _tech_spec_available(ws),
                 "next": _next_intents_for(None if outcome.paused else outcome.verdict, paused=outcome.paused),
             },
         )

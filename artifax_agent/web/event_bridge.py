@@ -139,6 +139,7 @@ def _artifact_mtimes(ws: Path) -> dict[str, str]:
         "dossier": ws / DOSSIER,
         "progress_log": ws / PROGRESS_LOG,
         "manifest": ws / ART / MANIFEST,
+        "tech_spec": ws / "TECH_SPEC.md",
     }
     out: dict[str, str] = {}
     for name, path in files.items():

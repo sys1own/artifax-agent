@@ -107,10 +107,12 @@ class RunManager:
         store: ProjectStore,
         *,
         assembler: Callable[..., tuple[Any, Any, Any]] | None = None,
+        tech_spec_client_factory: Callable[..., Any] | None = None,
     ) -> None:
         self.config = config
         self.store = store
         self.assembler = assembler
+        self.tech_spec_client_factory = tech_spec_client_factory
         self._lock = threading.RLock()
         self._handles: dict[str, RunHandle] = {}
         self.reattach()
@@ -216,7 +218,8 @@ class RunManager:
 
         def _target() -> None:
             try:
-                rc = run_job(ws, job, pricing=self.config.pricing, assembler=self.assembler)
+                rc = run_job(ws, job, pricing=self.config.pricing, assembler=self.assembler,
+                             tech_spec_client_factory=self.tech_spec_client_factory)
                 handle.exit_code = rc
             finally:
                 with self._lock:
