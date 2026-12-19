@@ -108,6 +108,10 @@ def _maturin() -> list[str] | None:
 @pytest.mark.slow
 @pytest.mark.cargo
 @pytest.mark.xdist_group(name="wheel_build")
+# A cold `maturin build --release` plus the simulator compile can exceed the global 300 s pytest-timeout on a
+# fresh macOS runner; with --timeout-method=thread that kills the whole xdist worker ("worker crashed").
+# The subprocess calls below carry their own 1700 s ceilings, so this test's budget sits just above them.
+@pytest.mark.timeout(3500)
 def test_built_wheel_bundles_the_runtime_and_compiles_a_simulator_outside_the_checkout(tmp_path):
     mat = _maturin()
     if mat is None:
