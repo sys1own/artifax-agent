@@ -32,6 +32,7 @@ from ..consistency.pinned_params import unlicensed_form_parameters
 from ..composition.rhs_expr import RhsError, eval_rhs_ast, rhs_ast
 from ..schemas.llm_io import TargetId
 from ..sim.lowering import INTRINSICS
+from .capability_preflight import divisor_floor_findings
 
 __all__ = ["binding_from_inventory", "pinned_parameter_diagnostic", "target_schema", "expected_schema_version", "form_guidance", "preflight_form", "FormPreflightError",
     "FormDiagnostic", "CancellingFormula", "DenominatorProbe", "probe_denominators", "MODE_B_TARGETS", "disambiguate_case_collisions"]
@@ -835,6 +836,38 @@ def _coded(text: str, form: Any, code: str = "") -> FormDiagnostic:
 
 
 
+def _form_ranges(form: Any) -> dict[str, tuple[float, float]]:
+    """symbol -> (lo, hi) of a Mode B form: searched inputs by their box, parameters as sealed constants (lo == hi)."""
+    out: dict[str, tuple[float, float]] = {}
+    if not isinstance(form, dict):
+        return out
+    for key in ("searched", "parameters"):
+        items = form.get(key) or []
+        items = list(items.values()) if isinstance(items, dict) else items
+        for it in items:
+            if not isinstance(it, dict) or not isinstance(it.get("name"), str):
+                continue
+            try:
+                if "value" in it:
+                    out[it["name"]] = (float(it["value"]), float(it["value"]))
+                elif "low" in it and "high" in it:
+                    out[it["name"]] = (float(it["low"]), float(it["high"]))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def _healing_floor_diagnostic(form: Any, why: str) -> str:
+    """NATIVE_HEALING_DOMAIN_MISMATCH: name the swept divisors under the verifier's 1e-12 floor (zero tokens) and the repair."""
+    formulas = {str(f["name"]): f["expr"] for f in (form.get("formulas") or []) if isinstance(f, dict) and isinstance(f.get("name"), str)
+                and isinstance(f.get("expr"), str)} if isinstance(form, dict) else {}
+    found = divisor_floor_findings(formulas, _form_ranges(form))
+    head = f"the verifier could not certify this form ({why}): a swept divisor can fall below its absolute 1e-12 floor"
+    if not found:
+        return head + ". Rescale the model so every swept divisor stays above 1e-12 (micro-scale SI values such as b*h^2 are not)."
+    return head + ". " + " ".join(f"{f.detail}." for f in found[:3]) + " " + found[0].hint
+
+
 def _fastpath_dry_run(form: dict[str, Any], *, refutation_ok: bool = False, pins: Any = None) -> str | None:
     """`_fastpath_dry_run_text` with the verifier's error code / offending entry attached (`FormDiagnostic`)."""
     out = _fastpath_dry_run_text(form, refutation_ok=refutation_ok, pins=pins)
@@ -873,6 +906,8 @@ def _fastpath_dry_run_text(form: dict[str, Any], *, refutation_ok: bool = False,
         combined = f"{why} {detail}"
         if "DERIVED_DOMAIN_UNBOUNDED" in combined:
             return _unbounded_diagnostic(form, combined, detail)
+        if "NATIVE_HEALING_DOMAIN_MISMATCH" in combined:
+            return _healing_floor_diagnostic(form, str(why))
         if "E_DIMENSIONAL_MISMATCH" in combined:
             return (f"dimensional mismatch ({detail or why}): check that every formula's declared `unit` matches the "
                     "exact SI dimension of its expression and that added/subtracted/compared terms share the same unit"

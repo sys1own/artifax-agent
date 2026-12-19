@@ -5,6 +5,7 @@ import math
 import re
 from typing import Any, Iterable
 
+from ..control.input_normalizer import normalize_thousands
 from ..schemas.errors import ConfigError
 
 __all__ = ["placeholder_constants", "q7", "draft_to_task_spec", "validate_symbolic_constraints", "case_collisions", "check_numeric_fidelity",
@@ -221,7 +222,7 @@ def placeholder_constants(draft: Any, goal_text: str) -> list[str]:
     A translator that cannot find a value in the goal fills `value = 1.0`; locking it would silently turn a physical
     property (a density, a voltage, a capacity floor) into unity and make the run solve a different, often infeasible,
     problem. The goal must state each constant's value (the planner is required to write them out)."""
-    text = _normalize_text_units(_normalize_scientific_notation(goal_text))
+    text = _normalize_text_units(_normalize_scientific_notation(normalize_thousands(goal_text)))
     if any(abs(float(m.group(1)) - 1.0) < 1e-9 for m in _NUMBER_RE.finditer(text)):
         return []
     out = []
@@ -242,7 +243,7 @@ def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
         return []
     # a figure the lock keeps in its own sealed regime text ("... at 20 km") is stated, not dropped
     have += [abs(float(x)) for x in re.findall(r"\d+(?:\.\d+)?", getattr(draft, "physical_regime", "") or "")]
-    text = "\n".join(re.sub(r"^\s*\(?\d+[.)]\s", "", ln) for ln in goal_text.splitlines())
+    text = "\n".join(re.sub(r"^\s*\(?\d+[.)]\s", "", ln) for ln in normalize_thousands(goal_text).splitlines())
     text = _normalize_text_units(_normalize_scientific_notation(text))
 
     def preserved(g: float, unit: str | None) -> bool:
@@ -345,7 +346,7 @@ def check_variable_bound_fidelity(draft: Any, goal_text: str) -> list[str]:
         cands = by_canon.get(_canon(sym), [])
         return cands[0] if len(cands) == 1 else None
 
-    text = "\n".join(re.sub(r"^\s*\(?\d+[.)]\s", "", ln) for ln in goal_text.splitlines())
+    text = "\n".join(re.sub(r"^\s*\(?\d+[.)]\s", "", ln) for ln in normalize_thousands(goal_text).splitlines())
     text = _normalize_bound_text(text)
     clauses: list[tuple[str, float, str | None, float, str | None]] = []
     for m in _BOUND_INTERVAL_RE.finditer(text):

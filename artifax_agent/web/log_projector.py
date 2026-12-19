@@ -7,7 +7,9 @@ from typing import Any, Mapping
 
 from hypo_verify.llm.errors import redact_secrets
 
+from ..control.diagnostics import truncate_words
 from ..control.fsm import TERMINAL_STATES
+from ..control.input_normalizer import strip_markup
 from .project_store import phase_for_state
 
 __all__ = ["ProjectedFrame", "ProjectorContext", "project_event", "sanitize_log_text", "PHASE_OF_STATE"]
@@ -80,7 +82,7 @@ def translation_failure_reason(error: Any) -> str:
         return "an identifier had an invalid format"
     if "no json" in text or ("json" in text and any(k in text for k in ("parse", "decode", "expect", "invalid"))):
         return "the output was not valid JSON"
-    if "reasoning call returned no text" in text:
+    if "reasoning call returned no text" in text or "call1_empty_reasoning" in text:
         return "the reasoning step returned no text"
     if any(k in text for k in ("field required", "should be", "should have", "extra inputs", "missing", "input should",
                                "must be", "must carry", "requires")):
@@ -90,11 +92,11 @@ def translation_failure_reason(error: Any) -> str:
 
 def sanitize_log_text(text: str, *, max_len: int = 240) -> str:
     """Redact secrets, strip control characters, collapse whitespace, and cap length."""
-    cleaned = redact_secrets(str(text or ""))
+    cleaned = strip_markup(redact_secrets(str(text or "")))
     cleaned = _CTRL_RE.sub(" ", cleaned).replace("\r", " ").replace("\n", " ")
     cleaned = " ".join(cleaned.split())
     if len(cleaned) > max_len:
-        cleaned = cleaned[: max_len - 1].rstrip() + "…"
+        cleaned = truncate_words(cleaned, max_len)  # word boundary: never a clipped half-word
     return cleaned or "…"
 
 

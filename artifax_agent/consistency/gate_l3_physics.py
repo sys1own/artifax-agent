@@ -49,6 +49,21 @@ class L3Outcome:
     profile: list[dict[str, Any]] = field(default_factory=list)
 
 
+def unit_prefix_hint(actual: float, expected: float) -> str:
+    """When the computed value is the locked value times an exact power of ten (|k| >= 1), the model was built in a different
+    unit prefix (m vs um, Pa vs MPa): say so, with the factor, instead of leaving only a 100 % mismatch."""
+    try:
+        if actual == 0.0 or expected == 0.0 or (actual > 0) != (expected > 0):
+            return ""
+        k = math.log10(abs(actual / expected))
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return ""
+    if abs(k) >= 0.999 and abs(k - round(k)) < 1e-6:
+        return (f"; the computed value is the locked value x 1e{int(round(k))}: an exact power of ten means a unit-prefix error "
+                "(a scaled-unit model must convert its output back to the locked unit exactly)")
+    return ""
+
+
 def lhs_points(ir: SystemModelIR, n: int = N_PROBES, seed: int | None = None) -> list[list[float]]:
     """Latin hypercube over the design box: one point per stratum per axis, strata shuffled by SplitMix64."""
     rng = SplitMix64((int(ir.model_blake3[16:32], 16) if seed is None else seed) ^ 0x4C3)
@@ -316,7 +331,8 @@ def check_l3(ir: SystemModelIR, candidate_id: str, task: TaskSpec, *, build_dir:
         out.result = LevelResult(
             False, "L3_METRIC_DEFINITION_MISMATCH",
             f"{worst['kind']} {worst['metric_id']} computed {worst['actual']:.6g} vs locked definition "
-            f"'{worst['definition_expr']}' = {worst['expected']:.6g} (rel err {worst['max_rel_discrepancy']:.2%})",
+            f"'{worst['definition_expr']}' = {worst['expected']:.6g} (rel err {worst['max_rel_discrepancy']:.2%})"
+            + unit_prefix_hint(worst["actual"], worst["expected"]),
             {"failures": def_fail[:8], "witness": worst["witness"]},
         )
         return out
@@ -328,7 +344,8 @@ def check_l3(ir: SystemModelIR, candidate_id: str, task: TaskSpec, *, build_dir:
             False, "L3_GOVERNING_EQUATION_MISMATCH",
             f"governing equation {worst['equation_id']} ('{worst['lhs_expr']} = {worst['rhs_expr']}') residual "
             f"{worst['max_rel_residual']:.3g} > {worst['tolerance']:.3g} (lhs={worst['lhs']:.6g}, rhs={worst['rhs']:.6g}); "
-            "solve the exact equality (e.g. FIXED_POINT_STABILITY) rather than a loose envelope",
+            "solve the exact equality (e.g. FIXED_POINT_STABILITY) rather than a loose envelope"
+            + unit_prefix_hint(worst["lhs"], worst["rhs"]),
             {"failures": gov_fail[:8], "witness": worst["witness"]},
         )
         return out

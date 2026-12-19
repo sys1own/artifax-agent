@@ -18,6 +18,7 @@ from hypo_verify.llm.deepseek import DeepSeekChatClient
 from hypo_verify.llm.errors import redact_secrets
 from hypo_verify.llm.structured import call_structured_llm
 
+from ..control.repair_guard import RepairGuard
 from ..governance.budget_governor import BudgetGovernor
 from ..schemas.budget import BudgetLimits
 from ..schemas.errors import ArtifaxError, ConfigError
@@ -173,7 +174,11 @@ def self_infeasibility_errors(task: Any) -> list[str]:
     if cert is None:
         return []
     mus = ", ".join(sorted(lb.split(":", 1)[-1] for lb in cert.mus))[:200]
-    return [f"INFEASIBLE_AS_DRAFTED: constraints {mus} cannot all hold anywhere in the declared design box. Re-derive the "
+    from ..service.lock_domain import constraint_evidence
+
+    evidence = constraint_evidence(task)
+    return [f"INFEASIBLE_AS_DRAFTED: constraints {mus} cannot all hold anywhere in the declared design box"
+            + (" (evaluated: " + "; ".join(evidence) + ")" if evidence else "") + ". Re-derive the "
             "numbers: evaluate your own formulas at the box corners with your chosen constants, make sure at least one design "
             "satisfies EVERY constraint with >= 25% margin, loosen the threshold the box cannot reach (or widen the box), and "
             "check each assumed constant against its real-world order of magnitude"]
@@ -827,10 +832,14 @@ class PlannerService:
                 hard_errors: list[str] = []
                 if req.want_task_spec_draft or delegated:
                     draft_dict, dry_errs = _try_validate_draft(d)
-                    for _repair_round in range(2):
+                    guard = RepairGuard()  # transactional: a repair round that regresses is rolled back to the best draft so far
+                    best_state = (d, cleaned_text, draft_dict, dry_errs)
+                    if dry_errs:
+                        guard.observe("; ".join(dry_errs), candidate=best_state)
+                    for _repair_round in range(3):
                         if not dry_errs:
                             break
-                        # Bounded repair re-asks (at most two): the validator's exact diagnostic goes back to the model
+                        # Bounded repair re-asks (at most three): the validator's exact diagnostic goes back to the model
                         repair_msgs = messages + [
                             {"role": "assistant", "content": redact_secrets(out.model_copy(update={"directive": d}).model_dump_json())},
                             {
@@ -849,14 +858,22 @@ class PlannerService:
                                 d = out2.directive
                                 cleaned_text = clean_prompt_text(d.directive_text)
                                 draft_dict, dry_errs = _try_validate_draft(d)
+                                state = (d, cleaned_text, draft_dict, dry_errs)
+                                if not dry_errs or guard.observe("; ".join(dry_errs), candidate=state):
+                                    best_state = state
+                                else:  # regressed: the next round (and the result) continue from the best draft
+                                    d, cleaned_text, draft_dict, dry_errs = best_state
+                                    out = out.model_copy(update={"directive": d})
                         except Exception:
                             break
+                    d, cleaned_text, draft_dict, dry_errs = best_state if dry_errs else (d, cleaned_text, draft_dict, dry_errs)
                     if dry_errs:
                         warnings.extend(dry_errs[:4])
                         hard_errors = list(dry_errs) if draft_dict is None else []
 
                 if delegated or hard_errors:
-                    fixed = "; ".join(f"{c.name} = {c.value:g} {c.unit_expr}" for c in d.constants)
+                    fixed = "; ".join(f"{c.name} = {c.value:g}" + (f" {c.unit_expr}" if str(c.unit_expr).strip() not in ("", "1") else "")
+                                      for c in d.constants)
                     if fixed and fixed not in cleaned_text:
                         appendix = "\n\nFixed constants (SI): " + fixed + "."
                         cleaned_text = cleaned_text[:max(0, 3300 - len(appendix))].rstrip() + appendix

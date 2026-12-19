@@ -42,6 +42,7 @@ from .loop_recovery import INFEASIBILITY_INTENT, LoopController, RecoveryPlan
 from .bottleneck import Bottleneck, certified_front, phase_for, rank_bottlenecks
 from .bound_claim import build_bound_form
 from .cycle_brief import build_brief
+from .diagnostics import prefix_code, truncate_words
 from .form_projection import binding_from_inventory, pinned_parameter_diagnostic, preflight_form
 from .direct_definition import build_definition_sweep_form, definition_component_id
 from .widened_recert import widen_form_to_child_box
@@ -910,7 +911,7 @@ class ArtifaxFSM:
             self.diagnostic("PROPOSAL_BLOCKED", {"code": blocked.code, "detail": blocked.detail})
             if blocked.code == "DUPLICATE_PROPOSAL_FINGERPRINT":
                 self.ctx["duplicate_cycles"].append(self.cycle_id)
-            self.ctx["exclusion_cards"].append(f"{blocked.code}: {blocked.detail}"[:300])
+            self.ctx["exclusion_cards"].append(truncate_words(prefix_code(blocked.code, blocked.detail), 300))
             if self.ctx["dedup_hits"] >= 2:
                 self.record.outcome = blocked.code
                 return "EVALUATE_TERMINATION"

@@ -13,6 +13,7 @@ from typing import Any
 
 from ..schemas.system_ir import SystemModelIR
 from .cargo_driver import run_simulator
+from .domain_sampler import port_scale
 from .py_oracle import run_oracle
 
 __all__ = ["SplitMix64", "sample_points", "port_tolerances", "compare", "differential_check", "DifferentialReport",
@@ -80,17 +81,26 @@ class DifferentialReport:
         return {**asdict(self), "passed": self.passed, "max_rel_err": self.max_rel_err}
 
 
-def _err(a: Any, b: Any) -> float:
+def _err(a: Any, b: Any, scale: float = 1.0) -> float:
+    """Mixed absolute/relative difference. `scale` is the port's own characteristic magnitude: the absolute floor is
+    min(1, scale), so a port that is O(1) or larger is compared exactly as before while a micro-scale port (1e-24) is no
+    longer trivially "equal" to anything below 1e-11."""
     if a is None or b is None:
         return 0.0 if a is None and b is None else math.inf
     a, b = float(a), float(b)
-    return abs(a - b) / max(1.0, abs(a), abs(b))
+    return abs(a - b) / max(min(1.0, scale), abs(a), abs(b))
 
 
 def compare(ir: SystemModelIR, native: list[dict], oracle: list[dict]) -> DifferentialReport:
     tol = port_tolerances(ir)
     obj_src = {w.dst_port: w.src_component for w in ir.wires if w.dst_component.startswith("$")}
     rep = DifferentialReport(points=len(native), status_parity=0)
+    scales: dict[str, list[float]] = {}
+    for r in (*native, *oracle):  # per-key magnitude over every point of both sides (scale-invariant floor)
+        for tbl in ("ports", "objectives", "constraints", "slacks", "thresholds"):
+            for k, v in (r.get(tbl) or {}).items():
+                if v is not None:
+                    scales.setdefault(f"{tbl}.{k}", []).append(float(v))
     for i, (rn, ro) in enumerate(zip(native, oracle)):
         if rn["status"] == ro["status"]:
             rep.status_parity += 1
@@ -102,7 +112,7 @@ def compare(ir: SystemModelIR, native: list[dict], oracle: list[dict]) -> Differ
             keyed += [(f"{group}.{k}", rn[group].get(k), ro[group].get(k), tol.get(obj_src.get(k, ""), TOL_COUPLED))
                       for k in sorted(set(rn[group]) | set(ro[group]))]
         for key, a, b, t in keyed:
-            e = _err(a, b)
+            e = _err(a, b, port_scale(scales.get(key, ())))
             if t == TOL_ALGEBRAIC:
                 rep.max_err_algebraic = max(rep.max_err_algebraic, e)
             else:

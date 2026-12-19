@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping
 from ..schemas.budget import BudgetLimits, ModelPricingRate
 from ..schemas.errors import TERMINAL_VERDICT_EXIT, ConfigError, ExitCode, IntegrityError
 from . import ART, DB_NAME, LEDGER_NAME
+from ..control.capability_preflight import blocking_findings, ranked_hints
 from .assemble import assemble_fsm
 from .lock import check_numeric_fidelity, draft_to_task_spec, placeholder_constants
 from .lock_domain import check_domain_wellposedness, domain_diagnostic, rename_reserved_symbols, repair_auxiliary_bounds
@@ -322,6 +323,12 @@ def start_run(
                         return f"{exc.code}: {exc.message}"
                     except ValueError as exc:
                         return str(exc)[:300]
+                    # zero-token capability preflight: an operator outside the live registry (or an indexed sum) in a locked formula
+                    # is refused HERE with ranked guidance instead of burning Falsum cycles on a law that cannot certify
+                    found = [f for x in (*d.objectives, *d.constraints) for f in blocking_findings(x.definition_expr or "")]
+                    found += [f for g in d.governing_equations for f in (*blocking_findings(g.lhs_expr), *blocking_findings(g.rhs_expr))]
+                    if found:
+                        return "LOCK_UNSUPPORTED_OPERATOR: " + " | ".join(ranked_hints(found))
                     lost = check_numeric_fidelity(d, goal)
                     if lost:
                         return ("LOCK_NUMERIC_FIDELITY: these numbers from the goal are missing or changed in the lock: "

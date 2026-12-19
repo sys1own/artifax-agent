@@ -38,6 +38,7 @@ from hypo_verify.llm.telemetry import llm_call_context
 from ..governance import provider_errors as _pe
 from ..schemas.errors import ConfigError
 from ..falsum_seam.client import MODE_A_FALLBACK_MAX_TOKENS
+from .repair_guard import CALL1_EMPTY_REASONING, COMPACT_RETRY_DIRECTIVE, RepairGuard
 from .form_projection import (
     MODE_B_TARGETS, binding_from_inventory, diagnostic_fields, disambiguate_case_collisions, expected_schema_version, form_guidance, preflight_form,
     render_repair_feedback, target_schema,
@@ -366,6 +367,7 @@ class OuterLLMAgent:
         error = ""
         validation_error = ""
         draft_inventory = ""
+        guard = RepairGuard()   # monotonic repair: a retry that regresses is rolled back to the best attempt's feedback
         attempts = max_attempts or MAX_TRANSLATION_ATTEMPTS
         for attempt in range(1, attempts + 1):
             if attempt > 1 and step == "INIT_LOCK":
@@ -381,12 +383,16 @@ class OuterLLMAgent:
                                          model.__name__))
             if not res.ok or res.parsed is None:
                 error = res.error or "no JSON object"
+                if not guard.observe(error, context=draft_inventory):
+                    error, draft_inventory = self._rollback(step, guard, attempt)
                 continue
             parsed, normalized = normalize_cosmetic_slugs(model.__name__, res.parsed)
             try:
                 obj = model.model_validate(parsed)
             except ValidationError as exc:
                 error = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()[:6])
+                if not guard.observe(error, context=draft_inventory):
+                    error, draft_inventory = self._rollback(step, guard, attempt)
                 continue
             if repair is not None:
                 repaired = repair(obj)
@@ -405,6 +411,10 @@ class OuterLLMAgent:
                     draft_inventory = "\nPrevious draft symbol/unit inventory (subject to correction): " + json.dumps(
                         symbol_units, sort_keys=True,
                     )
+                if not guard.observe(error, candidate="V", context=draft_inventory):
+                    error, draft_inventory = self._rollback(step, guard, attempt)
+                    if guard.best is not None and guard.best.candidate == "V":
+                        validation_error = error
                 continue
             self._emit("TRANSLATION", {"step": step, "schema": model.__name__, "attempt": attempt,
                                        "tier_used": res.tier_used, "parsed": obj.model_dump(mode="json"),
@@ -416,12 +426,25 @@ class OuterLLMAgent:
         code = validation_error.partition(":")[0] if step == "INIT_LOCK" else ""
         raise TranslationFailed(step, error, code=code)
 
+    def _rollback(self, step: str, guard: RepairGuard, attempt: int) -> tuple[str, str]:
+        """Attempt `attempt` regressed (more/worse errors than the best so far): the next prompt carries the best attempt's
+        feedback instead, on the record."""
+        err, ctx = guard.feedback()
+        self._emit("REPAIR_ROLLBACK", {"step": step, "attempt": attempt, "best_attempt": guard.best.index if guard.best else 0,
+                                       "best_score": guard.best.score if guard.best else 0})
+        return err, ctx
+
     def two_stage(self, step: str, brief: str, model: type[M], inventory: Mapping[str, Any], *, cycle_id: int,
                   validate: Callable[[M], str | None] | None = None, max_attempts: int | None = None,
                   guidance: str = "", repair: Callable[[M], M] | None = None) -> tuple[M, ReasoningArtifact]:
         art = self.reason(step, brief, cycle_id=cycle_id)
         if not art.text:
-            raise TranslationFailed(step, "reasoning call returned no text")
+            # Call 1 spent its budget without a final answer (empty `content`): a Call-1 failure, never a Call-2 parse failure.
+            # One bounded compact retry; if that is empty too, fail with the Call-1 code.
+            self._emit(CALL1_EMPTY_REASONING, {"step": step, "output_tokens": art.output_tokens, "action": "bounded_compact_retry"})
+            art = self.reason(step, brief + COMPACT_RETRY_DIRECTIVE, cycle_id=cycle_id)
+            if not art.text:
+                raise TranslationFailed(step, f"reasoning call returned no text [{CALL1_EMPTY_REASONING}]")
         return self.translate(step, art.text, model, inventory, cycle_id=cycle_id, validate=validate,
                               max_attempts=max_attempts, guidance=guidance, repair=repair), art
 

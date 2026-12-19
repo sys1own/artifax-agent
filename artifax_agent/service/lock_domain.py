@@ -28,6 +28,7 @@ from typing import Any, Mapping
 
 from ..composition.rhs_expr import RhsError, eval_rhs_ast, rhs_ast, rhs_symbols
 from ..control.direct_definition import _definitions
+from ..control.input_normalizer import normalize_thousands
 from ..control.implicit_binding import _inline
 
 __all__ = ["RESERVED_SYMBOLS", "rename_reserved_symbols", "DomainIssue", "DomainReport", "stated_endpoints", "check_domain_wellposedness", "domain_diagnostic",
@@ -82,7 +83,7 @@ def _unit_scale(unit: str | None) -> float:
 def _goal_numbers(goal_text: str) -> list[float]:
     from .lock import _normalize_scientific_notation, _normalize_text_units
 
-    text = "\n".join(re.sub(r"^\s*\(?\d+[.)]\s", "", ln) for ln in (goal_text or "").splitlines())
+    text = "\n".join(re.sub(r"^\s*\(?\d+[.)]\s", "", ln) for ln in normalize_thousands(goal_text or "").splitlines())
     text = _normalize_text_units(_normalize_scientific_notation(text))
     out: list[float] = []
     for m in _NUM_RE.finditer(text):
@@ -113,7 +114,7 @@ def _clause_endpoints(dvs: list[Any], goal_text: str) -> dict[str, set[str]]:
         c = by_canon.get(_canon(sym), [])
         return c[0] if len(c) == 1 else None
 
-    text = _normalize_bound_text("\n".join(re.sub(r"^\s*\(?\d+[.)]\s", "", ln) for ln in (goal_text or "").splitlines()))
+    text = _normalize_bound_text("\n".join(re.sub(r"^\s*\(?\d+[.)]\s", "", ln) for ln in normalize_thousands(goal_text or "").splitlines()))
     hits: dict[str, set[str]] = {}
 
     def mark(d: Any, values: list[float], units: list[str | None]) -> None:
@@ -525,3 +526,39 @@ def rename_reserved_symbols(draft: Any) -> tuple[Any, dict[str, str]]:
         return node
 
     return type(draft).model_validate(walk(data)), mapping
+
+
+def constraint_evidence(task: Any, *, limit: int = 4) -> list[str]:
+    """Zero-LLM numbers behind an infeasibility: for each constraint with a locked definition and a numeric threshold, the range
+    its metric takes over the design box (corner/midpoint grid) against the threshold. A metric that is CONSTANT on the box
+    (a definition free of every design variable) is named as such, because no search can ever move it."""
+    try:
+        defs = _definitions(task)
+        dvs = _dvs(task)
+        names = [str(d.name) for d in dvs]
+        keep = set(names) | set(_constants(task))
+        consts = {**_BUILTINS, **_constants(task)}
+        bounds = {str(d.name): (float(d.lo), float(d.hi)) for d in dvs}
+        points = _grid(_axes(dvs, bounds, set()))
+    except Exception:  # noqa: BLE001 - evidence is advisory; it must never block planning
+        return []
+    out: list[str] = []
+    for k in getattr(task, "constraints", ()) or ():
+        if getattr(k, "threshold", None) is None:
+            continue
+        port = str(k.metric_port).rsplit(".", 1)[-1]
+        r = _resolve(port, defs, keep) if port in names else (_resolve(defs[port][0], defs, keep, skip=port) if port in defs else None)
+        if r is None:
+            continue
+        try:
+            vals = [v for v in (eval_rhs_ast(r[1], {**consts, **p}) for p in points) if math.isfinite(v)]
+        except Exception:  # noqa: BLE001
+            continue
+        if not vals:
+            continue
+        lo, hi = min(vals), max(vals)
+        depends = bool(rhs_symbols_of(r[1]) & set(names))
+        shape = (f"is the constant {lo:.6g} on the whole box (no design variable moves it)" if not depends or lo == hi
+                 else f"spans [{lo:.6g}, {hi:.6g}] over the box")
+        out.append(f"{port} {shape} but must satisfy {k.comparator} {float(k.threshold):.6g}")
+    return out[:limit]
