@@ -32,7 +32,7 @@ def normalize_thousands(text: str) -> str:
     return _THOUSANDS.sub(lambda m: m.group(0).replace(",", ""), text)
 
 
-MODE_A_FALLBACK_MAX_TOKENS = 22_000
+MODE_A_FALLBACK_MAX_TOKENS = 36_000
 
 
 class FalsumSeam:

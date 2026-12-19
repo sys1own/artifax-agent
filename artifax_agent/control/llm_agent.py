@@ -50,7 +50,8 @@ from ..schemas.llm_io import (
 __all__ = ["TierConfig", "resolve_tier_config", "OuterLLMAgent", "TranslationFailed", "MAX_BRIEF_TOKENS",
            "REASONING_MAX_OUTPUT_TOKENS", "CONTINUATION_MAX_OUTPUT_TOKENS", "INIT_LOCK_TRANSLATION_ATTEMPTS",
            "TRANSLATION_STAGE", "PROJECTION_STAGE", "MAX_PROJECTION_ATTEMPTS", "HYPOTHESIS_TRANSLATION_ATTEMPTS",
-           "disambiguate_candidate_id", "hypothesis_guidance", "MODE_A_FALLBACK_AFTER", "MODE_A_MAX_PER_BOTTLENECK"]
+           "disambiguate_candidate_id", "hypothesis_guidance", "MODE_A_FALLBACK_AFTER", "MODE_A_MAX_PER_BOTTLENECK",
+           "MODE_A_COOLDOWN_CYCLES"]
 
 M = TypeVar("M", bound=BaseModel)
 FORM_SCHEMA_NAME = "TargetForm"
@@ -71,8 +72,9 @@ _DIRECT_LOCK_CONSTRAINTS = (
     "declared SI dimension and scale, with dimensional literals referenced by locked constant name."
 )
 MAX_PROJECTION_ATTEMPTS = 4
-MODE_A_FALLBACK_AFTER = 2  # exhausted Mode B projections on one (target, bottleneck) before Mode A is armed (sticky)
+MODE_A_FALLBACK_AFTER = 2  # exhausted Mode B projections on one (target, bottleneck) before a per-cycle Mode A fallback
 MODE_A_MAX_PER_BOTTLENECK = 3  # Mode A fallbacks spent on one (target, bottleneck); a repeated brief is never re-spent
+MODE_A_COOLDOWN_CYCLES = 3
 NL_BRIEF_TRANSLATION_TOKENS = 3000  # worst-case tokens of the Flash call that writes the Mode A brief when none exists
 DEFAULT_PROJECTION_ATTEMPT_TOKENS = 7000  # planning estimate of one Flash projection attempt before any was measured
 PROJECTION_MEMORY_PER_KEY = 3  # failure fingerprints of earlier cycles shown to the next projection (bounded)
@@ -102,7 +104,8 @@ def hypothesis_guidance(inventory: Mapping[str, Any]) -> str:
         f"- ALREADY TAKEN component ids (DO NOT REUSE as candidate_component_id; mention one only in "
         f"supersedes_component_id when you intentionally supersede that component): {json.dumps(taken)}.\n"
         "- candidate_component_id must be a NEW id that is not in that list.\n"
-        "- addresses_bottleneck_id must be copied verbatim from bottleneck_ids; leave structured_target_form null.")
+        "- addresses_bottleneck_id must be copied verbatim from bottleneck_ids; leave structured_target_form null.\n"
+        "- Factor correlated denominator subtractions A(x) - B(x) into sums/products of manifestly positive terms.")
 
 
 def disambiguate_candidate_id(proposal: HypothesisProposal, taken: set[str] | frozenset[str], cycle_id: int,
@@ -126,10 +129,12 @@ class TranslationFailed(Exception):
     """`fingerprint`: compact, bounded structured memory of the failure (verifier code, offending entry/expression), never
     model prose; the control loop stores it in the next cycle's brief so the identical invalid form is not re-proposed."""
 
-    def __init__(self, step: str, error: str, *, fingerprint: str = "", code: str = "") -> None:
+    def __init__(self, step: str, error: str, *, fingerprint: str = "", code: str = "",
+                 diagnostic_payload: Mapping[str, Any] | None = None) -> None:
         super().__init__(f"{step}: {error}")
         self.step, self.error, self.fingerprint, self.code = step, error, fingerprint, code
         self.proposal: dict[str, Any] | None = None
+        self.diagnostic_payload = dict(diagnostic_payload or {})
 
 
 @dataclass(frozen=True)
@@ -212,14 +217,15 @@ class OuterLLMAgent:
     cancel_check: Callable[[], str | None] | None = None
     mode_a_attempts: dict[str, list[str]] = field(default_factory=dict)  # (target:bottleneck) -> Mode A brief fingerprints spent
     projection_memory: dict[str, list[str]] = field(default_factory=dict)  # (target:bottleneck) -> failure fingerprints
+    mode_a_cooldown: dict[str, int] = field(default_factory=dict)  # (target:bottleneck) -> last inclusive cooldown cycle
 
     # --------------------------------------------------------------------------- deterministic Mode B -> Mode A state
     def export_mode_state(self) -> dict[str, Any]:
-        """JSON-able escalation state (failure counts, Mode A attempts, failure fingerprints): the control loop persists it
-        in the run context so the fallback is deterministic across cycles and across a crash/resume."""
+        """JSON-able escalation state: the control loop persists counts, attempts, fingerprints, and cooldowns in context."""
         return {"projection_failures": dict(self.projection_failures),
                 "mode_a_attempts": {k: list(v) for k, v in self.mode_a_attempts.items()},
-                "projection_memory": {k: list(v) for k, v in self.projection_memory.items()}}
+                "projection_memory": {k: list(v) for k, v in self.projection_memory.items()},
+                "mode_a_cooldown": dict(self.mode_a_cooldown)}
 
     def load_mode_state(self, state: Mapping[str, Any] | None) -> None:
         if not state:
@@ -227,11 +233,16 @@ class OuterLLMAgent:
         self.projection_failures = {str(k): int(v) for k, v in (state.get("projection_failures") or {}).items()}
         self.mode_a_attempts = {str(k): [str(x) for x in v] for k, v in (state.get("mode_a_attempts") or {}).items()}
         self.projection_memory = {str(k): [str(x) for x in v] for k, v in (state.get("projection_memory") or {}).items()}
+        self.mode_a_cooldown = {str(k): int(v) for k, v in (state.get("mode_a_cooldown") or {}).items()}
+
+    def cool_down_mode_a(self, proposal: HypothesisProposal, cycle_id: int) -> None:
+        """Pause the prose fallback for this bottleneck through the configured inclusive cycle window."""
+        key = self._mode_key(proposal)
+        self.mode_a_cooldown[key] = int(cycle_id) + MODE_A_COOLDOWN_CYCLES
 
     @staticmethod
     def _mode_key(proposal: HypothesisProposal) -> str:
-        """(target, bottleneck): stable across cycles. The v1.6 key used the subsystem tag, which the reasoning tier renames
-        every cycle, so the failure count reset after each fallback and Mode A fired only on alternate cycles."""
+        """(target, bottleneck): stable across cycles and independent of model-chosen component/subsystem labels."""
         return f"{proposal.falsum_target_id}:{proposal.addresses_bottleneck_id or proposal.target_subsystem}"
 
     def _cycle_headroom(self, cycle_id: int) -> int | None:
@@ -486,60 +497,62 @@ class OuterLLMAgent:
         was_mode_a = proposal.falsum_mode == "MODE_A_NL"
         if was_mode_a and proposal.falsum_target_id not in MODE_B_TARGETS:
             return proposal  # no structured form exists for this target: prose verification is the only route
-        # A claim whose target has a structured form is verified there (zero verifier tokens) even when the translator
-        # chose prose: the dry-compile-gated projection decides, and a failed projection degrades back to the prose claim.
-        if was_mode_a and not proposal.nl_hypothesis_brief:
-            return proposal
+        # Structured targets always preflight/project through Mode B first, even when the prose brief must be generated
+        # only if the deterministic fallback is later selected.
         form = proposal.structured_target_form if not was_mode_a else None
         initial_problem = None
         if form is not None:
             initial_problem = preflight_form(form, target_id=proposal.falsum_target_id, deep=True,
                                              refutation_ok=True, binding=binding_from_inventory(inventory))
             if initial_problem is None:
+                getattr(self, "mode_a_cooldown", {}).pop(self._mode_key(proposal), None)
                 return proposal  # the translation already produced a form that dry-compiles: no extra call
         key = self._mode_key(proposal)
-        refused_armed = False
-        if self.projection_failures.get(key, 0) >= MODE_A_FALLBACK_AFTER:
-            # Armed: Mode B already exhausted its local retries on this bottleneck in earlier cycles. Skip the doomed Flash
-            # projection (it only burns the cycle's token headroom) and escalate to Mode A at once, unless a guard refuses it.
-            fallback = self._mode_a_fallback(proposal, art.text, inventory, key, cycle_id, armed=True)
-            if fallback is not None:
-                return fallback
-            refused_armed = True  # a guard said no this cycle: do not ask (or spend a brief translation) a second time
         try:
             form = self.project_target_form(
                 art.text, proposal.falsum_target_id, inventory, cycle_id=cycle_id,
                 reserve_tokens=MODE_A_FALLBACK_MAX_TOKENS if self.projection_failures.get(key, 0) + 1 >= MODE_A_FALLBACK_AFTER
                 and proposal.falsum_target_id in MODE_B_TARGETS else 0,
-                avoid=tuple(self.projection_memory.get(key, ())), initial_problem=initial_problem, initial_form=form)
+                avoid=tuple(self.projection_memory.get(key, ())), initial_problem=initial_problem, initial_form=form,
+                emit_failure=False)
         except TranslationFailed as exc:
-            # The prose route costs an order of magnitude more verifier tokens than a structured retry, so it is the fallback
-            # only for a bottleneck whose structured projection already failed MODE_A_FALLBACK_AFTER times (the first
-            # failure ends the cycle cheaply and the compiler diagnostics steer the next proposal). The count is keyed by
-            # (target, bottleneck), never by component id or subsystem tag (the reasoning tier invents a fresh one every
-            # cycle) and is NEVER reset by a fallback: v1.6 reset it to 0, so Mode A fired on alternate cycles only.
+            # Projection failures persist by (target, bottleneck), never by the component id or subsystem tag.
             self.projection_failures[key] = self.projection_failures.get(key, 0) + 1
             if exc.fingerprint:
                 mem = [m for m in self.projection_memory.get(key, []) if m != exc.fingerprint]
                 self.projection_memory[key] = (mem + [exc.fingerprint])[-PROJECTION_MEMORY_PER_KEY:]
-            if self.projection_failures[key] >= MODE_A_FALLBACK_AFTER and not refused_armed:
-                fallback = self._mode_a_fallback(proposal, art.text, inventory, key, cycle_id, armed=False)
-                if fallback is not None:
-                    return fallback
+            fallback = None
+            if self.projection_failures[key] >= MODE_A_FALLBACK_AFTER:
+                fallback = self._mode_a_fallback(proposal, art.text, inventory, key, cycle_id)
             exc.proposal = {"mode": "MODE_B_STRUCTURED", "intent": proposal.hypothesis_intent,
                             "target_id": proposal.falsum_target_id, "bottleneck": proposal.addresses_bottleneck_id}
+            payload = dict(getattr(exc, "diagnostic_payload", {}) or {})
+            payload["mode_a_fallback"] = fallback is not None
+            self._emit("TRANSLATION_FAILED", payload)
+            if fallback is not None:
+                self._emit("MODE_B_FALLBACK_MODE_A", {"target": proposal.falsum_target_id, "key": key,
+                                                      "attempt": len(self.mode_a_attempts.get(key, ()))})
+                return fallback
             raise
         self.projection_failures.pop(key, None)
         self.projection_memory.pop(key, None)
+        getattr(self, "mode_a_cooldown", {}).pop(key, None)
         return proposal.model_copy(update={"falsum_mode": "MODE_B_STRUCTURED", "structured_target_form": form})
 
     def _mode_a_fallback(self, proposal: HypothesisProposal, reasoning_text: str, inventory: Mapping[str, Any], key: str,
-                         cycle_id: int, *, armed: bool) -> HypothesisProposal | None:
+                         cycle_id: int) -> HypothesisProposal | None:
         """Deterministic Mode B -> Mode A escalation, or None when a guard refuses it (the caller then keeps Mode B).
 
-        Guards (each emits MODE_A_FALLBACK_SKIPPED with its reason): the prose brief was already spent on this bottleneck
-        (never repeat an identical Mode A attempt), MODE_A_MAX_PER_BOTTLENECK reached, or the cycle does not have the token
-        headroom Mode A needs (it would abort mid-pipeline with the per-cycle cap; BudgetGovernor enforcement is unchanged)."""
+        Guards (each emits MODE_A_FALLBACK_SKIPPED with its reason): an active token-cap cooldown, a prose brief already
+        spent on this bottleneck, MODE_A_MAX_PER_BOTTLENECK, or insufficient cycle headroom. BudgetGovernor enforcement
+        remains authoritative."""
+        cooldown_until = getattr(self, "mode_a_cooldown", {}).get(key)
+        if cooldown_until is not None:
+            if cycle_id <= cooldown_until:
+                self._emit("MODE_A_FALLBACK_SKIPPED", {"target": proposal.falsum_target_id, "key": key,
+                                                       "reason": "COOLDOWN"})
+                return None
+            getattr(self, "mode_a_cooldown", {}).pop(key, None)
         spent = self.mode_a_attempts.setdefault(key, [])
         if len(spent) >= MODE_A_MAX_PER_BOTTLENECK:
             self._emit("MODE_A_FALLBACK_SKIPPED", {"target": proposal.falsum_target_id, "key": key, "reason": "MAX_ATTEMPTS"})
@@ -564,8 +577,6 @@ class OuterLLMAgent:
             self._emit("MODE_A_FALLBACK_SKIPPED", {"target": proposal.falsum_target_id, "key": key, "reason": "DUPLICATE_BRIEF"})
             return None
         spent.append(fp)
-        self._emit("MODE_B_FALLBACK_MODE_A", {"target": proposal.falsum_target_id, "key": key, "armed": armed,
-                                              "attempt": len(spent)})
         return proposal.model_copy(update={"falsum_mode": "MODE_A_NL", "structured_target_form": None,
                                            "nl_hypothesis_brief": brief_text})
 
@@ -591,7 +602,8 @@ class OuterLLMAgent:
     # ------------------------------------------------------------------------- Call 2 (Mode B target-form projection)
     def project_target_form(self, reasoning_text: str, target_id: str, inventory: Mapping[str, Any], *,
                             cycle_id: int, reserve_tokens: int = 0, avoid: tuple[str, ...] = (),
-                            initial_problem: str | None = None, initial_form: dict[str, Any] | None = None) -> dict[str, Any]:
+                            initial_problem: str | None = None, initial_form: dict[str, Any] | None = None,
+                            emit_failure: bool = True) -> dict[str, Any]:
         """Fast-tier projection of the engineer's derivation into Falsum's target-conditioned micro-schema.
 
         Each attempt is gated by the zero-token deterministic dry compile (`preflight_form`: the same lifters, assembler,
@@ -671,12 +683,16 @@ class OuterLLMAgent:
                                                  "form": form})
             return form
         fields = diagnostic_fields(problem) if problem else {"code": "E_SCHEMA" if error else "", "field": "", "expression": "",
-                                                              "hint": ""}
+                                                              "hint": "", "diagnosis": ""}
         fingerprint = (problem.fingerprint() if problem is not None and hasattr(problem, "fingerprint")
                        else " ".join(" ".join(x for x in (fields["code"], fields["field"], fields["expression"]) if x).split()))
-        self._emit("TRANSLATION_FAILED", {"step": "PROJECT_TARGET_FORM", "schema": version, "error": error,
-                                          "error_code": fields["code"], "error_class": "VERIFIER_PREFLIGHT" if problem else "SCHEMA"})
-        raise TranslationFailed("PROJECT_TARGET_FORM", error, fingerprint=fingerprint[:170], code=fields["code"])
+        payload = {"step": "PROJECT_TARGET_FORM", "schema": version, "error": error,
+                   "error_code": fields["code"], "error_class": "VERIFIER_PREFLIGHT" if problem else "SCHEMA",
+                   "diagnosis": fields["diagnosis"]}
+        if emit_failure:
+            self._emit("TRANSLATION_FAILED", payload)
+        raise TranslationFailed("PROJECT_TARGET_FORM", error, fingerprint=fingerprint[:170], code=fields["code"],
+                                diagnostic_payload=payload)
 
     def reconcile_contradiction(self, brief: str, inventory: Mapping[str, Any], *, cycle_id: int,
                                 validate=None) -> AssumptionReconciliation:

@@ -96,6 +96,10 @@ def halt_reason(history: Sequence[Mapping[str, Any]], rung_log: Sequence[Mapping
     if classes and n_proj * 2 > len(classes):
         return (f"schema/projection exhaustion: {n_proj} of the last {len(classes)} non-progress cycles never produced a "
                 f"verifier-compilable form ({', '.join(sorted(set(classes)))}); not a physics dead end; {ladder}")
+    non_physics = set(_PROJECTION_CLASSES) | {"FALSUM_CYCLE_TOKEN_CAP", "CYCLE_TOKEN_CAP"}
+    if classes and all(is_projection_failure(cls) or cls in non_physics for cls in classes):
+        return (f"verification/projection stall: none of the last {len(classes)} non-progress cycles reached a physics "
+                f"verdict ({', '.join(sorted(set(classes)))}); not a physics dead end; {ladder}")
     return (f"physics stagnation: no certified progress across the open bottlenecks after {ladder} "
             f"({', '.join(sorted(set(classes))) or 'no outcome'})")
 
@@ -276,14 +280,25 @@ class LoopController:
                     "now: certify one new law that produces a missing quantity of the top bottleneck "
                     "(NEW_SUBSYSTEM_MODEL).")
         elif plan.pivot == "REMEDIATE":
-            body = ("DO NOT REPEAT the failing pattern named above. Fix exactly that root cause: every dimensional fixed "
-                    "parameter must be a locked constant (exact name and value) or a design variable, otherwise declare it a "
-                    "searched input wired from a certified upstream output, or write a dimensionless number as a literal. "
-                    + valid)
+            if plan.failure_class in ("FALSUM_CYCLE_TOKEN_CAP", "CYCLE_TOKEN_CAP"):
+                body = ("The prose (Mode A) route hit its token cap and is on cooldown for this bottleneck — DO NOT choose "
+                        "MODE_A_NL; use MODE_B_STRUCTURED (zero verifier tokens) with every denominator written as a "
+                        "sum/product of strictly positive terms (factor A(x) - B(x)). " + valid)
+            else:
+                body = ("DO NOT REPEAT the failing pattern named above. Fix exactly that root cause: every dimensional fixed "
+                        "parameter must be a locked constant (exact name and value) or a design variable, otherwise declare it a "
+                        "searched input wired from a certified upstream output, or write a dimensionless number as a literal. "
+                        + valid)
         elif plan.pivot == "DECOMPOSE":
-            body = ("The same formulation keeps failing: DO NOT re-submit it. Decompose the law: certify ONE simpler "
-                    "auxiliary quantity (fewer than 8 symbols, one physical relation, a different closed-form) as its own "
-                    "component first, then compose the target from its certified output next cycle. " + valid)
+            if plan.failure_class in ("FALSUM_CYCLE_TOKEN_CAP", "CYCLE_TOKEN_CAP"):
+                body = ("The prose (Mode A) route hit its token cap and is on cooldown for this bottleneck — DO NOT choose "
+                        "MODE_A_NL; use MODE_B_STRUCTURED (zero verifier tokens) with every denominator written as a "
+                        "sum/product of strictly positive terms (factor A(x) - B(x)), or DECOMPOSE: certify ONE simpler "
+                        "intermediate quantity first in MODE_B_STRUCTURED. " + valid)
+            else:
+                body = ("The same formulation keeps failing: DO NOT re-submit it. Decompose the law: certify ONE simpler "
+                        "auxiliary quantity (fewer than 8 symbols, one physical relation, a different closed-form) as its own "
+                        "component first, then compose the target from its certified output next cycle. " + valid)
         elif plan.pivot == "ROTATE":
             body = (f"{plan.bottleneck_id} is stalled; work on {plan.focus_bottleneck_id} this cycle (its certified output "
                     f"may supply the ports {plan.bottleneck_id} needs). {plan.bottleneck_id} returns afterwards. " + valid)

@@ -25,7 +25,7 @@ from ..falsum_seam.client import FalsumSeamProtocol
 from ..falsum_seam.grounding import build_grounding
 from ..governance.budget_governor import BudgetGovernor
 from ..governance.refutation_ledger import RefutationLedger, claim_family, proposal_fingerprint
-from ..schemas.errors import ConsistencyGateError, IntegrityError, ToolchainError, VaultAdmissionError
+from ..schemas.errors import ConsistencyGateError, IntegrityError, ToolchainError, VaultAdmissionError, clip_text
 from ..schemas.falsum_envelope import BudgetExceededAbort, FalsumOutcomeEnvelope, FalsumVerdict
 from ..schemas.llm_io import (
     AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, WiringIntent, normalize_slug,
@@ -644,7 +644,8 @@ class ArtifaxFSM:
         self._store_certificate(cert)
         return True
 
-    _CODE_RE = re.compile(r"\b((?:E|L\d|CLAIM|ORACLE|DERIVED|PLANNING|VAULT|FALSUM|TASK)_[A-Z0-9_]{3,}|IDENTIFIABILITY_FAILED"
+    _CODE_RE = re.compile(r"\b((?:E|L\d|CLAIM|ORACLE|DERIVED|PLANNING|VAULT|FALSUM|TASK)_[A-Z0-9_]{3,}|"
+                          r"INTERVAL_DEPENDENCY_OVERAPPROXIMATION|DENOMINATOR_POLE|IDENTIFIABILITY_FAILED"
                           r"|TOO_MANY_SLOTS|TAUTOLOGICAL_TARGET|NEEDS_CLARIFICATION)\b")
 
     def _store_mode_state(self) -> None:
@@ -672,10 +673,10 @@ class ArtifaxFSM:
         brief so the reasoning tier does not re-propose what was just refused (audit v1 P1-1: A4a repeated one doomed
         proposal in 3 of 3 cycles)."""
         codes = list(dict.fromkeys(self._CODE_RE.findall(detail)))[:3]
-        entry = f"c{self.cycle_id} {code}" + (f" [{', '.join(codes)}]" if codes else "") + f": {' '.join(detail.split())[:170]}"
+        entry = f"c{self.cycle_id} {code}" + (f" [{', '.join(codes)}]" if codes else "") + f": {' '.join(detail.split())[:260]}"
         syms = [str(x) for x in symbols][:6]
         if syms:   # the exact offending symbol(s) are part of the entry the next brief shows
-            entry = f"c{self.cycle_id} {code} [symbols: {', '.join(syms)}]: {' '.join(detail.split())[:150]}"
+            entry = f"c{self.cycle_id} {code} [symbols: {', '.join(syms)}]: {' '.join(detail.split())[:240]}"
         mem = [m for m in (self.ctx.get("rejection_memory") or []) if m != entry]
         self.ctx["rejection_memory"] = (mem + [entry])[-8:]
         # structured failure memory read by the loop controller (exact gate code + offending symbols of THIS cycle)
@@ -777,7 +778,8 @@ class ArtifaxFSM:
                      "re-derive it), with every parameter value and SI unit, the input box it must hold over, "
                      "and a self-contained claim stating ONE inequality (<= or >=) against a plain numeric bound (never a "
                      "chain a <= x <= b). The claim must be TRUE on the whole box: derive a safe envelope bound from the box "
-                     "corners with margin, never the hard-constraint limit itself. "
+                     "corners with margin, never the hard-constraint limit itself. Factor correlated denominator differences "
+                     "A(x) - B(x) into sums of manifestly positive terms. "
                      "RULES: (1) every dimensional parameter must be a locked constant (use its exact locked name and value) "
                      "or a design variable; never pin an unlocked physical quantity such as a wall temperature, a heat load "
                      "or a fluid property as a fixed number, and never fix an unknown state variable that another law should "
@@ -828,13 +830,16 @@ class ArtifaxFSM:
             self._store_mode_state()
             self.record.outcome = "PROPOSAL_UNTRANSLATABLE"
             self.record.proposal = exc.proposal
-            self.record.notes.append(exc.error[:300])
+            self.record.notes.append(clip_text(exc.error))
             # a projection failure is remembered by its bounded structured fingerprint (verifier code + offending entry and
             # expression), so the next cycle's brief names exactly what not to repeat; any other step keeps its error text
             memo = f"{exc.step} [{exc.fingerprint}]" if exc.fingerprint else f"{exc.step}: {exc.error}"
+            if "INTERVAL_DEPENDENCY_OVERAPPROXIMATION" in exc.error:
+                memo = (f"{memo[:100]}; denominator positive on every sampled point; rewrite A(x)-B(x) as a sum of "
+                        "strictly positive terms (a^n-b^n=(a-b)(…), x_outer=x_inner+delta)")
             self._remember("PROPOSAL_UNTRANSLATABLE", memo)
             self.ctx["recent_inconclusive"] = (self.ctx.get("recent_inconclusive", []) + [
-                f"c{self.cycle_id}:{exc.step} rejected: {(exc.fingerprint or exc.error)[:200]}"])[-4:]
+                f"c{self.cycle_id}:{exc.step} rejected: {clip_text(exc.fingerprint or exc.error, 240)}"])[-4:]
             return "EVALUATE_TERMINATION"
         self._store_mode_state()
         if (proposal.falsum_mode == "MODE_B_STRUCTURED" and proposal.structured_target_form is None
@@ -980,7 +985,20 @@ class ArtifaxFSM:
                 axis, self.gov.denied_axis = self.gov.denied_axis, None
                 self.record.outcome = "FALSUM_CYCLE_TOKEN_CAP"
                 self.record.notes.append(f"verification stopped at the {axis} cap")
-                self._remember("CYCLE_TOKEN_CAP", f"{p.candidate_component_id}: {axis} cap; propose a smaller, simpler claim")
+                if p.falsum_mode == "MODE_A_NL":
+                    cool_down = getattr(getattr(self, "agent", None), "cool_down_mode_a", None)
+                    if callable(cool_down):
+                        cool_down(p, self.cycle_id)
+                    store_mode_state = getattr(self, "_store_mode_state", None)
+                    if callable(store_mode_state):
+                        store_mode_state()
+                    self._remember("CYCLE_TOKEN_CAP", f"{p.candidate_component_id}: {axis} cap in prose (Mode A) "
+                                   "verification; Mode A is on cooldown for this bottleneck: submit a "
+                                   "MODE_B_STRUCTURED form with manifestly positive denominators or certify a simpler "
+                                   "intermediate quantity")
+                else:
+                    self._remember("CYCLE_TOKEN_CAP",
+                                   f"{p.candidate_component_id}: {axis} cap; propose a smaller, simpler claim")
                 return "EVALUATE_TERMINATION"
             raise BudgetExceededAbort("falsum", 0.0, 0.0, "embedded Falsum stopped at the budget cap")
         if p.hypothesis_intent == "CERTIFY_PHYSICAL_UPPER_BOUND" and self.ctx.get("bound_claim"):
@@ -1158,7 +1176,7 @@ class ArtifaxFSM:
                 intent = self.agent.propose_wiring(desc, inv, cycle_id=self.cycle_id, validate=check)
             except TranslationFailed as exc:
                 self.record.outcome = "WIRING_UNRESOLVED"
-                self.record.notes.append(exc.error[:300])
+                self.record.notes.append(clip_text(exc.error))
                 return "EVALUATE_TERMINATION"
             wires = tuple(wires) + tuple(self._wires_from_intent(intent, ir, cand))
         comps = list(ir.components if ir else ()) + [cand]
@@ -1206,7 +1224,7 @@ class ArtifaxFSM:
                 else f"conflicting_old_component_id must be one of {conflicting}")
         except TranslationFailed as exc:
             self.record.outcome = "RECONCILIATION_UNTRANSLATABLE"
-            self.record.notes.append(exc.error[:300])
+            self.record.notes.append(clip_text(exc.error))
             self.record.consistency = self._consistency_summary(out)
             return "EVALUATE_TERMINATION"
         self.diagnostic("RECONCILIATION", rec.model_dump(mode="json"))
@@ -1364,7 +1382,7 @@ class ArtifaxFSM:
             self.record.epistemic_scope = "CONDITIONAL_SHBT_MODEL"
             self.record.shbt_pack_blake3 = self.ctx.get("shbt_pack_blake3")
         verdict, reason = evaluate_termination(st)
-        if verdict is None and self.loop.halt:
+        if self.loop.halt and verdict in (None, "STALLED_CIRCUIT_BREAKER"):
             # rung 4: every recovery rung and every open bottleneck is spent; the reason says whether this was physics
             # stagnation or schema/projection exhaustion (the circuit breaker's own 5-cycle cap is unchanged)
             verdict, reason = "STALLED_CIRCUIT_BREAKER", str(self.loop.halt)

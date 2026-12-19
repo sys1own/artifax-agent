@@ -532,6 +532,13 @@ body[data-rail="expanded"] #rail { display: flex; }
   font-size: 12px;
   font-weight: 600;
 }
+#tag-chip .tag-chip-text {
+  max-width: 240px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 #tag-chip button {
   background: transparent;
   border: none;

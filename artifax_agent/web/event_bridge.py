@@ -287,6 +287,14 @@ async def stream_project_events(
                     sse_id=_cursor(cur_line) if is_last else None,
                 )
             )
+            text = str(fr.data.get("text") or "")
+            if fr.event_type == "log" and fr.data.get("tag") == "tech_spec" and (
+                    text == "Technology specification ready" or text.startswith("Technology specification skipped")):
+                settled, _, _ = _read_budget_and_cycles(ws)
+                if settled is not None:
+                    last_budget = settled
+                    out.append(format_sse(event_type="budget_update", project_id=project_id, run_id=ctx.run_id,
+                                          eid=None, ts=fr.ts, data=settled))
         return out
 
     try:

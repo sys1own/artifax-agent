@@ -157,6 +157,14 @@ def _post_run_tech_spec(ws: Path, db: Any, opts: Any, log: Callable[[str], None]
         pass
 
 
+def _recover_post_run_reservations(fsm: Any, log: Callable[[str], None]) -> None:
+    recover = getattr(getattr(fsm, "gov", None), "recover_orphaned_reservations", None)
+    if callable(recover):
+        promoted = recover()
+        if promoted:
+            log(f"recovered {promoted} post-run reservation(s) as CRASH_CHARGED")
+
+
 def _revise_lock(ws: Path, db: Any, run_id: str, agent: Any, goal: str, parent_spec: Mapping[str, Any],
                  profile: str, epistemic_scope: str, shbt_pack_digest: Any) -> Any:
     """P0-3: Linked Revision lock = parent's sealed TaskSpec + a structured delta (never a re-translation)."""
@@ -428,6 +436,7 @@ def start_run(
                 refresh_documents(ws, db, run_id)
             else:
                 _post_run_tech_spec(ws, db, tech_spec, _log)
+                _recover_post_run_reservations(fsm, _log)
             return _build_outcome(fsm, verdict)
         finally:
             db.close()
@@ -512,6 +521,7 @@ def resume_run(
                 refresh_documents(ws, db, row["run_id"])
             else:
                 _post_run_tech_spec(ws, db, tech_spec, _log)
+                _recover_post_run_reservations(fsm, _log)
             return _build_outcome(fsm, verdict)
         finally:
             db.close()

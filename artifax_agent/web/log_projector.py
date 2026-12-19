@@ -446,7 +446,8 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         subject = _TRANSLATION_SUBJECTS.get(str(line_obj.get("step") or ""), "the model output")
         reason = translation_failure_reason(line_obj.get("error"))
         step = str(line_obj.get("step") or "")
-        tail = "; nothing was verified this cycle" if step in ("PROPOSE_HYPOTHESIS", "PROJECT_TARGET_FORM") else ""
+        tail = ("; nothing was verified this cycle"
+                if step in ("PROPOSE_HYPOTHESIS", "PROJECT_TARGET_FORM") and not line_obj.get("mode_a_fallback") else "")
         return [_log_frame(ts, f"Cycle {cycle} · could not use {subject}: {reason}{tail}", level="warn",
                            phase="propose", cycle=cycle)]
 
@@ -489,7 +490,9 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
 
     if kind == "MODE_A_FALLBACK_SKIPPED":
         why = {"DUPLICATE_BRIEF": "that claim was already tried that way", "MAX_ATTEMPTS": "it was already tried several times",
-               "CYCLE_HEADROOM": "this cycle has no budget left for it"}.get(str(line_obj.get("reason") or ""), "a guard refused it")
+               "CYCLE_HEADROOM": "this cycle has no budget left for it",
+               "COOLDOWN": "the prose route is cooling down after reaching its token cap"}.get(
+                   str(line_obj.get("reason") or ""), "a guard refused it")
         return [_log_frame(ts, f"Skipped the prose verification fallback: {why}", level="info", phase="verify", cycle=cycle)]
 
     if kind == "TARGET_FORM_REPAIR_STOPPED":

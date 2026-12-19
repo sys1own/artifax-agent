@@ -10,7 +10,7 @@ import pytest
 from artifax_agent.control import llm_agent
 from artifax_agent.control.cycle_brief import block_b
 from artifax_agent.control.form_projection import FormDiagnostic, form_guidance, preflight_form, render_repair_feedback
-from artifax_agent.control.fsm import ArtifaxFSM
+from artifax_agent.control.fsm import ArtifaxFSM, CycleRecord
 from artifax_agent.control.llm_agent import MODE_A_MAX_PER_BOTTLENECK, OuterLLMAgent, TierConfig, TranslationFailed
 from artifax_agent.control.termination import TerminationState, evaluate_termination, stall_breakdown_text
 from artifax_agent.schemas.budget import BudgetLimits
@@ -39,12 +39,13 @@ def _hollow_form(t_lo: str, t_hi: str, *, factored: bool, bound: str = "1e12") -
 
 
 # ------------------------------------------------------------- Fix 2: multi-variable rational projection + structured error
-def test_unfactored_cubic_rational_denominator_is_rejected_with_the_offending_entry_and_a_factoring_repair() -> None:
+def test_unfactored_cubic_rational_denominator_is_diagnosed_with_the_offending_entry_and_a_factoring_repair() -> None:
     diag = preflight_form(_hollow_form("0.05", "0.4", factored=False), target_id=SWEEP, deep=True)
     assert isinstance(diag, FormDiagnostic) and diag.code == "DERIVED_DOMAIN_UNBOUNDED"
+    assert diag.diagnosis == "INTERVAL_DEPENDENCY_OVERAPPROXIMATION"
     assert diag.field == "formulas[3].expr" and diag.expression == "(F*L*h/2)/I"
     assert "I = (b*h^3 - b_in*h_in^3)/12" in diag, "the denominator chain behind the quotient is named"
-    assert "PRODUCT of positive factors" in diag and "b*h^3*(1 - X)" in diag
+    assert "INTERVAL_DEPENDENCY_OVERAPPROXIMATION" in diag and "sampled min" in diag and "SUM of strictly positive terms" in diag
     fb = render_repair_feedback(diag)
     assert "ERROR CODE: DERIVED_DOMAIN_UNBOUNDED" in fb and "OFFENDING FIELD: formulas[3].expr" in fb
     assert "OFFENDING EXPRESSION: (F*L*h/2)/I" in fb and str(diag) in fb, "the verifier text is carried whole, not cut"
@@ -58,7 +59,8 @@ def test_the_factored_form_with_a_positive_wall_floor_compiles_and_a_closed_rati
 
 def test_projection_guidance_teaches_factoring_and_one_quantity_per_formula() -> None:
     g = form_guidance(SWEEP)
-    assert "INDEPENDENTLY" in g and "factor it into positive factors" in g and "One quantity per `formulas` entry" in g
+    assert "INDEPENDENTLY" in g and "manifestly positive sums" in g and "One quantity per `formulas` entry" in g
+    assert "Factor correlated denominator subtractions A(x) - B(x)" in llm_agent.hypothesis_guidance({})
     assert len(g) < 2900
 
 
@@ -105,11 +107,13 @@ def test_exhausted_projection_raises_a_bounded_fingerprint_and_the_next_cycle_is
     bad = preflight_form(_hollow_form("0.05", "0.4", factored=False), target_id=SWEEP, deep=True)
     # four different texts of the same defect: the repair loop spends all attempts
     agent, events, prompts = _fake_agent(monkeypatch, [FormDiagnostic(f"{bad} #{i}", code=bad.code, field=bad.field,
-                                                                      expression=bad.expression) for i in range(4)])
+                                                                      expression=bad.expression, diagnosis=bad.diagnosis)
+                                                        for i in range(4)])
     with pytest.raises(TranslationFailed) as ei:
         agent.project_target_form("conclusion", SWEEP, {"design_variables": [], "locked_constants": []}, cycle_id=3)
     fp = ei.value.fingerprint
-    assert fp == "DERIVED_DOMAIN_UNBOUNDED formulas[3].expr=(F*L*h/2)/I" and len(fp) <= 170
+    assert fp == ("DERIVED_DOMAIN_UNBOUNDED INTERVAL_DEPENDENCY_OVERAPPROXIMATION "
+                  "formulas[3].expr=(F*L*h/2)/I") and len(fp) <= 170
     assert ei.value.code == "DERIVED_DOMAIN_UNBOUNDED"
     failed = next(p for k, p in events if k == "TRANSLATION_FAILED")
     assert failed["error_code"] == "DERIVED_DOMAIN_UNBOUNDED" and failed["error_class"] == "VERIFIER_PREFLIGHT"
@@ -118,13 +122,28 @@ def test_exhausted_projection_raises_a_bounded_fingerprint_and_the_next_cycle_is
     assert "INVALID PATTERNS ALREADY REJECTED IN EARLIER CYCLES" in prompts2[0] and fp in prompts2[0]
 
 
+def test_projection_schema_failure_has_an_empty_diagnosis_payload(monkeypatch) -> None:
+    agent, events, _prompts = _fake_agent(monkeypatch, [])
+    agent._structured = lambda **_kwargs: SimpleNamespace(ok=False, parsed=None, error="invalid response",
+                                                          input_tokens=10, output_tokens=1, tier_used="fast")
+    with pytest.raises(TranslationFailed) as ei:
+        agent.project_target_form("conclusion", SWEEP, {"design_variables": [], "locked_constants": []}, cycle_id=4)
+    assert ei.value.code == "E_SCHEMA"
+    assert ei.value.diagnostic_payload["error_class"] == "SCHEMA"
+    assert ei.value.diagnostic_payload["diagnosis"] == ""
+    assert any(kind == "TRANSLATION_FAILED" for kind, _payload in events)
+
+
 def test_fsm_stores_the_failure_fingerprint_in_the_rejection_memory_bounded_and_deduplicated() -> None:
     fsm = SimpleNamespace(cycle_id=7, ctx={}, _CODE_RE=ArtifaxFSM._CODE_RE)
-    fp = "DERIVED_DOMAIN_UNBOUNDED formulas[3].expr=(F*L*h/2)/I"
+    fp = "DERIVED_DOMAIN_UNBOUNDED INTERVAL_DEPENDENCY_OVERAPPROXIMATION formulas[3].expr=(F*L*h/2)/I"
     for _ in range(3):
         ArtifaxFSM._remember(fsm, "PROPOSAL_UNTRANSLATABLE", f"PROJECT_TARGET_FORM [{fp}]")
     mem = fsm.ctx["rejection_memory"]
-    assert len(mem) == 1 and "DERIVED_DOMAIN_UNBOUNDED" in mem[0] and "formulas[3].expr" in mem[0] and len(mem[0]) < 260
+    assert len(mem) == 1 and "DERIVED_DOMAIN_UNBOUNDED" in mem[0]
+    assert "INTERVAL_DEPENDENCY_OVERAPPROXIMATION" in mem[0] and "formulas[3].expr" in mem[0]
+    assert "DENOMINATOR_POLE" in ArtifaxFSM._CODE_RE.findall("DERIVED_DOMAIN_UNBOUNDED DENOMINATOR_POLE")
+    assert len(mem[0].split(": ", 1)[1]) <= 260
 
 
 # ------------------------------------------------------------ Fix 3: deterministic Mode A fallback + budget headroom
@@ -171,19 +190,16 @@ def _cycle(agent, n):
         return "FAILED"
 
 
-def test_mode_a_fallback_is_sticky_not_alternating_when_the_subsystem_tag_changes_every_cycle(tmp_path, monkeypatch) -> None:
+def test_mode_a_fallback_is_per_cycle_after_projection_failures_when_subsystem_tag_changes(tmp_path, monkeypatch) -> None:
     long = "Claim {n}: for every b in [0.03, 0.1] m the hollow section stress sigma = F*L*h/2/I stays below 1e9 Pa."
     agent, events, proj_calls = _provider_agent(tmp_path, monkeypatch, lambda n: long.format(n=n))
     modes = [_cycle(agent, n) for n in range(1, 7)]
-    # v1.6 reset the failure count after each fallback: FAILED, A, FAILED, A, FAILED, A (alternating)
     assert modes[:2] == ["FAILED", "MODE_A_NL"]
     assert modes[1:1 + MODE_A_MAX_PER_BOTTLENECK] == ["MODE_A_NL"] * MODE_A_MAX_PER_BOTTLENECK
     assert modes[1 + MODE_A_MAX_PER_BOTTLENECK:] and set(modes[1 + MODE_A_MAX_PER_BOTTLENECK:]) == {"FAILED"}
     skipped = [p for k, p in events if k == "MODE_A_FALLBACK_SKIPPED"]
     assert skipped and skipped[0]["reason"] == "MAX_ATTEMPTS"
-    # armed cycles 3 and 4 skip the doomed Flash projection entirely; only cycle 1-2 (before arming) and the cycles after the
-    # per-bottleneck Mode A cap (5, 6: a guard refused the fallback) project
-    assert set(proj_calls) == {1, 2, 5, 6}
+    assert set(proj_calls) == set(range(1, 7)), "every cycle retries Mode B projection before its fallback"
 
 
 def test_an_identical_mode_a_brief_is_never_spent_twice_on_the_same_bottleneck(tmp_path, monkeypatch) -> None:
@@ -194,20 +210,96 @@ def test_an_identical_mode_a_brief_is_never_spent_twice_on_the_same_bottleneck(t
     assert [p["reason"] for k, p in events if k == "MODE_A_FALLBACK_SKIPPED"] == ["DUPLICATE_BRIEF", "DUPLICATE_BRIEF"]
 
 
-def test_escalation_state_round_trips_so_a_resumed_run_stays_armed(tmp_path, monkeypatch) -> None:
+def test_escalation_state_round_trips_projection_failures_and_mode_a_cooldown(tmp_path, monkeypatch) -> None:
     long = "Claim {n}: for every b in [0.03, 0.1] m the hollow section stress sigma = F*L*h/2/I stays below 1e9 Pa."
-    agent, _e, _p = _provider_agent(tmp_path, monkeypatch, lambda n: long.format(n=n))
+    agent, events, proj_calls = _provider_agent(tmp_path, monkeypatch, lambda n: long.format(n=n))
     assert _cycle(agent, 1) == "FAILED"
+    assert _cycle(agent, 2) == "MODE_A_NL"
+    proposal = SimpleNamespace(falsum_target_id=SWEEP, addresses_bottleneck_id="B1:stress_limit",
+                               target_subsystem="section")
+    agent.cool_down_mode_a(proposal, 2)
     state = json.loads(json.dumps(agent.export_mode_state()))                  # what the FSM persists in its context
-    assert state["projection_failures"] == {f"{SWEEP}:B1:stress_limit": 1} and state["projection_memory"]
+    key = f"{SWEEP}:B1:stress_limit"
+    assert state["projection_failures"] == {key: 2} and state["projection_memory"]
+    assert state["mode_a_attempts"][key] and len(state["mode_a_attempts"][key]) == 1
+    assert state["mode_a_cooldown"] == {key: 2 + llm_agent.MODE_A_COOLDOWN_CYCLES}
     fresh = OuterLLMAgent(agent.tiers, agent.governor)
     fresh.load_mode_state(state)
-    assert _cycle(fresh, 2) == "MODE_A_NL"
+    fresh.diagnostics = lambda kind, payload: events.append((kind, payload))
+    assert _cycle(fresh, 3) == "FAILED"
+    assert fresh.mode_a_attempts == agent.mode_a_attempts
+    assert fresh.mode_a_cooldown == state["mode_a_cooldown"]
+    assert set(proj_calls) == {1, 2, 3}
+    assert [p["reason"] for k, p in events if k == "MODE_A_FALLBACK_SKIPPED"] == ["COOLDOWN"]
+    legacy = dict(state)
+    legacy.pop("mode_a_cooldown")
+    legacy_agent = OuterLLMAgent(agent.tiers, agent.governor)
+    legacy_agent.load_mode_state(legacy)
+    assert legacy_agent.mode_a_cooldown == {}
+
+
+def test_mode_a_token_cap_cooldown_does_not_alternate_or_skip_mode_b_projection(tmp_path, monkeypatch) -> None:
+    long = "Claim {n}: for every b in [0.03, 0.1] m the hollow section stress sigma = F*L*h/2/I stays below 1e9 Pa."
+    agent, events, proj_calls = _provider_agent(tmp_path, monkeypatch, lambda n: long.format(n=n))
+    assert _cycle(agent, 1) == "FAILED"
+    assert _cycle(agent, 2) == "MODE_A_NL"
+    proposal = SimpleNamespace(falsum_target_id=SWEEP, addresses_bottleneck_id="B1:stress_limit")
+    agent.cool_down_mode_a(proposal, 2)
+    assert _cycle(agent, 3) == "FAILED"
+    assert set(proj_calls) == {1, 2, 3}
+    assert [p["reason"] for k, p in events if k == "MODE_A_FALLBACK_SKIPPED"] == ["COOLDOWN"]
+    assert sum(len(attempts) for attempts in agent.mode_a_attempts.values()) == 1
+
+
+def test_successful_mode_b_projection_clears_the_bottleneck_cooldown(tmp_path, monkeypatch) -> None:
+    agent, _events, _proj_calls = _provider_agent(tmp_path, monkeypatch, lambda _n: "unused")
+    key = f"{SWEEP}:B1:stress_limit"
+    agent.mode_a_cooldown[key] = 8
+    proposal = SimpleNamespace(
+        shbt_law_id=None,
+        hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+        falsum_mode="MODE_B_STRUCTURED",
+        falsum_target_id=SWEEP,
+        addresses_bottleneck_id="B1:stress_limit",
+        structured_target_form={"schema_version": "invar.form.sweep.v1"},
+    )
+    agent.two_stage = lambda *_args, **_kwargs: (proposal, SimpleNamespace(text="derived law"))
+    monkeypatch.setattr(llm_agent, "preflight_form", lambda *_args, **_kwargs: None)
+    assert agent.propose_hypothesis("brief", INV, cycle_id=3) is proposal
+    assert key not in agent.mode_a_cooldown
+
+
+def test_mode_a_proposal_without_a_brief_still_projects_its_structured_target_first(monkeypatch) -> None:
+    from artifax_agent.schemas.llm_io import HypothesisProposal
+
+    agent, _events, prompts = _fake_agent(monkeypatch, [None])
+    proposal = HypothesisProposal(
+        target_subsystem="section",
+        candidate_component_id="section_model",
+        hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+        falsum_mode="MODE_A_NL",
+        falsum_target_id=SWEEP,
+        addresses_bottleneck_id="B1:stress_limit",
+        engineering_rationale="r",
+    )
+    agent.two_stage = lambda *_args, **_kwargs: (proposal, SimpleNamespace(text="derive the law"))
+    projected = agent.propose_hypothesis("brief", INV, cycle_id=1)
+    assert prompts and projected.falsum_mode == "MODE_B_STRUCTURED"
+
+
+def test_translation_failure_precedes_the_same_cycle_mode_a_fallback_event(tmp_path, monkeypatch) -> None:
+    long = "Claim {n}: for every b in [0.03, 0.1] m the hollow section stress sigma = F*L*h/2/I stays below 1e9 Pa."
+    agent, events, _p = _provider_agent(tmp_path, monkeypatch, lambda n: long.format(n=n))
+    assert _cycle(agent, 1) == "FAILED"
+    event_start = len(events)
+    assert _cycle(agent, 2) == "MODE_A_NL"
+    kinds = [kind for kind, _ in events[event_start:]]
+    assert kinds.index("TRANSLATION_FAILED") < kinds.index("MODE_B_FALLBACK_MODE_A")
 
 
 def test_mode_a_needs_cycle_headroom_and_projection_retries_stop_early_to_keep_it(monkeypatch) -> None:
-    # 60k per-cycle cap: Pro + Flash used 45k, so the 22k Mode A reservation could never fit: stop repairing, announce `final`
-    room = [26_000]                    # after attempt 1 (1,500 tokens) 24,500 >= 1,500 + 22,000: one more attempt; then 23,000 < 23,500
+    # Leave enough headroom for two repair attempts plus the 36k Mode A reservation, but not a third attempt.
+    room = [40_000]
     agent, events, prompts = _fake_agent(monkeypatch, [FormDiagnostic("bad A", code="E_SCHEMA"), FormDiagnostic("bad B", code="E_SCHEMA"),
                                                        FormDiagnostic("bad C", code="E_SCHEMA")], headroom=room)
     with pytest.raises(TranslationFailed):
@@ -226,6 +318,56 @@ def test_mode_a_is_deferred_when_the_cycle_cannot_pay_for_it(tmp_path, monkeypat
     assert _cycle(agent, 1) == "FAILED" and _cycle(agent, 2) == "FAILED"
     skipped = [p for k, p in events if k == "MODE_A_FALLBACK_SKIPPED"]
     assert skipped and skipped[-1]["reason"] == "CYCLE_HEADROOM" and skipped[-1]["needed_tokens"] > skipped[-1]["headroom_tokens"]
+
+
+def test_mode_a_token_cap_sets_fsm_outcome_and_cools_down_the_bottleneck(tmp_path, monkeypatch) -> None:
+    from artifax_agent.control import fsm as fsm_module
+    from artifax_agent.schemas.falsum_envelope import FalsumVerdict
+    from artifax_agent.schemas.llm_io import HypothesisProposal
+    from tests.artifax.test_p3_plateau_and_state_events import _closed_fsm
+
+    fsm = _closed_fsm(tmp_path)
+    proposal = HypothesisProposal(
+        target_subsystem="section_1",
+        candidate_component_id="stress_map_1",
+        hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+        falsum_mode="MODE_A_NL",
+        falsum_target_id=SWEEP,
+        addresses_bottleneck_id="B1:stress_limit",
+        engineering_rationale="r",
+        nl_hypothesis_brief="For every input in the stated box, the stress stays below the stated limit.",
+    )
+    fsm.ctx.update(cycle_id=2, proposal=proposal.model_dump(mode="json"), vault_runs=[])
+    fsm.record = CycleRecord(cycle_id=2, started_utc="now", outcome="")
+    fsm.gov.denied_axis = "tokens_per_falsum_run"
+    cooldowns = {}
+    calls = []
+
+    class Outcome:
+        verdict = FalsumVerdict.INCONCLUSIVE_UNVERIFIED
+        reason_code = "BUDGET_CAP_REACHED"
+        vault_run_id = "test-vault"
+        vault_manifest_blake3 = "a" * 64
+
+        def model_dump(self, mode="python"):
+            return {"vault_dir": str(tmp_path)}
+
+    class Agent:
+        def cool_down_mode_a(self, p, cycle_id):
+            calls.append((p, cycle_id))
+            cooldowns["mode_a_cooldown"] = {f"{SWEEP}:B1:stress_limit": cycle_id + llm_agent.MODE_A_COOLDOWN_CYCLES}
+
+        def export_mode_state(self):
+            return cooldowns
+
+    fsm.agent = Agent()
+    fsm.falsum = SimpleNamespace(invoke=lambda **_kwargs: Outcome())
+    monkeypatch.setattr(fsm_module, "build_grounding", lambda *_args, **_kwargs: {})
+    assert fsm._run_falsum() == "EVALUATE_TERMINATION"
+    assert fsm.record.outcome == "FALSUM_CYCLE_TOKEN_CAP"
+    assert calls == [(proposal, 2)]
+    assert fsm.ctx["mode_state"] == cooldowns
+    assert "on cooldown for this bottleneck" in fsm.ctx["rejection_memory"][-1]
 
 
 def test_governor_headroom_is_advisory_and_every_cap_stays_enforced(tmp_path) -> None:
@@ -307,6 +449,26 @@ def test_verifier_rejections_are_not_reported_as_schema_failures() -> None:
                                  "error": "DERIVED_DOMAIN_UNBOUNDED"}, ctx))[0]
     assert line == ("Cycle 6 · could not use the verification target: the verifier could not bound a formula "
                     "(a denominator can cross zero); nothing was verified this cycle")
+    fallback_line = _texts(project_event({"kind": "TRANSLATION_FAILED", "cycle": 6, "ts": "2026-12-19T10:00:00Z",
+                                          "step": "PROJECT_TARGET_FORM", "error": "DERIVED_DOMAIN_UNBOUNDED",
+                                          "mode_a_fallback": True}, ctx))[0]
+    assert "nothing was verified this cycle" not in fallback_line
     skipped = _texts(project_event({"kind": "MODE_A_FALLBACK_SKIPPED", "cycle": 8, "ts": "2026-12-19T10:00:02Z",
                                     "reason": "DUPLICATE_BRIEF"}, ctx))[0]
     assert "already tried" in skipped
+    cooldown = _texts(project_event({"kind": "MODE_A_FALLBACK_SKIPPED", "cycle": 9, "ts": "2026-12-19T10:00:03Z",
+                                     "reason": "COOLDOWN"}, ctx))[0]
+    assert "cooling down after reaching its token cap" in cooldown
+
+
+def test_progress_log_wraps_math_tokens_and_clips_long_notes_at_a_word_boundary() -> None:
+    from artifax_agent.docs_writer.progress_log import render_cycle
+
+    formula = "The relation 6*F_tip*L_beam*h/denom. is verified."
+    long_note = "word " * 250
+    rendered = render_cycle({"cycle_id": 1, "started_utc": "now", "notes": [formula, long_note]},
+                            spend={}, remaining={})
+    assert "`6*F_tip*L_beam*h/denom`." in rendered
+    clipped = next(line for line in rendered.splitlines() if line.startswith("- Note: word"))
+    assert clipped.endswith("...") and len(clipped) <= 907
+    assert clipped.endswith("word...")

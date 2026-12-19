@@ -146,7 +146,9 @@ def _task():
 def test_rejection_memory_reaches_block_c_and_the_long_directive_survives_block_e():
     memory = ["c1 REJECTED_L1_UNBOUND_PINNED_PARAMETER [L1_UNBOUND_PINNED_PARAMETER]: cond.T_wall pinned",
               "c2 FALSUM_INPUT_REJECTED [TOO_MANY_SLOTS]: 33 > 32 slots in comp rad",
-              "c3 PROPOSAL_UNTRANSLATABLE [E_DIMENSIONAL_MISMATCH]: Q is W but the formula yields W/K"]
+              "c3 PROPOSAL_UNTRANSLATABLE [E_DIMENSIONAL_MISMATCH]: Q is W but the formula yields W/K",
+              "c4 PROPOSAL_UNTRANSLATABLE [DERIVED_DOMAIN_UNBOUNDED, INTERVAL_DEPENDENCY_OVERAPPROXIMATION]: "
+              "denominator positive on every sampled point; rewrite A(x)-B(x) as a sum of strictly positive terms"]
     directive = "RULE-A " + ("engineering rule text " * 120) + "RULE-Z-LAST"          # ~2.5 kB: the v1 Block E cap dropped it
     from artifax_agent.control.bottleneck import Bottleneck
 
@@ -156,7 +158,8 @@ def test_rejection_memory_reaches_block_c_and_the_long_directive_survives_block_
                         directive=directive, rejections=memory)
     assert brief.tokens <= 6000
     c = brief.blocks["C"]
-    for needle in ("L1_UNBOUND_PINNED_PARAMETER", "TOO_MANY_SLOTS", "E_DIMENSIONAL_MISMATCH"):
+    for needle in ("L1_UNBOUND_PINNED_PARAMETER", "TOO_MANY_SLOTS", "E_DIMENSIONAL_MISMATCH",
+                   "INTERVAL_DEPENDENCY_OVERAPPROXIMATION", "denominator positive on every sampled point"):
         assert needle in c
     assert "RULE-A" in brief.blocks["E"] and "RULE-Z-LAST" in brief.blocks["E"], "the directive must not be silently cut"
     assert BLOCK_CAPS["E"] >= 1000

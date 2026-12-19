@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any, Mapping
+
+from ..schemas.errors import clip_text
 
 __all__ = ["append_cycle", "render_cycle", "HEADER"]
 
@@ -20,6 +23,21 @@ def _fmt(v: Any) -> str:
     if isinstance(v, Mapping):
         return ", ".join(f"{k} = {_fmt(x)}" for k, x in v.items()) or "none"
     return str(v)
+
+
+def _render_note(note: Any) -> str:
+    parts = re.split(r"(`[^`]*`)", clip_text(str(note)))
+    for index in range(0, len(parts), 2):
+        def wrap(match: re.Match[str]) -> str:
+            token = match.group()
+            core = token.lstrip("('\"")
+            leading = token[:len(token) - len(core)]
+            trimmed = core.rstrip(".,;:)\'\"")
+            trailing = core[len(trimmed):]
+            return f"{leading}`{trimmed}`{trailing}" if any(ch in trimmed for ch in "*_^") else token
+
+        parts[index] = re.sub(r"\S+", wrap, parts[index])
+    return "".join(parts)
 
 
 def render_cycle(rec: Mapping[str, Any], *, spend: Mapping[str, float], remaining: Mapping[str, float]) -> str:
@@ -49,7 +67,7 @@ def render_cycle(rec: Mapping[str, Any], *, spend: Mapping[str, float], remainin
     lines.append(f"- Best certified objectives: {_fmt(rec.get('best_objectives'))}; hypervolume "
                  f"{_fmt(rec.get('hypervolume'))} (delta {_fmt(rec.get('hv_delta'))})")
     for n in rec.get("notes") or ():
-        lines.append(f"- Note: {n}")
+        lines.append(f"- Note: {_render_note(n)}")
     lines.append(f"- Cycle spend: {int(spend.get('in', 0))} input tokens, {int(spend.get('out', 0))} output tokens, "
                  f"${spend.get('usd', 0.0):.6f}")
     lines.append("- Remaining budget: " + ", ".join(f"{k} {_fmt(v)}" for k, v in remaining.items()))

@@ -6,7 +6,7 @@ import pytest
 from artifax_agent.control.bottleneck import Bottleneck
 from artifax_agent.control.cycle_brief import MAX_BRIEF_TOKENS
 from artifax_agent.control.fsm import ArtifaxFSM, CycleRecord
-from artifax_agent.control.loop_recovery import INFEASIBILITY_INTENT, LoopController
+from artifax_agent.control.loop_recovery import INFEASIBILITY_INTENT, LoopController, RecoveryPlan, halt_reason
 from artifax_agent.storage.state_db import utc_now
 from tests.artifax.test_p3_plateau_and_state_events import _closed_fsm
 
@@ -121,6 +121,43 @@ def test_progress_resets_the_escalation_of_its_own_bottleneck():
     rec(c, 4, "B1_a", "FALSUM_CYCLE_TOKEN_CAP")
     _s, plan = rec(c, 5, "B1_a", "FALSUM_CYCLE_TOKEN_CAP")      # a different class after real progress starts at rung 1
     assert plan.rung == 1 and not c.halt
+
+
+@pytest.mark.parametrize(("rung", "pivot"), [(1, "REMEDIATE"), (2, "DECOMPOSE")])
+def test_mode_a_token_cap_recovery_rungs_direct_to_mode_b(rung, pivot):
+    plan = RecoveryPlan(rung=rung, pivot=pivot, bottleneck_id="B1_a", focus_bottleneck_id=None,
+                        failure_class="FALSUM_CYCLE_TOKEN_CAP", detail="tokens_per_falsum_run",
+                        created_cycle=3)
+    text = LoopController.render(plan, bound_symbols=SYMS)
+    assert "DO NOT choose MODE_A_NL" in text and "MODE_B_STRUCTURED" in text
+    assert "Valid bound symbols" in text
+    if pivot == "DECOMPOSE":
+        assert "ONE simpler intermediate quantity" in text
+
+
+def test_halt_reason_distinguishes_verification_stalls_from_physics_stagnation():
+    projection_mix = [{"progress": False, "outcome": "FALSUM_CYCLE_TOKEN_CAP"},
+                      {"progress": False, "outcome": "PROPOSAL_UNTRANSLATABLE"}]
+    assert "verification/projection stall" in halt_reason(projection_mix, [])
+    physics_mix = projection_mix + [{"progress": False, "outcome": "FALSUM_INCONCLUSIVE_UNVERIFIED"}]
+    assert "physics stagnation" in halt_reason(physics_mix, [])
+
+
+def test_fsm_preserves_verification_stall_reason_for_terminal_consumers(tmp_path):
+    from artifax_agent.control.bottleneck import Bottleneck
+    from tests.artifax.test_p3_plateau_and_state_events import _closed_fsm
+
+    fsm = _closed_fsm(tmp_path)
+    fsm.ctx["last_opt"] = None
+    bn = Bottleneck("B1:stress", 1, 100.0, "NEW_SUBSYSTEM_MODEL", "stress", {})
+    fsm._bottlenecks = lambda _ir: [bn]
+    outcomes = ("FALSUM_CYCLE_TOKEN_CAP", "PROPOSAL_UNTRANSLATABLE") * 5
+    for cycle, outcome in enumerate(outcomes, start=1):
+        verdict = _end_cycle(fsm, cycle, outcome, bn=bn.bottleneck_id)
+        if verdict != "DIAGNOSE_SIM_BOTTLENECK":
+            break
+    assert verdict == "STALLED_CIRCUIT_BREAKER"
+    assert "verification/projection stall" in fsm.ctx["terminal_reason"]
 
 
 # ------------------------------------------------------------------------------------------------ FSM wiring

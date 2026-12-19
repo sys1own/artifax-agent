@@ -14,22 +14,26 @@ MODE_B_STRUCTURED, Call 2 (`fast` tier) projects that derivation directly into F
 from __future__ import annotations
 
 import json
+import itertools
+import math
 import re
 import shutil
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from hypo_verify.api.embedded import render_form_question, run_structured_fastpath
 from hypo_verify.nl.sample import evaluate_payload, structured_error_digest
 from hypo_verify.nl.target_schemas import FORM_BY_TARGET, form_wire_schema, is_target_form_payload
 
 from ..consistency.pinned_params import unlicensed_form_parameters
+from ..composition.rhs_expr import RhsError, eval_rhs_ast, rhs_ast
 from ..schemas.llm_io import TargetId
 from ..sim.lowering import INTRINSICS
 
 __all__ = ["binding_from_inventory", "pinned_parameter_diagnostic", "target_schema", "expected_schema_version", "form_guidance", "preflight_form", "FormPreflightError",
-           "FormDiagnostic", "MODE_B_TARGETS", "disambiguate_case_collisions"]
+    "FormDiagnostic", "DenominatorProbe", "probe_denominators", "MODE_B_TARGETS", "disambiguate_case_collisions"]
 
 MODE_B_TARGETS = tuple(t for t in TargetId.__args__ if t in FORM_BY_TARGET)  # type: ignore[attr-defined]
 
@@ -45,9 +49,9 @@ _COMMON = (
     "bound TRUE on the whole box: evaluate the formulas at the box corners and state the tightest true bound, in one unit. Write a fractional exponent as a literal decimal (x^1.35), never "
     "a named parameter. A dimensional base to a rational power keeps an exact rational unit ((T_b - T_a)^1.25 is "
     "K^(5/4), coefficient 'W/(m^2*K^(5/4))'); keep such a base positive (dT_lo > 0). exp()/ln() take a dimensionless "
-    "argument (alpha*dT, alpha in 'K^-1'). Intervals bound each occurrence of a variable INDEPENDENTLY: never divide by a "
-    "difference of products that share variables, (b*h^3 - b_in*h_in^3); factor it into positive factors, b*h^3*(1 - X), "
-    "and give every searched ratio a strictly positive floor. One quantity per `formulas` entry.")
+    "argument (alpha*dT, alpha in 'K^-1'). Intervals bound each occurrence of a variable INDEPENDENTLY: denominators "
+    "written as correlated subtractions A(x) - B(x) must be factored into manifestly positive sums. Give every searched "
+    "ratio a strictly positive floor. One quantity per `formulas` entry.")
 _DIM_ARG_RE = re.compile(r"Function\s+(ln|log|exp|sin|cos|tan|tanh|sinh|cosh|log10|log2)\(\)\s+requires dimensionless argument",
                          re.IGNORECASE)
 _PER_FORM = {
@@ -109,23 +113,26 @@ class FormDiagnostic(str):
     expression: str
     hint: str
     symbols: tuple[str, ...]
+    diagnosis: str
 
     def __new__(cls, text: str, *, code: str = "", field: str = "", expression: str = "", hint: str = "",
-                symbols: tuple[str, ...] = ()) -> "FormDiagnostic":
+                symbols: tuple[str, ...] = (), diagnosis: str = "") -> "FormDiagnostic":
         obj = super().__new__(cls, text)
         obj.code, obj.field, obj.expression, obj.hint = code, field, expression, hint
         obj.symbols = symbols
+        obj.diagnosis = diagnosis
         return obj
 
     def fingerprint(self, limit: int = 170) -> str:
-        """Compact cross-cycle memory of this failure: code, entry, expression (never model prose)."""
-        parts = [p for p in (self.code, f"{self.field}={self.expression}" if self.expression else self.field) if p]
+        """Compact cross-cycle memory of this failure: code, diagnosis, entry, expression (never model prose)."""
+        parts = [p for p in (self.code, self.diagnosis,
+                             f"{self.field}={self.expression}" if self.expression else self.field) if p]
         return " ".join(" ".join(parts).split())[:limit]
 
 
 def diagnostic_fields(problem: Any) -> dict[str, str]:
     """`{code, field, expression, hint}` of a preflight problem (empty strings for a plain-text diagnostic)."""
-    return {k: str(getattr(problem, k, "") or "") for k in ("code", "field", "expression", "hint")}
+    return {k: str(getattr(problem, k, "") or "") for k in ("code", "field", "expression", "hint", "diagnosis")}
 
 
 def render_repair_feedback(problem: Any, *, limit: int = 1400) -> str:
@@ -283,8 +290,8 @@ def _formula_entry(form: Any, name: str) -> tuple[str, str]:
 
 
 def _denominator_chain(form: Any, name: str, *, depth: int = 3) -> list[str]:
-    """`['I = (b*h^3 - b_in*h_in^3)/12', ...]`: the definitions of the formulas a quotient divides by, resolved up to `depth`
-    levels, so the repair prompt shows WHERE the zero-crossing denominator comes from (pure, never raises)."""
+    """Return the formulas a quotient divides by, resolved up to `depth` levels, so the repair prompt shows where the
+    zero-crossing denominator comes from (pure, never raises)."""
     from ..composition.rhs_expr import RhsError, rhs_ast
 
     out: list[str] = []
@@ -334,6 +341,188 @@ def _denominator_chain(form: Any, name: str, *, depth: int = 3) -> list[str]:
     return out[:4]
 
 
+@dataclass(frozen=True)
+class DenominatorSample:
+    expression: str
+    formula_expression: str
+    minimum: float
+    maximum: float
+    minimum_abs: float
+    point: Mapping[str, float]
+    points: int
+    pole_value: float | None = None
+    pole_point: Mapping[str, float] | None = None
+
+
+@dataclass(frozen=True)
+class DenominatorProbe:
+    diagnosis: str
+    denominators: tuple[DenominatorSample, ...]
+    worst: DenominatorSample
+
+
+def _ast_symbols(node: Any) -> set[str]:
+    if isinstance(node, dict):
+        found = {str(node["name"])} if node.get("kind") == "sym" and "name" in node else set()
+        for value in node.values():
+            found |= _ast_symbols(value)
+        return found
+    if isinstance(node, list):
+        return set().union(*(_ast_symbols(value) for value in node)) if node else set()
+    return set()
+
+
+def _render_rhs_ast(node: Any) -> str:
+    if not isinstance(node, Mapping):
+        return "?"
+    kind = node.get("kind")
+    if kind == "sym":
+        return str(node.get("name"))
+    if kind == "const":
+        num, den = str(node.get("num", "0")), str(node.get("den", "1"))
+        return num if den == "1" else f"{num}/{den}"
+    if kind == "unary":
+        return f"-({_render_rhs_ast(node.get('arg'))})"
+    if kind == "binary":
+        operators = {"add": "+", "sub": "-", "mul": "*", "div": "/", "pow": "^"}
+        return (f"({_render_rhs_ast(node.get('lhs'))} {operators.get(str(node.get('op')), '?')} "
+                f"{_render_rhs_ast(node.get('rhs'))})")
+    if kind == "call":
+        return f"{node.get('fn')}({', '.join(_render_rhs_ast(v) for v in node.get('args') or ())})"
+    return "?"
+
+
+def _probe_points(form: Mapping[str, Any], names: Sequence[str]) -> list[dict[str, float]]:
+    bounds = [(float(next(item["low"] for item in form.get("searched") or () if item.get("name") == name)),
+               float(next(item["high"] for item in form.get("searched") or () if item.get("name") == name)))
+              for name in names]
+    midpoint = {name: (low + high) / 2 for name, (low, high) in zip(names, bounds)}
+    corners = [dict(zip(names, values)) for values in itertools.product(*[(low, high) for low, high in bounds])]
+    if len(corners) + 1 <= 64:
+        return corners + [midpoint]
+    points = [midpoint]
+    for ratio in (0.25, 0.75):
+        points.append({name: low + (high - low) * ratio for name, (low, high) in zip(names, bounds)})
+    for point in corners:
+        if point not in points:
+            points.append(point)
+        if len(points) == 64:
+            break
+    return points
+
+
+def probe_denominators(form: Any, name: str) -> DenominatorProbe | None:
+    """Sample every denominator in one formula over a deterministic subset of its searched box."""
+    if not isinstance(form, Mapping):
+        return None
+    try:
+        parameter_values: dict[str, float] = {}
+        for item in form.get("parameters") or ():
+            value = float(item["value"])
+            if not math.isfinite(value):
+                return None
+            parameter_values[str(item["name"])] = value
+        searched = list(form.get("searched") or ())
+        names = sorted(str(item["name"]) for item in searched)
+        if len(names) != len(searched) or len(set(names)) != len(names) or any(not name for name in names):
+            return None
+        for item in searched:
+            low, high = float(item["low"]), float(item["high"])
+            if not (math.isfinite(low) and math.isfinite(high) and low <= high):
+                return None
+        points = _probe_points(form, names)
+        formulas: dict[str, tuple[Mapping[str, Any], str]] = {}
+        for key in ("formulas", "balances"):
+            for item in form.get(key) or ():
+                if not isinstance(item, Mapping) or not isinstance(item.get("expr"), str):
+                    continue
+                symbol = str(item.get("name") or item.get("unknown") or "")
+                if not symbol:
+                    continue
+                formulas[symbol] = (rhs_ast(str(item["expr"])), str(item["expr"]))
+        if name not in formulas:
+            return None
+        offending_ast, _ = formulas[name]
+        denominator_nodes: dict[str, Mapping[str, Any]] = {}
+
+        def collect(node: Any) -> None:
+            if not isinstance(node, Mapping):
+                return
+            if node.get("kind") == "binary" and node.get("op") == "div":
+                denominator = node.get("rhs")
+                rendered = _render_rhs_ast(denominator)
+                denominator_nodes.setdefault(rendered, denominator)
+            for value in node.values():
+                if isinstance(value, Mapping):
+                    collect(value)
+                elif isinstance(value, list):
+                    for child in value:
+                        collect(child)
+
+        collect(offending_ast)
+        if not denominator_nodes:
+            return None
+        values_by_denominator: dict[str, list[tuple[float, dict[str, float]]]] = {
+            rendered: [] for rendered in denominator_nodes
+        }
+        for point in points:
+            env = {**parameter_values, **point}
+            pending = dict(formulas)
+            for _ in range(len(pending) + 1):
+                progress = False
+                for symbol, (ast, _expr) in tuple(pending.items()):
+                    if not _ast_symbols(ast) <= env.keys():
+                        continue
+                    try:
+                        value = eval_rhs_ast(ast, env)
+                    except (ArithmeticError, ValueError):
+                        continue
+                    env[symbol] = value
+                    del pending[symbol]
+                    progress = True
+                if not progress:
+                    break
+            for rendered, node in denominator_nodes.items():
+                if not _ast_symbols(node) <= env.keys():
+                    return None
+                try:
+                    value = eval_rhs_ast(node, env)
+                except (ArithmeticError, ValueError):
+                    value = math.nan
+                values_by_denominator[rendered].append((value, dict(point)))
+
+        samples: list[DenominatorSample] = []
+        for rendered, sampled in values_by_denominator.items():
+            finite = [(value, point) for value, point in sampled if math.isfinite(value)]
+            if finite:
+                minimum = min(value for value, _ in finite)
+                maximum = max(value for value, _ in finite)
+                min_value, min_point = min(
+                    finite, key=lambda item: (abs(item[0]), tuple(item[1][key] for key in sorted(item[1])))
+                )
+                min_abs = abs(min_value)
+            else:
+                minimum = maximum = min_abs = math.nan
+                min_value, min_point = math.nan, dict(points[0])
+            pole = next(((value, point) for value, point in sampled
+                         if not math.isfinite(value) or abs(value) <= 1e-300), None)
+            sym = denominator_nodes[rendered].get("kind") == "sym"
+            denominator_name = str(denominator_nodes[rendered].get("name")) if sym else ""
+            _field, definition = _formula_entry(form, denominator_name) if denominator_name else ("", "")
+            is_pole = (pole is not None or not finite or (minimum <= 0 <= maximum))
+            samples.append(DenominatorSample(
+                expression=rendered[:120], formula_expression=definition,
+                minimum=minimum, maximum=maximum, minimum_abs=min_abs, point=min_point, points=len(points),
+                pole_value=pole[0] if pole is not None else (min_value if is_pole else None),
+                pole_point=pole[1] if pole is not None else (min_point if is_pole else None),
+            ))
+        worst = min(samples, key=lambda sample: (sample.pole_value is None, sample.minimum_abs))
+        return DenominatorProbe("DENOMINATOR_POLE" if worst.pole_value is not None
+                                else "INTERVAL_DEPENDENCY_OVERAPPROXIMATION", tuple(samples), worst)
+    except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError, RhsError):
+        return None
+
+
 def _unbounded_diagnostic(form: Any, combined: str, detail: str) -> FormDiagnostic:
     """DERIVED_DOMAIN_UNBOUNDED with the offending formula, its field path and the denominator chain behind it."""
     m = _UNBOUNDED_NAME_RE.search(combined)
@@ -342,14 +531,38 @@ def _unbounded_diagnostic(form: Any, combined: str, detail: str) -> FormDiagnost
     chain = _denominator_chain(form, name) if name else []
     where = (f" The verifier names formula '{name}' ({field}: {expr})" + (f"; it divides by: {'; '.join(chain)}" if chain else "")
              + ".") if name and expr else (f" Verifier detail: {detail}." if detail else "")
-    hint = ("keep every denominator strictly positive on the searched box and spell it as a PRODUCT of positive factors: "
-            "interval arithmetic treats repeated variables independently, so a difference such as b*h^3 - b_in*h_in^3 encloses 0 "
-            "even when it is positive. Factor shared variables out (b*h^3*(1 - X) with X a dimensionless formula whose box stays "
-            "strictly below 1) and give each searched ratio a box that excludes the value where the denominator collapses "
-            "(e.g. a strictly positive lower bound); verify every searched bound is finite" + _fractional_base_hint(form))
+    probe = probe_denominators(form, name) if name else None
+    if probe is not None:
+        worst = probe.worst
+        minimum, maximum = f"{worst.minimum:.4g}", f"{worst.maximum:.4g}"
+        denominator = worst.expression
+        if probe.diagnosis == "INTERVAL_DEPENDENCY_OVERAPPROXIMATION":
+            sign = "positive" if worst.minimum > 0 else "negative"
+            hint = (f"INTERVAL_DEPENDENCY_OVERAPPROXIMATION: the denominator `{denominator}` is strictly {sign} at all "
+                    f"{worst.points} sampled points of the box (sampled min {minimum}, max {maximum}), but naive interval "
+                    "arithmetic bounds each occurrence of a repeated variable independently, so a correlated difference "
+                    "A(x) - B(x) encloses 0. Rewrite it as a SUM of strictly positive terms over the box: factor differences "
+                    "of powers/products (a^n - b^n = (a - b)*(a^(n-1) + a^(n-2)*b + ... + b^(n-1)); with "
+                    "x_outer = x_inner + delta the difference becomes delta*(positive sum)), or introduce strictly positive "
+                    "intermediate formulas whose interval lower bound is > 0. Keep the same physics, units and box.")
+        else:
+            point = ", ".join(f"{key}={value:.4g}" for key, value in sorted((worst.pole_point or {}).items()))
+            hint = (f"DENOMINATOR_POLE: the denominator `{denominator}` reaches {worst.pole_value:.4g} at {{{point}}} "
+                    f"(sampled min {minimum}, max {maximum}): a genuine zero/sign change lies inside the searched box. "
+                    "Restrict the box to a strictly non-singular interior subdomain (a strictly positive floor for the "
+                    "quantity that collapses) or separate the physical regimes; factoring cannot remove a true pole.")
+    else:
+        hint = ("keep every denominator strictly positive on the searched box and spell it as a SUM of strictly positive "
+                "terms: interval arithmetic treats repeated variables independently, so a correlated difference A(x) - B(x) "
+                "can enclose 0 even when it is strictly positive. Factor the difference into positive terms or introduce "
+                "strictly positive intermediate formulas whose interval lower bound is > 0; verify every searched bound is "
+                "finite" + _fractional_base_hint(form))
+    if probe is not None:
+        hint += _fractional_base_hint(form)
     text = ("the verifier could not bound an intermediate formula (DERIVED_DOMAIN_UNBOUNDED: division crosses zero over the "
             "searched box)." + where + " " + hint)
-    return FormDiagnostic(text, code="DERIVED_DOMAIN_UNBOUNDED", field=field, expression=expr, hint=hint)
+    return FormDiagnostic(text, code="DERIVED_DOMAIN_UNBOUNDED", field=field, expression=expr, hint=hint,
+                          diagnosis=probe.diagnosis if probe else "")
 
 
 def _coded(text: str, form: Any, code: str = "") -> FormDiagnostic:

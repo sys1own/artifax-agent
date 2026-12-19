@@ -72,6 +72,15 @@ def test_no_inline_script_style_or_event_handlers() -> None:
     assert 'id="custom-usd" type="number" step="0.01"' in html
 
 
+def test_project_chip_shows_the_tagged_id_and_truncates_long_text() -> None:
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    assert "txt.textContent = '@project:' + state.taggedId;" in app
+    assert "txt.title = p ? (p.display_name + ' · ' + p.status) : state.taggedId;" in app
+    assert (".tag-chip-text" in css and "max-width: 240px" in css and "overflow: hidden" in css
+            and "text-overflow: ellipsis" in css and "white-space: nowrap" in css)
+
+
 @pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
 def test_node_syntax_and_pure_js_unit_tests(tmp_path: Path) -> None:
     app_js = STATIC_DIR / "app.js"

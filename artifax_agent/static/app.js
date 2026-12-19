@@ -816,13 +816,13 @@
       return;
     }
     var p = findProject(state.taggedId);
-    var label = p ? p.display_name : state.taggedId;
     bar.hidden = false;
     var chip = $('tag-chip');
     chip.innerHTML = '';
     var txt = document.createElement('span');
-    txt.textContent = '@project:' + label;
-    txt.title = state.taggedId + (p ? (' · ' + p.status) : '');
+    txt.className = 'tag-chip-text';
+    txt.textContent = '@project:' + state.taggedId;
+    txt.title = p ? (p.display_name + ' · ' + p.status) : state.taggedId;
     var xBtn = document.createElement('button');
     xBtn.type = 'button';
     xBtn.setAttribute('aria-label', 'Untag project');

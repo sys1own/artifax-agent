@@ -4,6 +4,16 @@ from __future__ import annotations
 from enum import IntEnum
 
 
+def clip_text(text: str, limit: int = 900) -> str:
+    """Clip readable diagnostic text at a word boundary, reserving room for an ellipsis."""
+    value = str(text)
+    if len(value) <= limit:
+        return value
+    end = max(0, limit - 3)
+    boundary = value.rfind(" ", 0, end + 1)
+    return value[:boundary if boundary > 0 else end].rstrip() + "..."
+
+
 class ExitCode(IntEnum):
     """Code 1 is reserved for unexpected interpreter errors; every planned terminal condition has its own code."""
 

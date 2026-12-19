@@ -116,6 +116,56 @@ def test_init_lock_crash_displays_one_error_and_settled_budget_before_terminal(t
     assert frames[i - 1]["data"]["spent_usd"] == 0.00102
 
 
+def test_post_run_tech_spec_settles_orphan_reservations_before_the_last_sse_budget_update(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from artifax_agent.service.lifecycle import _recover_post_run_reservations
+
+    cfg = WebConfig(projects_dir=tmp_path / "projects", provider="test", reasoning_model="fake-pro",
+                    fast_model="fake-flash", pricing=PRICING_FIXTURE, runner="thread")
+    pid = "post-run-settlement-01"
+    ws = seed_workspace(cfg.projects_dir / pid, verdict="STALLED_CIRCUIT_BREAKER", fsm_state="STALLED_CIRCUIT_BREAKER")
+    db = open_db(ws, read_only=False)
+    try:
+        row = latest_run(db)
+        gov = BudgetGovernor(db, BillingLedger(ws / ART / LEDGER_NAME), row["run_id"],
+                             BudgetLimits.model_validate_json(row["budget_limits_json"]), PRICING_FIXTURE)
+        reservation = gov.reserve(scope="OUTER_AGENT", cycle_id=2, model_id="fake-flash", prompt_tokens_est=100,
+                                  max_output_tokens=100)
+        assert gov.usage().pending_count == 1
+        recovered = []
+        _recover_post_run_reservations(SimpleNamespace(gov=gov), recovered.append)
+        assert recovered and "CRASH_CHARGED" in recovered[0]
+        status = db.query_one("SELECT status FROM budget_reservations WHERE reservation_id=?", (reservation,))
+        assert status["status"] == "CRASH_CHARGED"
+        assert gov.usage().pending_count == 0
+        pending = db.query_one(
+            "SELECT COALESCE(SUM(reserved_cost_usd),0) AS reserved FROM budget_reservations "
+            "WHERE run_id=? AND status='PENDING'", (row["run_id"],))
+        assert pending["reserved"] == 0.0
+    finally:
+        db.close()
+
+    (ws / ART / "events.jsonl").write_text(
+        json.dumps({"ts": utc_now(), "kind": "WEB_RUN_ENDED", "exit": "finished",
+                    "verdict": "STALLED_CIRCUIT_BREAKER", "cycles": 2, "spent_usd": 0.0}) + "\n"
+        + json.dumps({"ts": utc_now(), "kind": "TECH_SPEC_PROGRESS", "phase": "ready",
+                      "text": "Technology specification ready"}) + "\n",
+        encoding="utf-8",
+    )
+    with TestClient(create_app(cfg), base_url="http://127.0.0.1:8000") as client:
+        response = client.get(f"/api/v1/projects/{pid}/stream?once=true")
+    assert response.status_code == 200
+    frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    spec_index = next(i for i, frame in enumerate(frames)
+                      if frame["type"] == "log" and frame["data"].get("tag") == "tech_spec")
+    budget_updates = [(i, frame) for i, frame in enumerate(frames) if frame["type"] == "budget_update"]
+    assert budget_updates and budget_updates[-1][0] > spec_index
+    settled = budget_updates[-1][1]["data"]
+    assert settled["pending_reservations"] == 0
+    assert settled["pending_reserved_usd"] == 0.0 and settled["reserved_usd"] == 0.0
+
+
 def test_sse_durable_replay_and_last_event_id(tmp_path: Path) -> None:
     cfg = WebConfig(
         projects_dir=tmp_path / "projects",
