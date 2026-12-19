@@ -31,12 +31,19 @@ import math
 import re
 from typing import Any
 
+from hypo_verify.nl.assemble import RESERVED_NAMES
+
 from ..composition.rhs_expr import RhsError, eval_rhs_ast, rhs_ast, rhs_symbols
 
 __all__ = ["build_implicit_balance_form", "implicit_component_id"]
 
 _MAX_PROBES = 243
 _SCAN = [10.0 ** (-3.0 + 6.0 * i / 120.0) for i in range(121)]  # relative excess over the reference constant, 1e-3 .. 1e3
+
+
+#: names the verifier gives a meaning of its own (time, state, call-only operators, ...): a locked constant carrying one is
+#: renamed inside the form (the Level 1 licence matches a pinned constant by value and dimension as well as by name)
+_VERIFIER_RESERVED = frozenset(RESERVED_NAMES) | {"t", "time", "dt", "step", "steps", "clock", "elapsed", "state", "initial"}
 
 
 def implicit_component_id(unknown: str) -> str:
@@ -297,7 +304,20 @@ def _from_equation(eq: Any, unknown: str, unit: str, dvs: dict[str, Any], consts
         return None
     net = f"({lhs_t}) - ({rhs_t})" if sign > 0 else f"({rhs_t}) - ({lhs_t})"  # N decreases through the root
     inputs = " and ".join(f"{n} in [{_fmt(dvs[n].lo)}, {_fmt(dvs[n].hi)}] {dvs[n].unit_expr}" for n in used_dvs)
-    return {
+    clash = [n for n in (*used_dvs, unknown) if n in _VERIFIER_RESERVED]
+    if clash:
+        return None  # a design variable or the unknown cannot be renamed without breaking the component wiring
+    taken = set(dvs) | set(consts) | {unknown}
+    renames: dict[str, str] = {}
+    for n in used_consts:
+        if n in _VERIFIER_RESERVED:
+            new, i = f"{n}_c", 1
+            while new in taken or new in _VERIFIER_RESERVED:
+                i += 1
+                new = f"{n}_c{i}"
+            taken.add(new)
+            renames[n] = new
+    form = {
         "schema_version": "invar.form.fixed_point.v1",
         "scientific_domain": "PHYSICS_THERMO",
         "problem_summary": f"Locked balance {eq.equation_id} determines {unknown}",
@@ -312,3 +332,8 @@ def _from_equation(eq: Any, unknown: str, unit: str, dvs: dict[str, Any], consts
         "source_quote": (f"For every {inputs} there is a stable equilibrium {unknown} in [{_fmt(lo_br)}, {_fmt(hi_br)}] {unit} "
                          f"with {unknown} <= {bound_s} {unit}"),
     }
+    if renames:
+        from .form_projection import _rename_in
+
+        form = _rename_in(form, renames)
+    return form

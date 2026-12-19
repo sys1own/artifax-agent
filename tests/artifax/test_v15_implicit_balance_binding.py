@@ -205,3 +205,17 @@ def test_a_balance_whose_intermediates_are_undefined_is_not_bound() -> None:
     with pytest.raises(ConfigError) as exc:
         _task(lhs="I^2 * rho_Tb * L / (w * t_bus)", rhs=_RHS)
     assert exc.value.code == "TASK_UNDEFINED_SYMBOL" and "rho_Tb" in exc.value.message
+
+
+def test_a_locked_constant_named_like_a_verifier_time_symbol_is_renamed_inside_the_form_and_still_certifies() -> None:
+    """Seen live: the lock named the busbar thickness `t`; the verifier reads `t` as time (ORACLE_DIMENSION_MISMATCH)."""
+    task = _task(rename={"t_bus": "t"})
+    built = build_implicit_balance_form(task, "T_b", "K")
+    assert built is not None
+    form, _ = built
+    assert "t" not in {p["name"] for p in form["parameters"]} and "t_c" in {p["name"] for p in form["parameters"]}
+    assert preflight_form(form, target_id="FIXED_POINT_STABILITY", deep=True) is None
+
+
+def test_a_reserved_name_on_a_design_variable_is_not_bound() -> None:
+    assert build_implicit_balance_form(_task(rename={"w": "t"}), "T_b", "K") is None
