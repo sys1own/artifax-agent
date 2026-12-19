@@ -43,20 +43,47 @@ def implicit_component_id(unknown: str) -> str:
     return re.sub(r"[^a-z0-9_]+", "_", f"implicit_{unknown}".lower()).strip("_")[:48]
 
 
+_MAX_INLINE_DEPTH = 32
+_MAX_TEXT = 4000
+
+
 def _inline(text: str, defs: dict[str, str], keep: set[str]) -> str | None:
-    """Substitute locked `definition_expr` metrics into an equation side (bounded depth; None on a cycle or overflow)."""
-    for _ in range(5):
-        try:
-            syms = rhs_symbols(text)
-        except RhsError:
-            return None
-        todo = [s for s in syms if s in defs and s not in keep]
-        if not todo:
-            return text
-        for s in todo:
-            text = re.sub(rf"(?<![A-Za-z0-9_.]){re.escape(s)}(?![A-Za-z0-9_])", f"({defs[s]})", text)
-        if len(text) > 4000:
-            return None
+    """Substitute locked definitions into an equation side until only `keep` symbols and free symbols remain.
+
+    The chain may be arbitrarily deep (bounded by `_MAX_INLINE_DEPTH` levels and `_MAX_TEXT` characters). A cyclic chain
+    (`a = f(b)`, `b = g(a)`) or an overflow returns None, so the caller falls through to the reasoning route (fail closed)."""
+    def deps(t: str) -> set[str]:
+        return {s for s in rhs_symbols(t) if s in defs and s not in keep}
+
+    try:
+        # cycle check over the definition graph reachable from `text` (iterative DFS, colours: 1 = on stack, 2 = done)
+        colour: dict[str, int] = {}
+        for root in sorted(deps(text)):
+            stack: list[tuple[str, list[str]]] = [(root, sorted(deps(defs[root])))]
+            colour[root] = 1
+            while stack:
+                node, todo = stack[-1]
+                if not todo:
+                    colour[node] = 2
+                    stack.pop()
+                    continue
+                nxt = todo.pop()
+                c = colour.get(nxt, 0)
+                if c == 1:
+                    return None  # a definition cycle: no finite closed form
+                if c == 0:
+                    colour[nxt] = 1
+                    stack.append((nxt, sorted(deps(defs[nxt]))))
+        for _ in range(_MAX_INLINE_DEPTH):
+            todo_syms = deps(text)
+            if not todo_syms:
+                return text
+            for sym in todo_syms:
+                text = re.sub(rf"(?<![A-Za-z0-9_.]){re.escape(sym)}(?![A-Za-z0-9_])", f"({defs[sym]})", text)
+            if len(text) > _MAX_TEXT:
+                return None
+    except RhsError:
+        return None
     return None
 
 
@@ -178,12 +205,19 @@ def _from_equation(eq: Any, unknown: str, unit: str, dvs: dict[str, Any], consts
     if not used_dvs:
         return None
     anchor_names = [n for n in used_consts if consts[n][1].strip() == unit.strip() and consts[n][0] > 0.0]
+    if not anchor_names:
+        # v1.6: no same-unit constant inside the balance; any LOCKED constant of the unknown's own unit still licenses the scale
+        # (Level 1 licence: a locked constant, by name and dimension) and is pinned as an extra parameter of the form
+        anchor_names = sorted(n for n in consts if consts[n][1].strip() == unit.strip() and consts[n][0] > 0.0)
+        extra_param = anchor_names[:1]
+    else:
+        extra_param = []
     anchors = [consts[n][0] for n in anchor_names]
     if not anchors:
         return None  # the scan needs a same-unit reference above which the unknown lives (e.g. an ambient temperature)
     ref = min(anchors)
     scale_name = next(n for n in anchor_names if consts[n][0] == ref)
-    base_env = {n: consts[n][0] for n in used_consts}
+    base_env = {n: consts[n][0] for n in [*used_consts, *extra_param]}
     axes = [[dvs[n].lo, 0.5 * (dvs[n].lo + dvs[n].hi), dvs[n].hi] for n in used_dvs]
     designs = [dict(zip(used_dvs, c)) for c in itertools.islice(itertools.product(*axes), _MAX_PROBES)]
 
@@ -267,7 +301,8 @@ def _from_equation(eq: Any, unknown: str, unit: str, dvs: dict[str, Any], consts
         "schema_version": "invar.form.fixed_point.v1",
         "scientific_domain": "PHYSICS_THERMO",
         "problem_summary": f"Locked balance {eq.equation_id} determines {unknown}",
-        "parameters": [{"name": n, "unit": consts[n][1], "value": _fmt(consts[n][0])} for n in used_consts],
+        "parameters": [{"name": n, "unit": consts[n][1], "value": _fmt(consts[n][0])}
+                       for n in [*used_consts, *(x for x in extra_param if x not in used_consts)]],
         "searched": [{"name": n, "unit": dvs[n].unit_expr, "low": _fmt(dvs[n].lo), "high": _fmt(dvs[n].hi)} for n in used_dvs],
         "unknowns": [{"name": unknown, "unit": unit, "low": _fmt(lo_br), "high": _fmt(hi_br)}],
         "balances": [{"unknown": unknown, "kind": "zero_balance", "expr": f"0.001 * {scale_name} * (({net}) / ({den_t}))"}],

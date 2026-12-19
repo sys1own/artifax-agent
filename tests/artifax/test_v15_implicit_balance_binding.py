@@ -95,8 +95,16 @@ def test_equations_outside_the_class_return_none(lhs: str, rhs: str) -> None:
 
 
 def test_missing_same_unit_reference_returns_none() -> None:
-    consts = tuple(c for c in _CONSTS if c[0] not in ("T_a", "T_ref"))
-    assert build_implicit_balance_form(_task(consts=consts, rhs="h_nat * (T_b)^1.25 * A_s"), "T_b", "K") is None
+    # the lock gate (TASK_UNDEFINED_SYMBOL) no longer lets a balance name an undeclared reference, so the builder is probed with
+    # a view of a sealed task whose same-unit constants are hidden
+    from types import SimpleNamespace
+
+    task = _task()
+    view = SimpleNamespace(
+        design_variables=task.design_variables, objectives=task.objectives, constraints=task.constraints,
+        governing_equations=task.governing_equations,
+        global_constants={n: v for n, v in task.global_constants.items() if n not in ("T_a", "T_ref")})
+    assert build_implicit_balance_form(view, "T_b", "K") is None
 
 
 def test_the_unknown_may_not_be_a_design_variable_or_constant() -> None:
@@ -190,6 +198,10 @@ def test_balance_split_over_defining_equations_with_a_named_exponent_closes_and_
 
 
 def test_a_balance_whose_intermediates_are_undefined_is_not_bound() -> None:
-    """A lock that leaves `rho_Tb` and `A_s` undefined (seen live) cannot be solved: the route stays on the LLM path."""
-    task = _task(lhs="I^2 * rho_Tb * L / (w * t_bus)", rhs=_RHS)
-    assert build_implicit_balance_form(task, "T_b", "K") is None
+    """A lock that leaves `rho_Tb` undefined (seen live) cannot be solved. v1.6: it is refused at the lock (TASK_UNDEFINED_SYMBOL)
+    so the repair happens in INIT_LOCK instead of burning verification cycles."""
+    from artifax_agent.schemas.errors import ConfigError
+
+    with pytest.raises(ConfigError) as exc:
+        _task(lhs="I^2 * rho_Tb * L / (w * t_bus)", rhs=_RHS)
+    assert exc.value.code == "TASK_UNDEFINED_SYMBOL" and "rho_Tb" in exc.value.message

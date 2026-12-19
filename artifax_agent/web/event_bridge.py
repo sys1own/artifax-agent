@@ -213,6 +213,10 @@ async def stream_project_events(
         kind, state = obj.get("kind"), obj.get("state")
         if kind == "WEB_RUN_ENDED" or (kind == "STATE" and (state == "FINALIZE_DOSSIER" or state in TERMINAL_STATES)):
             return _flush_closed(int(ev_cycle) if isinstance(ev_cycle, int) else ctx.last_cycle, ev_ts)
+        if kind == "STATE" and state == "DIAGNOSE_SIM_BOTTLENECK" and isinstance(ev_cycle, int) and ev_cycle >= 1:
+            # this STATE is persisted after cycle `ev_cycle` closed and before the next cycle's counter advances: `Cycle N
+            # done` must precede `Cycle N+1 · diagnosing`
+            return _flush_closed(ev_cycle, ev_ts)
         if isinstance(ev_cycle, int) and ev_cycle > 1:
             return _flush_closed(ev_cycle - 1, ev_ts)
         return []

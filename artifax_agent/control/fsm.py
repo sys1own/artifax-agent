@@ -42,6 +42,8 @@ from .bottleneck import Bottleneck, certified_front, phase_for, rank_bottlenecks
 from .bound_claim import build_bound_form
 from .cycle_brief import build_brief
 from .form_projection import preflight_form
+from .direct_definition import build_definition_sweep_form, definition_component_id
+from .widened_recert import widen_form_to_child_box
 from .implicit_binding import build_implicit_balance_form, implicit_component_id
 from .llm_agent import TranslationFailed
 from .termination import TerminationState, evaluate_termination
@@ -335,12 +337,23 @@ class ArtifaxFSM:
             dvs = {d.name: d for d in self.task.design_variables}
             consts = self.task.global_constants
             active_outputs = {p.name for c in (ir.components if ir else ()) for p in c.ports if is_producing_port(p.role)}
+            widened_pending = list(self.ctx.get("recert_widened_pending") or [])
             for item in reusable:
                 cid = str(item.get("component_id") or "")
-                if not cid or cid in tried or cid in active_ids:
+                if not cid or cid in active_ids:
                     continue
-                tried.append(cid)
-                self.ctx["recertified_parents"] = tried
+                fall_back = False
+                if cid in tried:
+                    # v1.6 N3: the widened-box attempt of this component did not commit (Falsum falsified or a gate refused the
+                    # claim on the wider box): certify the parent's own form on the parent box (PARTIAL_OVERLAP; B2 extends it)
+                    if cid not in widened_pending:
+                        continue
+                    widened_pending.remove(cid)
+                    self.ctx["recert_widened_pending"] = widened_pending
+                    fall_back = True
+                else:
+                    tried.append(cid)
+                    self.ctx["recertified_parents"] = tried
                 raw_form = item.get("structured_target_form")
                 target_id = str(item.get("falsum_target_id") or "PARAM_SWEEP_UNIVERSAL")
                 if not isinstance(raw_form, dict):
@@ -370,10 +383,23 @@ class ArtifaxFSM:
                 if not compatible:
                     continue
                 form = json.loads(json.dumps(raw_form))
+                widened = False
+                if not fall_back:
+                    wide = widen_form_to_child_box(form, dvs)
+                    if wide is not None:
+                        wide_problem = preflight_form(wide, target_id=target_id, deep=True)
+                        if wide_problem is None:
+                            form, widened = wide, True
+                            widened_pending.append(cid)
+                            self.ctx["recert_widened_pending"] = widened_pending
+                        else:
+                            self.diagnostic("PARENT_WIDENED_RECERTIFICATION_REFUSED", {
+                                "component_id": cid, "reason": str(wide_problem)[:300]})
                 if preflight_form(form, target_id=target_id, deep=True) is None:
                     self.diagnostic("PARENT_COMPONENT_RECERTIFICATION", {
                         "component_id": cid, "target_id": target_id,
                         "subsystem": item.get("subsystem_tag", "inherited"),
+                        "box": "CHILD_WIDENED" if widened else "PARENT",
                     })
                     return HypothesisProposal(
                         target_subsystem=normalize_slug(str(item.get("subsystem_tag") or (self.task.required_subsystems[0] if self.task.required_subsystems else "core"))),
@@ -384,7 +410,8 @@ class ArtifaxFSM:
                         fidelity_tier=int(item.get("fidelity_tier") or 2),
                         structured_target_form=form,
                         addresses_bottleneck_id=bns[0].bottleneck_id,
-                        engineering_rationale=f"Deterministic zero-LLM re-certification of compatible parent component {cid} in child workspace (Invariant I6).",
+                        engineering_rationale=(f"Deterministic zero-LLM re-certification of compatible parent component {cid} in child workspace "
+                                               f"(Invariant I6) over the {'child widened' if widened else 'parent'} design box."),
                     )
         # (B) Zero-LLM direct-formula binding for locked definition_expr over locked design vars & global constants
         direct_tried = list(self.ctx.get("direct_def_attempted") or [])
@@ -462,6 +489,38 @@ class ArtifaxFSM:
                     addresses_bottleneck_id=b.bottleneck_id,
                     engineering_rationale=f"Zero-LLM deterministic certification of locked metric definition {spec.metric_port} := {spec.definition_expr}.",
                 )
+        # (D) v1.6 L1: zero-LLM binding of a DEFINED dependency (`P_vis = f_bit * k_B * T_b * ln2`) that the locked definition of a
+        # metric is built on. The bottleneck ranker puts that law first; the swept law certifies deterministically, and the
+        # infeasibility prover composes it with the locked definition (a pinned point law can never be a sweep claim itself).
+        dep_tried = list(self.ctx.get("definition_dependency_attempted") or [])
+        for b in bns:
+            dep = (getattr(b, "detail", None) or {}).get("definition_dependency") if b.bottleneck_id.startswith("B1:") else None
+            if not dep or dep in dep_tried:
+                continue
+            dep_tried.append(dep)
+            self.ctx["definition_dependency_attempted"] = dep_tried
+            built_def = build_definition_sweep_form(self.task, str(dep))
+            cid = definition_component_id(str(dep))
+            if built_def is None or cid in active_ids:
+                continue
+            dform, src_id = built_def
+            problem = preflight_form(dform, target_id="PARAM_SWEEP_UNIVERSAL", deep=True)
+            if problem is not None:
+                self.diagnostic("DEFINITION_DEPENDENCY_BINDING_REFUSED", {"symbol": dep, "source": src_id, "reason": str(problem)[:300]})
+                continue
+            self.diagnostic("DEFINITION_DEPENDENCY_BINDING", {"symbol": dep, "component_id": cid, "source": src_id})
+            return HypothesisProposal(
+                target_subsystem=normalize_slug(src_id),
+                candidate_component_id=cid,
+                hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+                falsum_mode="MODE_B_STRUCTURED",
+                falsum_target_id="PARAM_SWEEP_UNIVERSAL",
+                fidelity_tier=2,
+                structured_target_form=dform,
+                addresses_bottleneck_id=b.bottleneck_id,
+                engineering_rationale=f"Zero-LLM deterministic certification of the locked definition of {dep} ({src_id}), the "
+                                      f"quantity the definition of {b.detail.get('dependent_metric')} is built on.",
+            )
         # (C) Zero-LLM implicit-balance binding: a locked governing equation that determines a constrained/optimised state
         # (e.g. a steady-state temperature) is encoded as the one FIXED_POINT_STABILITY form the verifier accepts, built from
         # the locked equation itself. The dry compile + real Falsum run still decide; a refusal falls through to the LLM route.

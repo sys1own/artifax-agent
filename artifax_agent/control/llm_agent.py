@@ -496,8 +496,12 @@ class OuterLLMAgent:
             problem = preflight_form(form, target_id=target_id, deep=True)
             if problem:
                 error = problem[:900]
-                self._emit("TARGET_FORM_PREFLIGHT_REJECTED", {"attempt": attempt, "target": target_id, "error": error})
                 sig = error[:160]
+                # `final` marks the rejection after which no further attempt is made (attempts exhausted, or the same
+                # diagnostic repeating), so the web log never promises a retry that will not happen
+                final = attempt >= MAX_PROJECTION_ATTEMPTS or sig in seen
+                self._emit("TARGET_FORM_PREFLIGHT_REJECTED", {"attempt": attempt, "max_attempts": MAX_PROJECTION_ATTEMPTS,
+                                                              "final": final, "target": target_id, "error": error})
                 if sig in seen:      # the same compiler diagnostic twice: the repair is not converging, stop spending
                     self._emit("TARGET_FORM_REPAIR_STALLED", {"attempt": attempt, "target": target_id})
                     break
