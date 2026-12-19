@@ -63,6 +63,13 @@ PROJECTION_STAGE = "artifax_outer_project"  # Mode B target-form projection, als
 MAX_TRANSLATION_ATTEMPTS = 2
 HYPOTHESIS_TRANSLATION_ATTEMPTS = 3  # one more repair round: a rejected proposal costs a whole Pro call (Call 1)
 INIT_LOCK_TRANSLATION_ATTEMPTS = 3  # the lock is the one step whose failure ends the whole run: one more repair round
+_DIRECT_LOCK_CONSTRAINTS = (
+    "Preserve each explicit hard constraint's original metric symbol and comparator. Against a fixed named constant, "
+    "use its stated value and unit as the threshold (keep the constant locked); do not eliminate the physical output "
+    "or replace it with a synthetic algebraic bound. Use rhs_expr only when the stated right-hand side depends on a "
+    "variable or coupled expression. For every rhs_expr, check that the metric and expression both have the exact "
+    "declared SI dimension and scale, with dimensional literals referenced by locked constant name."
+)
 MAX_PROJECTION_ATTEMPTS = 4
 MODE_A_FALLBACK_AFTER = 2  # exhausted Mode B projections on one (target, bottleneck) before Mode A is armed (sticky)
 MODE_A_MAX_PER_BOTTLENECK = 3  # Mode A fallbacks spent on one (target, bottleneck); a repeated brief is never re-spent
@@ -241,6 +248,8 @@ class OuterLLMAgent:
     def _client(self, model: str, tier: Tier, role: str, cycle_id: int) -> Any:
         hook = _RoleHook(self.governor, role, cycle_id, cancel_check=self.cancel_check)
         if self.tiers.provider == "deepseek" and self.tiers.transport is None:
+            if not (self.tiers.api_key or os.environ.get("DEEPSEEK_API_KEY")):
+                raise ConfigError("LLM_API_KEY_UNCONFIGURED", "set DEEPSEEK_API_KEY before starting a DeepSeek run")
             return DeepSeekChatClient(tier=tier, api_key=self.tiers.api_key, model=model,
                                       base_url=self.tiers.base_url, budget_hook=hook)
         return ChatLLMClient(provider=self.tiers.provider, model=model, api_key=self.tiers.api_key,
@@ -343,11 +352,15 @@ class OuterLLMAgent:
         schema = model.model_json_schema()
         inv = json.dumps(inventory, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
         error = ""
+        validation_error = ""
+        draft_inventory = ""
         attempts = max_attempts or MAX_TRANSLATION_ATTEMPTS
         for attempt in range(1, attempts + 1):
+            if attempt > 1 and step == "INIT_LOCK":
+                self._emit("INIT_LOCK_TRANSLATION_RETRY", {"attempt": attempt, "error": error})
             user = (f"ENGINEER CONCLUSION\n{source_text}\n\nVALID INVENTORY\n{inv}\n\nTARGET SCHEMA {model.__name__}"
                     + (f"\n\n{guidance}" if guidance else "")
-                    + (f"\n\nPREVIOUS ATTEMPT WAS REJECTED: {error}\nThis was attempt {attempt - 1} of {attempts}. Fix "
+                    + (f"\n\nPREVIOUS ATTEMPT WAS REJECTED: {error}{draft_inventory}\nThis was attempt {attempt - 1} of {attempts}. Fix "
                        "exactly this problem and return the complete corrected JSON object." if error else ""))
             messages = [{"role": "system", "content": TRANSLATOR_SYSTEM}, {"role": "user", "content": user}]
             res = self._structured(stage=TRANSLATION_STAGE, messages=messages, schema=schema,
@@ -372,13 +385,24 @@ class OuterLLMAgent:
             problem = validate(obj) if validate else None
             if problem:
                 error = problem
+                validation_error = problem
+                if isinstance(obj, TaskSpecDraft):
+                    symbol_units = {x.name: x.unit_expr for x in (*obj.design_variables, *obj.global_constants)}
+                    symbol_units.update((x.metric_port, x.unit_expr) for x in (*obj.objectives, *obj.constraints)
+                                        if x.metric_port not in symbol_units)
+                    draft_inventory = "\nPrevious draft symbol/unit inventory (subject to correction): " + json.dumps(
+                        symbol_units, sort_keys=True,
+                    )
                 continue
             self._emit("TRANSLATION", {"step": step, "schema": model.__name__, "attempt": attempt,
                                        "tier_used": res.tier_used, "parsed": obj.model_dump(mode="json"),
                                        **({"normalized_fields": sorted(set(normalized))} if normalized else {})})
             return obj
+        if step == "INIT_LOCK" and validation_error:
+            error = validation_error
         self._emit("TRANSLATION_FAILED", {"step": step, "schema": model.__name__, "error": error})
-        raise TranslationFailed(step, error)
+        code = validation_error.partition(":")[0] if step == "INIT_LOCK" else ""
+        raise TranslationFailed(step, error, code=code)
 
     def two_stage(self, step: str, brief: str, model: type[M], inventory: Mapping[str, Any], *, cycle_id: int,
                   validate: Callable[[M], str | None] | None = None, max_attempts: int | None = None,
@@ -420,9 +444,18 @@ class OuterLLMAgent:
                  "makes a cross-section, a derived dimension or a denominator zero (a ratio whose lower bound 0 means zero "
                  "wall thickness), and never an endpoint at which a strict inequality such as a derived cavity size > 0 "
                  "collapses (an upper bound of 0.5 for a ratio entering 1 - 2*ratio); give it a strictly positive floor and an "
-                 "upper bound strictly inside every collapse limit. Use prose only.")
-        return self.two_stage("INIT_LOCK", brief, TaskSpecDraft, inventory, cycle_id=cycle_id, validate=validate,
-                              max_attempts=INIT_LOCK_TRANSLATION_ATTEMPTS, repair=repair)[0]
+                 "upper bound strictly inside every collapse limit. " + _DIRECT_LOCK_CONSTRAINTS + " Use prose only.")
+        try:
+            return self.two_stage("INIT_LOCK", brief, TaskSpecDraft, inventory, cycle_id=cycle_id, validate=validate,
+                                  max_attempts=INIT_LOCK_TRANSLATION_ATTEMPTS, guidance=_DIRECT_LOCK_CONSTRAINTS,
+                                  repair=repair)[0]
+        except TranslationFailed as exc:
+            if not exc.code:
+                raise
+            self._emit("INIT_LOCK_REDRAFT", {"error": exc.error})
+            return self.two_stage("INIT_LOCK", brief + "\n\nThe proposed lock failed deterministic validation:\n" + exc.error,
+                                  TaskSpecDraft, inventory, cycle_id=cycle_id, validate=validate, max_attempts=1,
+                                  guidance=_DIRECT_LOCK_CONSTRAINTS, repair=repair)[0]
 
     def revise_lock(self, parent_spec_json: str, directive: str, inventory: Mapping[str, Any], *, cycle_id: int = 0,
                     validate: Callable[[TaskSpecDelta], str | None] | None = None) -> TaskSpecDelta:

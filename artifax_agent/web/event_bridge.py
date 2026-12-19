@@ -109,6 +109,7 @@ def _read_budget_and_cycles(ws: Path) -> tuple[dict[str, Any] | None, list[dict[
             )
             cap_usd = float(limits.get("max_cost_usd") or 0.0)
             spent = round(float(sp["usd"]), 6) if sp else 0.0
+            reserved = round(float(sp["pusd"]), 6) if sp else 0.0
             budget = {
                 "spent_usd": spent,
                 "cap_usd": cap_usd,
@@ -121,7 +122,8 @@ def _read_budget_and_cycles(ws: Path) -> tuple[dict[str, Any] | None, list[dict[
                 "pct": round(min(100.0, (spent / cap_usd) * 100.0), 1) if cap_usd > 0 else 0.0,
                 "pending_reservations": int(sp["pend"]) if sp else 0,
                 # P2-4: `spent_usd` is committed spend only (monotonic); the in-flight worst-case hold is shown apart
-                "pending_reserved_usd": round(float(sp["pusd"]), 6) if sp else 0.0,
+                "pending_reserved_usd": reserved,
+                "reserved_usd": reserved,
             }
             cycles = []
             for cr in db.query(
@@ -260,10 +262,20 @@ async def stream_project_events(
         return kept
 
     def _emit_group(frames: list[ProjectedFrame], cur_line: int) -> list[str]:
+        nonlocal last_budget
         out: list[str] = []
         frames = _dedupe(frames)
         for idx, fr in enumerate(frames):
             is_last = idx == len(frames) - 1
+            if fr.event_type == "run_terminal":
+                settled, _, _ = _read_budget_and_cycles(ws)
+                if settled is None and last_budget is None:
+                    settled = {"spent_usd": fr.data["spent_usd"], "pending_reservations": 0,
+                               "pending_reserved_usd": 0.0, "reserved_usd": 0.0}
+                if settled is not None:
+                    last_budget = settled
+                    out.append(format_sse(event_type="budget_update", project_id=project_id, run_id=ctx.run_id,
+                                          eid=None, ts=fr.ts, data=settled))
             out.append(
                 format_sse(
                     event_type=fr.event_type,
@@ -364,7 +376,7 @@ async def stream_project_events(
             for chunk in _emit_closed(crow, line_no):
                 yield chunk
                 last_send = time.monotonic()
-        if budget is not None:
+        if budget is not None and budget != last_budget:
             last_budget = budget
             yield format_sse(
                 event_type="budget_update",

@@ -50,8 +50,7 @@ def undefined_symbols(task: Any) -> dict[str, list[str]]:
     A balance that leaves `rho_Tb` or `A_s` undefined can never be encoded: the reasoning model has no value to bind, the
     deterministic implicit-balance route has an undefined symbol, and every attempt burns a cycle (v1.5 R2: one of five V-T3
     locks). The lock is the only place it can be repaired, because only the lock may invent or declare a locked quantity.
-    `rhs_expr` is deliberately outside this gate: its symbols may legitimately be outputs of components that do not exist yet
-    (they stay open B1 metrics until a component produces them)."""
+    A component output that has not been built yet can be named by declaring it as a metric or governing equation output."""
     from hypo_verify.ir.function_registry import BUILTIN_CONSTANTS
     from ..composition.rhs_expr import RhsError, rhs_symbols
 
@@ -95,6 +94,7 @@ def undefined_symbols(task: Any) -> dict[str, list[str]]:
         scan(f"objective {o.objective_id} definition_expr", getattr(o, "definition_expr", None))
     for k in task.constraints:
         scan(f"constraint {k.constraint_id} definition_expr", getattr(k, "definition_expr", None))
+        scan(f"constraint {k.constraint_id} rhs_expr", getattr(k, "rhs_expr", None))
     return out
 
 

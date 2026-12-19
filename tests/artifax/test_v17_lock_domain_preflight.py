@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import sqlite3
 
+import pytest
+
 from artifax_agent.schemas.budget import BudgetLimits
 from artifax_agent.schemas.llm_io import (
     ConstantDraft, ConstraintDraft, DesignVariableDraft, ObjectiveDraft, TaskSpecDraft,
@@ -154,6 +156,104 @@ class _StubFSM:
 
     def run(self):
         return "BUDGET_EXHAUSTED_CHECKPOINTED"
+
+
+@pytest.mark.parametrize("repair", [True, False])
+def test_init_lock_retries_dimensional_mismatch_and_settles_budget(tmp_path, monkeypatch, repair):
+    from artifax_agent.composition.system_ir import verify_task_lock
+    from artifax_agent.control.llm_agent import TranslationFailed
+    from artifax_agent.schemas.task_spec import TaskSpec
+
+    good = TaskSpecDraft(
+        task_id="section_sizing", physical_regime="static sizing", required_subsystems=("section",),
+        design_variables=(DesignVariableDraft(name="width", unit_expr="m", lo=0.1, hi=0.5),),
+        objectives=(ObjectiveDraft(objective_id="mass", metric_port="mass", direction="MINIMIZE", unit_expr="kg"),),
+        constraints=(
+            ConstraintDraft(constraint_id="travel", description="travel limit", metric_port="travel",
+                            comparator="<=", threshold=0.05, unit_expr="m"),
+            ConstraintDraft(constraint_id="section_size", description="section size", metric_port="section_moment",
+                            comparator=">=", rhs_expr="width^4", unit_expr="m^4"),
+        ),
+        global_constants=(ConstantDraft(name="travel_limit", value=0.05, unit_expr="m"),),
+    )
+    bad = good.model_copy(update={"constraints": (
+        good.constraints[0], good.constraints[1].model_copy(update={"unit_expr": "m^3"}),
+    )})
+    goal = ("Minimize mass with width in [0.1, 0.5] m and travel_limit = 0.05 m. Hard constraints: "
+            "travel <= travel_limit and section_moment >= width^4.")
+    ws, _, mock = setup_campaign(tmp_path, monkeypatch, [], {})
+    prompts = {"mock-pro": [], "mock-flash": []}
+
+    def responder(body):
+        tier = body["model"]
+        prompts[tier].append(next(m["content"] for m in reversed(body["messages"]) if m["role"] == "user"))
+        if tier == "mock-pro":
+            return "Preserve travel <= travel_limit and the explicit section moment inequality."
+        return (good if repair and len(prompts[tier]) == 2 else bad).model_dump_json()
+
+    def run():
+        return start_run(ws, goal=goal, limits=BudgetLimits(max_cost_usd=0.5, max_cycles=2), pricing=MOCK_PRICING,
+                         assembler=lambda *a, **k: (_StubFSM(), None, None), emit_web_phases=True, log=lambda _: None)
+
+    mock.responder = responder
+    if repair:
+        run()
+        task = TaskSpec.model_validate(_locked_spec(ws))
+        assert verify_task_lock(task)
+        assert (task.constraints[0].metric_port, task.constraints[0].comparator, task.constraints[0].threshold) == (
+            "travel", "<=", 0.05,
+        )
+        assert task.constraints[1].rhs_expr == "width^4"
+        assert len(prompts["mock-pro"]) == 1
+    else:
+        with pytest.raises(TranslationFailed, match="L1_UNIT_DIMENSION_MISMATCH"):
+            run()
+        assert len(prompts["mock-pro"]) == 2
+        assert "L1_UNIT_DIMENSION_MISMATCH" in prompts["mock-pro"][1]
+        assert _locked_spec(ws) == {}
+    assert all("original metric symbol and comparator" in prompts[tier][0] for tier in prompts)
+    feedback = prompts["mock-flash"][1]
+    assert all(x in feedback for x in ("section_size", "rhs_expr evaluates to m^4", "declared unit is m^3",
+                                       '"width": "m"', '"travel_limit": "m"'))
+    journal = [json.loads(line) for line in (ws / ART / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [e["attempt"] for e in journal if e["kind"] == "INIT_LOCK_TRANSLATION_RETRY"] == ([2] if repair else [2, 3])
+    ledger = [json.loads(line) for line in (ws / ART / "billing_ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    flash = {e["id"] for e in ledger if e["op"] == "RESERVE" and e["role"] == "fast"}
+    assert len(flash) == len(prompts["mock-flash"]) == (2 if repair else 4)
+    assert flash <= {e["id"] for e in ledger if e["op"] == "COMMIT"}
+    with sqlite3.connect(ws / ART / "workspace_state.sqlite") as db:
+        assert db.execute("SELECT COUNT(*) FROM budget_reservations WHERE status='PENDING'").fetchone() == (0,)
+
+
+def test_crashed_init_lock_settles_an_unknown_inflight_attempt_at_reserved_cost(tmp_path, monkeypatch):
+    from artifax_agent.control.llm_agent import OuterLLMAgent
+
+    ws, _, _ = setup_campaign(tmp_path, monkeypatch, [], {})
+
+    def interrupted(self, *args, **kwargs):
+        self.governor.reserve(scope="OUTER_AGENT", cycle_id=0, model_id="mock-pro", prompt_tokens_est=100,
+                              max_output_tokens=100, role="reasoning")
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(OuterLLMAgent, "init_lock", interrupted)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        start_run(ws, goal="Design a panel.", limits=BudgetLimits(max_cost_usd=0.5), pricing=MOCK_PRICING)
+    with sqlite3.connect(ws / ART / "workspace_state.sqlite") as db:
+        assert db.execute("SELECT status, actual_cost_usd = reserved_cost_usd FROM budget_reservations").fetchall() == [
+            ("CRASH_CHARGED", 1),
+        ]
+
+
+def test_missing_deepseek_key_is_reported_before_budget_reservation(tmp_path, monkeypatch):
+    from artifax_agent.schemas.errors import ConfigError
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    with pytest.raises(ConfigError, match="set DEEPSEEK_API_KEY") as exc:
+        start_run(tmp_path, goal="Design a panel.", limits=BudgetLimits(max_cost_usd=0.5), pricing=MOCK_PRICING,
+                  provider="deepseek", reasoning_model="mock-pro", fast_model="mock-flash")
+    assert exc.value.code == "LLM_API_KEY_UNCONFIGURED"
+    with sqlite3.connect(tmp_path / ART / "workspace_state.sqlite") as db:
+        assert db.execute("SELECT COUNT(*) FROM budget_reservations").fetchone() == (0,)
 
 
 def _locked_spec(ws):

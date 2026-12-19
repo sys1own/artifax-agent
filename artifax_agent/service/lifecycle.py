@@ -279,7 +279,12 @@ def start_run(
                     provider=provider, reasoning_model=reasoning_model, fast_model=fast_model
                 )
                 gov0 = BudgetGovernor(db, BillingLedger(art / LEDGER_NAME), run_id, limits, pricing)
-                agent_kw: dict[str, Any] = {"diagnostics": lambda k, pl: init_diag(ws, db, run_id, k, pl)}
+                def _init_diagnostic(kind: str, payload: dict[str, Any]) -> None:
+                    init_diag(ws, db, run_id, kind, payload)
+                    if emit_web_phases and kind in ("INIT_LOCK_TRANSLATION_RETRY", "INIT_LOCK_REDRAFT"):
+                        _emit_web_event(ws, kind, {"run_id": run_id, "cycle": 0, "attempt": payload.get("attempt")})
+
+                agent_kw: dict[str, Any] = {"diagnostics": _init_diagnostic}
                 if cancel_check is not None:
                     agent_kw["cancel_check"] = cancel_check
                 init_agent = OuterLLMAgent(tiers, gov0, **agent_kw)
@@ -349,21 +354,24 @@ def start_run(
                     return fixed
 
                 parent_spec = getattr(inherited, "parent_task_spec", None)
-                if parent_spec:
-                    draft = _revise_lock(ws, db, run_id, init_agent, goal, parent_spec, profile, epistemic_scope,
-                                         shbt_pack_digest)
-                else:
-                    draft = init_agent.init_lock(
-                        goal,
-                        {
-                            "instructions": (
-                                "ids lowercase snake_case; SI or derived unit labels like 'm', 'm^2', 'K', 'W', "
-                                "'W/(m^2*K)', '1'"
-                            )
-                        },
-                        validate=_validate_draft,
-                        repair=_repair_domain,
-                    )
+                try:
+                    if parent_spec:
+                        draft = _revise_lock(ws, db, run_id, init_agent, goal, parent_spec, profile, epistemic_scope,
+                                             shbt_pack_digest)
+                    else:
+                        draft = init_agent.init_lock(
+                            goal,
+                            {
+                                "instructions": (
+                                    "ids lowercase snake_case; SI or derived unit labels like 'm', 'm^2', 'K', 'W', "
+                                    "'W/(m^2*K)', '1'"
+                                )
+                            },
+                            validate=_validate_draft,
+                            repair=_repair_domain,
+                        )
+                finally:
+                    gov0.recover_orphaned_reservations()
                 task = draft_to_task_spec(
                     draft,
                     goal,

@@ -61,14 +61,16 @@ def test_an_undefined_symbol_in_a_definition_expr_is_rejected_and_builtin_consta
     assert undefined_symbols(task) == {}
 
 
-def test_rhs_expr_symbols_stay_open_b1_metrics_not_lock_errors() -> None:
+def test_undeclared_rhs_expr_symbols_are_lock_errors() -> None:
     draft = _draft()
     draft = draft.model_copy(update={"constraints": (*draft.constraints, ConstraintDraft(
         constraint_id="m_cap", description="mass cap", metric_port="mass", comparator="<=", rhs_expr="0.5 * M_ref",
         unit_expr="kg"))})
-    # `M_ref` is neither declared nor defined, but a constraint right-hand side may legitimately wait for a component output
     assert undefined_symbols(draft_to_task_spec(draft.model_copy(update={"constraints": draft.constraints[:1]}), "g")) == {}
-    draft_to_task_spec(draft, "cap mass at half of M_ref")
+    with pytest.raises(ConfigError) as exc:
+        draft_to_task_spec(draft, "cap mass at half of M_ref")
+    assert exc.value.code == "TASK_UNDEFINED_SYMBOL"
+    assert "constraint m_cap rhs_expr: M_ref" in exc.value.message
 
 
 # ----------------------------------------------------------------------------------------- R2: implicit_binding hardening

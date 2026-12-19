@@ -7,7 +7,11 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from artifax_agent.service import ART
+from artifax_agent.governance.budget_governor import BudgetGovernor
+from artifax_agent.schemas.budget import BudgetLimits
+from artifax_agent.service import ART, LEDGER_NAME
+from artifax_agent.service.readonly import latest_run, open_db
+from artifax_agent.storage.billing_ledger import BillingLedger
 from artifax_agent.storage.state_db import utc_now
 from artifax_agent.web.config import WebConfig
 from artifax_agent.web.log_projector import ProjectorContext, project_event
@@ -70,6 +74,46 @@ def test_sentinel_never_leaks_through_projector() -> None:
             blob = json.dumps(fr.data)
             for s in sentinels:
                 assert s not in blob, f"sentinel {s} leaked in {fr}"
+
+
+def test_init_lock_crash_displays_one_error_and_settled_budget_before_terminal(tmp_path: Path) -> None:
+    cfg = WebConfig(projects_dir=tmp_path / "projects", provider="test", reasoning_model="fake-pro",
+                    fast_model="fake-flash", pricing=PRICING_FIXTURE, runner="thread")
+    pid = "init-lock-crash-01"
+    ws = seed_workspace(cfg.projects_dir / pid, verdict=None, fsm_state="INIT_LOCK")
+    db = open_db(ws, read_only=False)
+    try:
+        row = latest_run(db)
+        gov = BudgetGovernor(db, BillingLedger(ws / ART / LEDGER_NAME), row["run_id"],
+                             BudgetLimits.model_validate_json(row["budget_limits_json"]), PRICING_FIXTURE)
+        rid = gov.reserve(scope="OUTER_AGENT", cycle_id=0, model_id="fake-flash", prompt_tokens_est=200,
+                          max_output_tokens=1000, role="fast")
+        gov.reconcile(rid, actual_input_tokens=200, actual_output_tokens=800, status="COMMITTED")
+    finally:
+        db.close()
+    message = ("TranslationFailed: INIT_LOCK: L1_UNIT_DIMENSION_MISMATCH: constraint section_size: "
+               "rhs_expr evaluates to m^4 but declared unit is m^3")
+    events = [
+        {"kind": "WEB_PHASE", "phase": "init_lock_start"},
+        {"kind": "INIT_LOCK_TRANSLATION_RETRY", "attempt": 2, "cycle": 0},
+        {"kind": "WEB_ERROR", "code": "WORKER_ERROR", "message": message},
+        {"kind": "WEB_RUN_ENDED", "exit": "crashed", "reason": message},
+    ]
+    (ws / ART / "events.jsonl").write_text(
+        "".join(json.dumps({"ts": utc_now(), **event}) + "\n" for event in events), encoding="utf-8",
+    )
+    with TestClient(create_app(cfg), base_url="http://127.0.0.1:8000") as client:
+        response = client.get(f"/api/v1/projects/{pid}/stream?once=true")
+    assert response.status_code == 200
+    frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert [f["data"].get("text", f["data"].get("message")) for f in frames
+            if f["type"] in {"log", "error"}].count(message) == 1
+    assert any(f["data"].get("text") == "Reformatting model output (attempt 2)" for f in frames)
+    i = next(i for i, frame in enumerate(frames) if frame["type"] == "run_terminal")
+    assert frames[i - 1]["type"] == "budget_update"
+    assert frames[i - 1]["data"]["pending_reserved_usd"] == 0.0
+    assert frames[i - 1]["data"]["reserved_usd"] == 0.0
+    assert frames[i - 1]["data"]["spent_usd"] == 0.00102
 
 
 def test_sse_durable_replay_and_last_event_id(tmp_path: Path) -> None:

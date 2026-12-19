@@ -299,7 +299,6 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         msg = sanitize_log_text(str(line_obj.get("message") or "Run failed"), max_len=240)
         retryable = bool(line_obj.get("retryable", False))
         return [
-            _log_frame(ts, msg, level="error", phase=phase_for_state(None), cycle=cycle),
             ProjectedFrame(
                 event_type="error",
                 ts=ts,
@@ -427,6 +426,14 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
             ctx.seen_reasoning_cycles.add(cycle)
             return [_log_frame(ts, "Reasoning saved for audit", level="info", phase="propose", cycle=cycle, tag="reasoning_saved")]
         return []
+
+    if kind == "INIT_LOCK_TRANSLATION_RETRY":
+        attempt = int(line_obj.get("attempt") or 2)
+        return [_log_frame(ts, f"Reformatting model output (attempt {attempt})", level="warn", phase="understand", cycle=cycle)]
+
+    if kind == "INIT_LOCK_REDRAFT":
+        return [_log_frame(ts, "Revisiting the engineering plan before locking the directive", level="warn",
+                           phase="understand", cycle=cycle)]
 
     if kind == "TRANSLATION":
         attempt = int(line_obj.get("attempt") or 1)

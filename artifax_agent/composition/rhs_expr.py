@@ -17,7 +17,7 @@ from fractions import Fraction
 from typing import Any, Mapping, Sequence
 
 from hypo_verify.ir.expr_ast import expr_free_symbols, parse_expr
-from hypo_verify.ir.units import UnitError, parse_unit, scale_power
+from hypo_verify.ir.units import UnitError, UnitParse, parse_unit, scale_power
 
 from ..schemas.errors import ConfigError
 from ..schemas.system_ir import (
@@ -299,20 +299,24 @@ def eval_rhs_ast(node: Mapping[str, Any], env: Mapping[str, float]) -> float:
     return math.nan
 
 
-def _fmt(dim: Sequence[Fraction]) -> str:
-    return "[" + ", ".join(str(int(x)) if x.denominator == 1 else str(x) for x in dim) + "]"
+def _fmt(dim: Dim, label: str | None = None) -> str:
+    unit = label or UnitParse(dim, Fraction(1)).canonical_si_unit()
+    return unit + " ([" + ", ".join(map(str, dim)) + "])"
 
 
 def check_rhs_against_constraint(k: SystemConstraintSpec, symbol_units: Mapping[str, tuple[Dim, Any]]) -> None:
     """The rhs must carry exactly the constraint's Q^7 dimension and its unit scale (fail-closed)."""
     assert k.rhs_expr is not None
     expr = parse_rhs(k.rhs_expr).model_dump(mode="json")
-    dim, scale = rhs_dimension(expr, symbol_units)
+    try:
+        dim, scale = rhs_dimension(expr, symbol_units)
+    except RhsError as exc:
+        raise RhsError(exc.code, f"constraint {k.constraint_id} rhs_expr: {exc.message}") from exc
     want_dim, want_scale = _unit(k.unit_expr)
     if dim != q7_to_fractions(k.si_dim_q7) or dim != want_dim:
         raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
-                       f"constraint {k.constraint_id}: rhs_expr has dimension {_fmt(dim)} but the constraint is "
-                       f"{_fmt(want_dim)} ({k.unit_expr})")
+                       f"constraint {k.constraint_id}: rhs_expr evaluates to {_fmt(dim)} but declared unit is "
+                       f"{_fmt(q7_to_fractions(k.si_dim_q7), k.unit_expr)}")
     if not _same_scale(scale, want_scale):
         raise RhsError("L1_UNIT_SCALE_MISMATCH",
                        f"constraint {k.constraint_id}: rhs_expr evaluates in a unit of scale {scale} but the "
@@ -328,7 +332,7 @@ def check_definition_expr(label: str, expr_text: str, unit_expr: str,
     if dim != want_dim:
         raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
                        f"{label}: definition_expr {expr_text!r} has dimension {_fmt(dim)} but declared unit is "
-                       f"{_fmt(want_dim)} ({unit_expr})")
+                       f"{_fmt(want_dim, unit_expr)}")
     if not _same_scale(scale, want_scale):
         raise RhsError("L1_UNIT_SCALE_MISMATCH",
                        f"{label}: definition_expr {expr_text!r} evaluates in scale {scale} but declared unit is "
@@ -349,7 +353,7 @@ def check_governing_equation(eq: GoverningEquationSpec, symbol_units: Mapping[st
             if dim != want_dim:
                 raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
                                f"governing equation {eq.equation_id} ({side_name}): has dimension {_fmt(dim)} but "
-                               f"declared unit is {_fmt(want_dim)} ({eq.unit_expr})")
+                               f"declared unit is {_fmt(want_dim, eq.unit_expr)}")
             if not _same_scale(scale, want_scale):
                 raise RhsError("L1_UNIT_SCALE_MISMATCH",
                                f"governing equation {eq.equation_id} ({side_name}): scale {scale} != {want_scale} "
