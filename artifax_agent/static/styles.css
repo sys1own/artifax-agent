@@ -19,6 +19,9 @@
   --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
+/* `el.hidden = true` must always win: author `display` rules (.pill, .popover-panel, ...) otherwise override the UA [hidden] rule. */
+[hidden] { display: none !important; }
+
 @media (prefers-color-scheme: light) {
   :root {
     --bg: #f8fafc;

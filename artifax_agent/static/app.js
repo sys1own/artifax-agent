@@ -356,6 +356,7 @@
     startInFlight: false,
     inspectorOpener: null,
     activeStreams: {},
+    reconnectingStreams: {},
     seenEids: {},
     runCards: {},
     lastEids: {},
@@ -1054,56 +1055,106 @@
     }
   }
 
+  // The topbar pill is derived state: visible only while at least one project's stream is actually reconnecting.
+  function updateConnPill() {
+    var any = false;
+    for (var pid in state.reconnectingStreams) {
+      if (state.reconnectingStreams[pid]) { any = true; break; }
+    }
+    $('conn-pill').hidden = !any;
+  }
+
+  function setStreamReconnecting(projectId, flag) {
+    if (flag) state.reconnectingStreams[projectId] = true;
+    else delete state.reconnectingStreams[projectId];
+    updateConnPill();
+  }
+
+  // Backoff sleep that an abort interrupts immediately (a terminal run or a cancel must not wait out up to 8 s).
+  function abortableSleep(ms, signal) {
+    return new Promise(function (resolve) {
+      if (signal.aborted) { resolve(); return; }
+      var timer = setTimeout(done, ms);
+      function done() {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        resolve();
+      }
+      signal.addEventListener('abort', done);
+    });
+  }
+
   function startStream(projectId) {
     if (state.activeStreams[projectId]) return;
     var ctrl = new AbortController();
     state.activeStreams[projectId] = ctrl;
     var backoff = 500;
 
-    (async function loop() {
-      while (!ctrl.signal.aborted) {
-        try {
-          var hdrs = getAuthHeaders(false);
-          var lastId = state.lastEids[projectId];
-          if (lastId) hdrs['Last-Event-ID'] = String(lastId);
-          var res = await fetch('/api/v1/projects/' + encodeURIComponent(projectId) + '/stream', {
-            headers: hdrs,
-            signal: ctrl.signal
-          });
-          if (!res.ok || !res.body) throw new Error('Stream HTTP ' + res.status);
-          $('conn-pill').hidden = true;
-          backoff = 500;
-          var reader = res.body.getReader();
-          var dec = new TextDecoder('utf-8');
-          var parseState = { buf: '' };
-          while (!ctrl.signal.aborted) {
-            var chunk = await reader.read();
-            if (chunk.done) break;
-            var events = parseSseBuffer(parseState, dec.decode(chunk.value, { stream: true }));
-            for (var i = 0; i < events.length; i++) {
-              var ev = events[i];
-              if (ev.id) {
-                state.lastEids[projectId] = ev.id;
-                sessionStorage.setItem('artifax.eid.' + projectId, ev.id);
-              }
-              try {
-                handleSsePayload(projectId, JSON.parse(ev.data));
-              } catch (_e) {}
-            }
-            var rec = state.runCards[projectId];
-            if (rec && rec.terminal) {
-              ctrl.abort();
-              break;
-            }
-          }
-        } catch (_err) {
-          if (ctrl.signal.aborted) break;
-          $('conn-pill').hidden = false;
-          await new Promise(function (r) { setTimeout(r, backoff); });
-          backoff = Math.min(8000, backoff * 2);
+    function consume(parseState, text) {
+      var events = parseSseBuffer(parseState, text);
+      for (var i = 0; i < events.length; i++) {
+        var ev = events[i];
+        if (ev.id) {
+          state.lastEids[projectId] = ev.id;
+          sessionStorage.setItem('artifax.eid.' + projectId, ev.id);
         }
+        try {
+          handleSsePayload(projectId, JSON.parse(ev.data));
+        } catch (_e) {}
       }
-      delete state.activeStreams[projectId];
+      var rec = state.runCards[projectId];
+      if (rec && rec.terminal) {
+        ctrl.abort();
+        return true;
+      }
+      return false;
+    }
+
+    (async function loop() {
+      try {
+        while (!ctrl.signal.aborted) {
+          var gotData = false;
+          try {
+            var hdrs = getAuthHeaders(false);
+            var lastId = state.lastEids[projectId];
+            if (lastId) hdrs['Last-Event-ID'] = String(lastId);
+            var res = await fetch('/api/v1/projects/' + encodeURIComponent(projectId) + '/stream', {
+              headers: hdrs,
+              signal: ctrl.signal
+            });
+            if (res.status === 404 || res.status === 410) {   // the project is gone: retrying can never succeed
+              ctrl.abort();
+              throw new Error('Stream HTTP ' + res.status);
+            }
+            if (!res.ok || !res.body) throw new Error('Stream HTTP ' + res.status);
+            setStreamReconnecting(projectId, false);
+            var reader = res.body.getReader();
+            var dec = new TextDecoder('utf-8');
+            var parseState = { buf: '' };
+            while (!ctrl.signal.aborted) {
+              var chunk = await reader.read();
+              if (chunk.done) {
+                // flush the decoder and a trailing frame the proxy closed right after
+                consume(parseState, dec.decode() + '\n\n');
+                break;
+              }
+              gotData = true;
+              if (consume(parseState, dec.decode(chunk.value, { stream: true }))) break;
+            }
+          } catch (_err) {
+            if (ctrl.signal.aborted) break;
+          }
+          if (ctrl.signal.aborted) break;
+          // Reached only on a failed connect or a clean close before run_terminal: reconnect with bounded backoff
+          // (never a zero-delay spin) and show the pill until a connection succeeds again.
+          setStreamReconnecting(projectId, true);
+          await abortableSleep(backoff, ctrl.signal);
+          backoff = gotData ? 500 : Math.min(8000, backoff * 2);
+        }
+      } finally {
+        if (state.activeStreams[projectId] === ctrl) delete state.activeStreams[projectId];
+        setStreamReconnecting(projectId, false);
+      }
     })();
   }
 
