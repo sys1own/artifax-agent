@@ -20,6 +20,7 @@ import re
 import shutil
 import tempfile
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -33,7 +34,7 @@ from ..schemas.llm_io import TargetId
 from ..sim.lowering import INTRINSICS
 
 __all__ = ["binding_from_inventory", "pinned_parameter_diagnostic", "target_schema", "expected_schema_version", "form_guidance", "preflight_form", "FormPreflightError",
-    "FormDiagnostic", "DenominatorProbe", "probe_denominators", "MODE_B_TARGETS", "disambiguate_case_collisions"]
+    "FormDiagnostic", "CancellingFormula", "DenominatorProbe", "probe_denominators", "MODE_B_TARGETS", "disambiguate_case_collisions"]
 
 MODE_B_TARGETS = tuple(t for t in TargetId.__args__ if t in FORM_BY_TARGET)  # type: ignore[attr-defined]
 
@@ -135,7 +136,7 @@ def diagnostic_fields(problem: Any) -> dict[str, str]:
     return {k: str(getattr(problem, k, "") or "") for k in ("code", "field", "expression", "hint", "diagnosis")}
 
 
-def render_repair_feedback(problem: Any, *, limit: int = 1400) -> str:
+def render_repair_feedback(problem: Any, *, limit: int = 8000) -> str:
     """The exact structured diagnostic for the retry prompt: error code, offending field, offending expression, then the
     verifier's own text. Nothing is shortened below `limit` characters (the v1.6 loop cut it at 900 and dropped the path)."""
     f = diagnostic_fields(problem)
@@ -359,6 +360,29 @@ class DenominatorProbe:
     diagnosis: str
     denominators: tuple[DenominatorSample, ...]
     worst: DenominatorSample
+    cancelling: tuple["CancellingFormula", ...] = ()
+    inline: "CancellingFormula | None" = None
+
+
+@dataclass(frozen=True)
+class CancellingFormula:
+    name: str
+    expression: str
+    naive_lo: float | None
+    naive_hi: float | None
+    sampled_min: float
+    sampled_max: float
+    depth: int
+    naive_state: str = "bounded"
+
+
+class _UnknownInterval:
+    __slots__ = ()
+
+
+_UNKNOWN_INTERVAL = _UnknownInterval()
+_Interval = tuple[float, float]
+_IntervalResult = _Interval | None | _UnknownInterval
 
 
 def _ast_symbols(node: Any) -> set[str]:
@@ -390,6 +414,212 @@ def _render_rhs_ast(node: Any) -> str:
     if kind == "call":
         return f"{node.get('fn')}({', '.join(_render_rhs_ast(v) for v in node.get('args') or ())})"
     return "?"
+
+
+def _constant_fraction(node: Any) -> Fraction | None:
+    if not isinstance(node, Mapping):
+        return None
+    kind = node.get("kind")
+    if kind == "const":
+        try:
+            return Fraction(int(str(node["num"])), int(str(node.get("den", "1"))))
+        except (KeyError, ValueError, ZeroDivisionError):
+            return None
+    if kind == "unary" and node.get("op") == "neg":
+        value = _constant_fraction(node.get("arg"))
+        return -value if value is not None else None
+    if kind == "binary":
+        lhs, rhs = _constant_fraction(node.get("lhs")), _constant_fraction(node.get("rhs"))
+        if lhs is None or rhs is None:
+            return None
+        op = node.get("op")
+        try:
+            if op == "add":
+                return lhs + rhs
+            if op == "sub":
+                return lhs - rhs
+            if op == "mul":
+                return lhs * rhs
+            if op == "div":
+                return lhs / rhs if rhs else None
+            if op == "pow" and rhs.denominator == 1:
+                return lhs ** rhs.numerator
+        except (ArithmeticError, OverflowError, ValueError):
+            return None
+    return None
+
+
+def _finite_interval(values: Sequence[float]) -> _Interval | None:
+    if not values or not all(math.isfinite(value) for value in values):
+        return None
+    return min(values), max(values)
+
+
+def _integer_power_interval(interval: _Interval, exponent: int) -> _Interval | None:
+    low, high = interval
+    if exponent == 0:
+        return 1.0, 1.0
+    if exponent < 0:
+        if low <= 0 <= high:
+            return None
+        positive_power = _integer_power_interval(interval, -exponent)
+        if positive_power is None or positive_power[0] <= 0 <= positive_power[1]:
+            return None
+        return _finite_interval((1.0 / positive_power[0], 1.0 / positive_power[1]))
+    if exponent % 2:
+        return _finite_interval((low ** exponent, high ** exponent))
+    minimum = 0.0 if low <= 0 <= high else min(low ** exponent, high ** exponent)
+    maximum = max(abs(low), abs(high)) ** exponent
+    return _finite_interval((minimum, maximum))
+
+
+def _naive_interval(node: Any, env: Mapping[str, _IntervalResult]) -> _IntervalResult:
+    """Naive interval bounds for the supported RHS AST subset; unknown nodes stay explicitly unknown."""
+    if not isinstance(node, Mapping):
+        return _UNKNOWN_INTERVAL
+    kind = node.get("kind")
+    if kind == "const":
+        value = _constant_fraction(node)
+        if value is None:
+            return _UNKNOWN_INTERVAL
+        try:
+            return _finite_interval((float(value),))
+        except OverflowError:
+            return None
+    if kind == "sym":
+        return env.get(str(node.get("name")), _UNKNOWN_INTERVAL)
+    if kind == "unary":
+        if node.get("op") != "neg":
+            return _UNKNOWN_INTERVAL
+        value = _naive_interval(node.get("arg"), env)
+        return (-value[1], -value[0]) if isinstance(value, tuple) else value
+    if kind != "binary":
+        return _UNKNOWN_INTERVAL
+    op = node.get("op")
+    if op == "pow":
+        base = _naive_interval(node.get("lhs"), env)
+        exponent = _constant_fraction(node.get("rhs"))
+        if exponent == 0:
+            return 1.0, 1.0
+        if not isinstance(base, tuple) or exponent is None:
+            return _UNKNOWN_INTERVAL if base is _UNKNOWN_INTERVAL or exponent is None else None
+        try:
+            if exponent.denominator == 1:
+                return _integer_power_interval(base, exponent.numerator)
+            if base[0] <= 0:
+                return _UNKNOWN_INTERVAL
+            power = float(exponent)
+            return _finite_interval((base[0] ** power, base[1] ** power))
+        except (ArithmeticError, OverflowError, ValueError):
+            return None
+    if op not in ("add", "sub", "mul", "div"):
+        return _UNKNOWN_INTERVAL
+    lhs, rhs = _naive_interval(node.get("lhs"), env), _naive_interval(node.get("rhs"), env)
+    if lhs is _UNKNOWN_INTERVAL or rhs is _UNKNOWN_INTERVAL:
+        return _UNKNOWN_INTERVAL
+    if lhs is None or rhs is None:
+        return None
+    if not isinstance(lhs, tuple) or not isinstance(rhs, tuple):
+        return _UNKNOWN_INTERVAL
+    a_low, a_high = lhs
+    b_low, b_high = rhs
+    try:
+        if op == "add":
+            return _finite_interval((a_low + b_low, a_high + b_high))
+        if op == "sub":
+            return _finite_interval((a_low - b_high, a_high - b_low))
+        if op == "mul":
+            return _finite_interval((a_low * b_low, a_low * b_high, a_high * b_low, a_high * b_high))
+        if op == "div":
+            if b_low <= 0 <= b_high:
+                return None
+            return _finite_interval((a_low / b_low, a_low / b_high, a_high / b_low, a_high / b_high))
+    except (ArithmeticError, OverflowError, ValueError):
+        return None
+    return _UNKNOWN_INTERVAL
+
+
+def _contains_zero_or_unbounded(interval: _IntervalResult) -> bool:
+    return interval is None or (isinstance(interval, tuple) and interval[0] <= 0 <= interval[1])
+
+
+def _strict_sample_range(values: Sequence[float], point_count: int) -> tuple[float, float] | None:
+    if len(values) != point_count or not values or not all(math.isfinite(value) for value in values):
+        return None
+    minimum, maximum = min(values), max(values)
+    return (minimum, maximum) if minimum > 0 or maximum < 0 else None
+
+
+def _formula_interval_environment(formula_asts: Mapping[str, Mapping[str, Any]], parameters: Mapping[str, float],
+                                  searched: Sequence[Mapping[str, Any]]) -> dict[str, _IntervalResult]:
+    intervals: dict[str, _IntervalResult] = {name: (value, value) for name, value in parameters.items()}
+    for item in searched:
+        intervals[str(item["name"])] = (float(item["low"]), float(item["high"]))
+    pending = dict(formula_asts)
+    for _ in range(len(pending) + 1):
+        progress = False
+        for symbol, ast in tuple(pending.items()):
+            if not _ast_symbols(ast) <= intervals.keys():
+                continue
+            intervals[symbol] = _naive_interval(ast, intervals)
+            del pending[symbol]
+            progress = True
+        if not progress:
+            break
+    return intervals
+
+
+def _cancelling_formulas(denominator: Mapping[str, Any], rendered: str,
+                         formula_asts: Mapping[str, Mapping[str, Any]], formula_exprs: Mapping[str, str],
+                         intervals: Mapping[str, _IntervalResult],
+                         sampled_formulas: Mapping[str, Sequence[float]],
+                         sampled_denominator: Sequence[tuple[float, Mapping[str, float]]],
+                         point_count: int) -> tuple[tuple[CancellingFormula, ...], CancellingFormula | None]:
+    is_formula_symbol = denominator.get("kind") == "sym" and str(denominator.get("name")) in formula_asts
+    inline: CancellingFormula | None = None
+    if not is_formula_symbol:
+        inline_interval = _naive_interval(denominator, intervals)
+        inline_sample = _strict_sample_range([value for value, _point in sampled_denominator], point_count)
+        if inline_sample is not None:
+            inline = CancellingFormula(
+                name="", expression=rendered, naive_lo=inline_interval[0] if isinstance(inline_interval, tuple) else None,
+                naive_hi=inline_interval[1] if isinstance(inline_interval, tuple) else None,
+                sampled_min=inline_sample[0], sampled_max=inline_sample[1], depth=0,
+                naive_state=("bounded" if isinstance(inline_interval, tuple) else
+                             "unbounded" if inline_interval is None else "unknown"),
+            )
+
+    roots = [str(denominator.get("name"))] if is_formula_symbol else sorted(
+        symbol for symbol in _ast_symbols(denominator) if symbol in formula_asts
+    )
+    depths: dict[str, int] = {}
+
+    def walk(symbol: str, depth: int, ancestors: frozenset[str]) -> None:
+        if depth > 4 or symbol in ancestors or symbol not in formula_asts:
+            return
+        depths[symbol] = max(depths.get(symbol, -1), depth)
+        next_ancestors = ancestors | {symbol}
+        for dependency in sorted(_ast_symbols(formula_asts[symbol])):
+            if dependency in formula_asts:
+                walk(dependency, depth + 1, next_ancestors)
+
+    for root in roots:
+        walk(root, 0 if is_formula_symbol else 1, frozenset())
+    candidates: list[CancellingFormula] = []
+    for symbol, depth in depths.items():
+        sampled = _strict_sample_range(sampled_formulas.get(symbol, ()), point_count)
+        interval = intervals.get(symbol, _UNKNOWN_INTERVAL)
+        if sampled is None or not _contains_zero_or_unbounded(interval):
+            continue
+        candidates.append(CancellingFormula(
+            name=symbol, expression=formula_exprs[symbol],
+            naive_lo=interval[0] if isinstance(interval, tuple) else None,
+            naive_hi=interval[1] if isinstance(interval, tuple) else None,
+            sampled_min=sampled[0], sampled_max=sampled[1], depth=depth,
+            naive_state="bounded" if isinstance(interval, tuple) else "unbounded",
+        ))
+    candidates.sort(key=lambda item: (-item.depth, item.name))
+    return tuple(candidates[:3]), inline
 
 
 def _probe_points(form: Mapping[str, Any], names: Sequence[str]) -> list[dict[str, float]]:
@@ -432,6 +662,7 @@ def probe_denominators(form: Any, name: str) -> DenominatorProbe | None:
                 return None
         points = _probe_points(form, names)
         formulas: dict[str, tuple[Mapping[str, Any], str]] = {}
+        formula_names: set[str] = set()
         for key in ("formulas", "balances"):
             for item in form.get(key) or ():
                 if not isinstance(item, Mapping) or not isinstance(item.get("expr"), str):
@@ -440,8 +671,12 @@ def probe_denominators(form: Any, name: str) -> DenominatorProbe | None:
                 if not symbol:
                     continue
                 formulas[symbol] = (rhs_ast(str(item["expr"])), str(item["expr"]))
+                if key == "formulas":
+                    formula_names.add(symbol)
         if name not in formulas:
             return None
+        formula_asts = {symbol: formulas[symbol][0] for symbol in formula_names if symbol in formulas}
+        formula_exprs = {symbol: formulas[symbol][1] for symbol in formula_names if symbol in formulas}
         offending_ast, _ = formulas[name]
         denominator_nodes: dict[str, Mapping[str, Any]] = {}
 
@@ -465,6 +700,7 @@ def probe_denominators(form: Any, name: str) -> DenominatorProbe | None:
         values_by_denominator: dict[str, list[tuple[float, dict[str, float]]]] = {
             rendered: [] for rendered in denominator_nodes
         }
+        sampled_formulas: dict[str, list[float]] = {symbol: [] for symbol in formula_asts}
         for point in points:
             env = {**parameter_values, **point}
             pending = dict(formulas)
@@ -478,6 +714,8 @@ def probe_denominators(form: Any, name: str) -> DenominatorProbe | None:
                     except (ArithmeticError, ValueError):
                         continue
                     env[symbol] = value
+                    if symbol in sampled_formulas:
+                        sampled_formulas[symbol].append(value)
                     del pending[symbol]
                     progress = True
                 if not progress:
@@ -491,7 +729,7 @@ def probe_denominators(form: Any, name: str) -> DenominatorProbe | None:
                     value = math.nan
                 values_by_denominator[rendered].append((value, dict(point)))
 
-        samples: list[DenominatorSample] = []
+        samples: dict[str, DenominatorSample] = {}
         for rendered, sampled in values_by_denominator.items():
             finite = [(value, point) for value, point in sampled if math.isfinite(value)]
             if finite:
@@ -510,15 +748,21 @@ def probe_denominators(form: Any, name: str) -> DenominatorProbe | None:
             denominator_name = str(denominator_nodes[rendered].get("name")) if sym else ""
             _field, definition = _formula_entry(form, denominator_name) if denominator_name else ("", "")
             is_pole = (pole is not None or not finite or (minimum <= 0 <= maximum))
-            samples.append(DenominatorSample(
+            samples[rendered] = DenominatorSample(
                 expression=rendered[:120], formula_expression=definition,
                 minimum=minimum, maximum=maximum, minimum_abs=min_abs, point=min_point, points=len(points),
                 pole_value=pole[0] if pole is not None else (min_value if is_pole else None),
                 pole_point=pole[1] if pole is not None else (min_point if is_pole else None),
-            ))
-        worst = min(samples, key=lambda sample: (sample.pole_value is None, sample.minimum_abs))
+            )
+        worst_rendered, worst = min(samples.items(), key=lambda item: (item[1].pole_value is None,
+                                                                       item[1].minimum_abs))
+        intervals = _formula_interval_environment(formula_asts, parameter_values, searched)
+        cancelling, inline = _cancelling_formulas(denominator_nodes[worst_rendered], worst_rendered, formula_asts,
+                                                  formula_exprs, intervals, sampled_formulas,
+                                                  values_by_denominator[worst_rendered], len(points))
         return DenominatorProbe("DENOMINATOR_POLE" if worst.pole_value is not None
-                                else "INTERVAL_DEPENDENCY_OVERAPPROXIMATION", tuple(samples), worst)
+                                else "INTERVAL_DEPENDENCY_OVERAPPROXIMATION", tuple(samples.values()), worst,
+                                cancelling, inline)
     except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError, RhsError):
         return None
 
@@ -545,6 +789,23 @@ def _unbounded_diagnostic(form: Any, combined: str, detail: str) -> FormDiagnost
                     "of powers/products (a^n - b^n = (a - b)*(a^(n-1) + a^(n-2)*b + ... + b^(n-1)); with "
                     "x_outer = x_inner + delta the difference becomes delta*(positive sum)), or introduce strictly positive "
                     "intermediate formulas whose interval lower bound is > 0. Keep the same physics, units and box.")
+            for item in probe.cancelling:
+                naive = ("unknown" if item.naive_state == "unknown" else
+                         "unbounded" if item.naive_state == "unbounded" else
+                         f"[{item.naive_lo:.4g}, {item.naive_hi:.4g}]")
+                sampled = f"[{item.sampled_min:.4g}, {item.sampled_max:.4g}]"
+                hint += (f" The cancelling difference is in `{item.name} = {item.expression}` "
+                         f"(naive interval {naive}, sampled {sampled}).")
+            if probe.inline is not None:
+                item = probe.inline
+                naive = ("unknown" if item.naive_state == "unknown" else
+                         "unbounded" if item.naive_state == "unbounded" else
+                         f"[{item.naive_lo:.4g}, {item.naive_hi:.4g}]")
+                hint += (f" The inline denominator `{item.expression}` has naive interval {naive} and sampled values "
+                         f"[{item.sampled_min:.4g}, {item.sampled_max:.4g}].")
+            hint += (" Splitting the difference into named parts or adding/subtracting other terms does not help: "
+                     "the SUBTRACTION itself must be eliminated algebraically so every term of the rewritten "
+                     "expression is strictly positive on the box.")
         else:
             point = ", ".join(f"{key}={value:.4g}" for key, value in sorted((worst.pole_point or {}).items()))
             hint = (f"DENOMINATOR_POLE: the denominator `{denominator}` reaches {worst.pole_value:.4g} at {{{point}}} "

@@ -218,6 +218,7 @@ class OuterLLMAgent:
     mode_a_attempts: dict[str, list[str]] = field(default_factory=dict)  # (target:bottleneck) -> Mode A brief fingerprints spent
     projection_memory: dict[str, list[str]] = field(default_factory=dict)  # (target:bottleneck) -> failure fingerprints
     mode_a_cooldown: dict[str, int] = field(default_factory=dict)  # (target:bottleneck) -> last inclusive cooldown cycle
+    last_projection_failure: TranslationFailed | None = None
 
     # --------------------------------------------------------------------------- deterministic Mode B -> Mode A state
     def export_mode_state(self) -> dict[str, Any]:
@@ -485,6 +486,7 @@ class OuterLLMAgent:
 
     def propose_hypothesis(self, brief: str, inventory: Mapping[str, Any], *, cycle_id: int,
                            validate: Callable[[HypothesisProposal], str | None] | None = None) -> HypothesisProposal:
+        self.last_projection_failure = None
         taken = frozenset(str(i) for i in (inventory.get("active_component_ids") or ()))
         proposal, art = self.two_stage(
             "PROPOSE_HYPOTHESIS", brief, HypothesisProposal, inventory, cycle_id=cycle_id, validate=validate,
@@ -532,6 +534,7 @@ class OuterLLMAgent:
             if fallback is not None:
                 self._emit("MODE_B_FALLBACK_MODE_A", {"target": proposal.falsum_target_id, "key": key,
                                                       "attempt": len(self.mode_a_attempts.get(key, ()))})
+                self.last_projection_failure = exc
                 return fallback
             raise
         self.projection_failures.pop(key, None)
@@ -624,6 +627,11 @@ class OuterLLMAgent:
         error = render_repair_feedback(problem) if problem else ""
         previous = json.dumps(initial_form, ensure_ascii=True, separators=(",", ":"))[:3000] if problem else ""
         seen: set[str] = set()
+        prior_projection_diagnosis = ""
+        if problem:
+            initial_diagnosis = diagnostic_fields(problem)["diagnosis"]
+            if initial_diagnosis in ("INTERVAL_DEPENDENCY_OVERAPPROXIMATION", "DENOMINATOR_POLE"):
+                prior_projection_diagnosis = initial_diagnosis
         last_tokens = DEFAULT_PROJECTION_ATTEMPT_TOKENS
         avoid_txt = ("\n\nINVALID PATTERNS ALREADY REJECTED IN EARLIER CYCLES (do not produce them again): "
                      + " | ".join(a[:170] for a in avoid[-PROJECTION_MEMORY_PER_KEY:])) if avoid else ""
@@ -664,6 +672,9 @@ class OuterLLMAgent:
             previous = json.dumps(form, ensure_ascii=True, separators=(",", ":"))[:3000]
             problem = preflight_form(form, target_id=target_id, deep=True, binding=binding_from_inventory(inventory))
             if problem:
+                diagnosis = diagnostic_fields(problem)["diagnosis"]
+                if diagnosis in ("INTERVAL_DEPENDENCY_OVERAPPROXIMATION", "DENOMINATOR_POLE"):
+                    prior_projection_diagnosis = diagnosis
                 error = render_repair_feedback(problem)
                 sig = f"{diagnostic_fields(problem)['code']}|{diagnostic_fields(problem)['field']}|{str(problem)[:160]}"
                 # `final` marks the rejection after which no further attempt is made (attempts exhausted, the same
@@ -689,6 +700,8 @@ class OuterLLMAgent:
         payload = {"step": "PROJECT_TARGET_FORM", "schema": version, "error": error,
                    "error_code": fields["code"], "error_class": "VERIFIER_PREFLIGHT" if problem else "SCHEMA",
                    "diagnosis": fields["diagnosis"]}
+        if prior_projection_diagnosis and fields["diagnosis"] != prior_projection_diagnosis:
+            payload["prior_diagnosis"] = prior_projection_diagnosis
         if emit_failure:
             self._emit("TRANSLATION_FAILED", payload)
         raise TranslationFailed("PROJECT_TARGET_FORM", error, fingerprint=fingerprint[:170], code=fields["code"],

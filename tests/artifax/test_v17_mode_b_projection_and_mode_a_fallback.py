@@ -3,6 +3,7 @@ clean stall telemetry and the final-attempt log text (zero tokens, zero network)
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -297,6 +298,70 @@ def test_translation_failure_precedes_the_same_cycle_mode_a_fallback_event(tmp_p
     assert kinds.index("TRANSLATION_FAILED") < kinds.index("MODE_B_FALLBACK_MODE_A")
 
 
+def test_projection_failure_diagnosis_survives_final_error_and_mode_a_fallback(tmp_path, monkeypatch) -> None:
+    long = "Claim {n}: for every input in the stated box, the output stays below the stated limit."
+    agent, _events, _proj_calls = _provider_agent(tmp_path, monkeypatch, lambda n: long.format(n=n))
+    calls = {"count": 0}
+
+    def preflight(_form, **_kwargs):
+        index = calls["count"]
+        calls["count"] += 1
+        if index % 4 == 3:
+            return FormDiagnostic(f"dimension failure {index}", code="E_DIMENSIONAL_MISMATCH",
+                                  field="formulas[0].expr", expression="A(x)/B(x)")
+        return FormDiagnostic(f"interval failure {index}", code="DERIVED_DOMAIN_UNBOUNDED",
+                              field="formulas[0].expr", expression="A(x)-B(x)",
+                              diagnosis="INTERVAL_DEPENDENCY_OVERAPPROXIMATION")
+
+    monkeypatch.setattr(llm_agent, "preflight_form", preflight)
+    assert _cycle(agent, 1) == "FAILED"
+    assert agent.last_projection_failure is None
+    assert _cycle(agent, 2) == "MODE_A_NL"
+    failure = agent.last_projection_failure
+    assert isinstance(failure, TranslationFailed)
+    assert failure.diagnostic_payload["diagnosis"] == ""
+    assert failure.diagnostic_payload["prior_diagnosis"] == "INTERVAL_DEPENDENCY_OVERAPPROXIMATION"
+
+
+def test_fsm_remembers_suppressed_projection_failure_in_the_next_brief(tmp_path) -> None:
+    from artifax_agent.control.bottleneck import Bottleneck
+    from artifax_agent.schemas.llm_io import HypothesisProposal
+    from tests.artifax.test_p3_plateau_and_state_events import _closed_fsm
+
+    fsm = _closed_fsm(tmp_path)
+    bottleneck = {"bottleneck_id": "B1:stress_limit", "tier": 1, "score": 100.0,
+                  "intent": "NEW_SUBSYSTEM_MODEL", "summary": "open metric", "detail": {}}
+    proposal = HypothesisProposal(
+        target_subsystem="section_1", candidate_component_id="stress_map_1",
+        hypothesis_intent="NEW_SUBSYSTEM_MODEL", falsum_mode="MODE_A_NL", falsum_target_id=SWEEP,
+        addresses_bottleneck_id="B1:stress_limit", engineering_rationale="r",
+        nl_hypothesis_brief="For every input in the stated box, the output stays below the stated limit.",
+    )
+    failure = TranslationFailed(
+        "PROJECT_TARGET_FORM", "E_DIMENSIONAL_MISMATCH", fingerprint="E_DIMENSIONAL_MISMATCH formulas[3].expr",
+        diagnostic_payload={"diagnosis": "", "prior_diagnosis": "INTERVAL_DEPENDENCY_OVERAPPROXIMATION"},
+    )
+
+    class FallbackAgent:
+        shbt_laws = {}
+        last_projection_failure = failure
+
+        @staticmethod
+        def propose_hypothesis(*_args, **_kwargs):
+            return proposal
+
+    fsm.agent = FallbackAgent()
+    fsm.ctx.update(cycle_id=2, bottlenecks=[bottleneck], exclusion_cards=[], rejection_memory=[],
+                   recent_inconclusive=[], fingerprints=[], dedup_hits=0)
+    fsm.record = CycleRecord(cycle_id=2, started_utc="now", phase="MODELLING")
+    fsm._infeasibility_gate = lambda *_args: (False, "")
+    assert fsm._propose() == "RUN_FALSUM"
+    brief = fsm._brief(fsm.active_ir(), [Bottleneck(**bottleneck)], fsm.record.phase, "")
+    assert "MODE_B_PROJECTION_FAILED" in brief.text
+    assert "INTERVAL_DEPENDENCY_OVERAPPROXIMATION" in brief.text
+    assert "rewrite A(x)-B(x) as a sum of strictly positive terms" in brief.text
+
+
 def test_mode_a_needs_cycle_headroom_and_projection_retries_stop_early_to_keep_it(monkeypatch) -> None:
     # Leave enough headroom for two repair attempts plus the 36k Mode A reservation, but not a third attempt.
     room = [40_000]
@@ -465,10 +530,15 @@ def test_progress_log_wraps_math_tokens_and_clips_long_notes_at_a_word_boundary(
     from artifax_agent.docs_writer.progress_log import render_cycle
 
     formula = "The relation 6*F_tip*L_beam*h/denom. is verified."
+    witness = "{'b_cav': 0.0285, 'b_spar': 0.03}"
+    bare_math = "Bare a*b_c should also wrap."
     long_note = "word " * 250
-    rendered = render_cycle({"cycle_id": 1, "started_utc": "now", "notes": [formula, long_note]},
+    rendered = render_cycle({"cycle_id": 1, "started_utc": "now", "notes": [formula, witness, bare_math, long_note]},
                             spend={}, remaining={})
     assert "`6*F_tip*L_beam*h/denom`." in rendered
+    assert witness in rendered and witness.count("'") % 2 == 0
+    assert re.search(r"'[^']*`[^']*'", rendered) is None
+    assert "Bare `a*b_c` should also wrap." in rendered
     clipped = next(line for line in rendered.splitlines() if line.startswith("- Note: word"))
     assert clipped.endswith("...") and len(clipped) <= 907
     assert clipped.endswith("word...")

@@ -5,10 +5,13 @@ import itertools
 
 import pytest
 
+from artifax_agent.composition.rhs_expr import rhs_ast
 from artifax_agent.composition.system_ir import build_system_ir
 from artifax_agent.control.form_projection import (
     DenominatorProbe,
     FormDiagnostic,
+    _naive_interval,
+    _UNKNOWN_INTERVAL,
     preflight_form,
     probe_denominators,
     render_repair_feedback,
@@ -63,6 +66,19 @@ def _form(*, factored: bool, tw=(0.0005, 0.01), tf=(0.0005, 0.015), bound="1e12"
     }
 
 
+def _nested_form() -> dict:
+    form = _form(factored=False)
+    form["formulas"] = [
+        {"name": "bi", "unit": "m", "expr": "b - 2*tw"},
+        {"name": "hi", "unit": "m", "expr": "h - 2*tf"},
+        {"name": "I_a", "unit": "m^4", "expr": "(b*h^3 - bi*hi^3)/12"},
+        {"name": "I_b", "unit": "m^4", "expr": "2*tw*h^3"},
+        {"name": "I", "unit": "m^4", "expr": "I_a + I_b"},
+        {"name": "sigma", "unit": "Pa", "expr": "F*L*h/(2*I)"},
+    ]
+    return form
+
+
 def _corner_max_stress() -> float:
     maximum = 0.0
     for b, h, tw, tf in itertools.product(*BOX.values()):
@@ -86,7 +102,38 @@ def test_unfactored_denominator_is_classified_as_interval_dependency() -> None:
     assert "A(x) - B(x)" in problem and "x_outer = x_inner + delta" in problem
     assert probe.worst.expression == "denom" and probe.worst.formula_expression.startswith("b*h^3")
     feedback = render_repair_feedback(problem)
-    assert len(feedback) <= 1400 and str(problem) in feedback and problem.diagnosis in feedback
+    assert len(feedback) <= 8000 and str(problem) in feedback and problem.diagnosis in feedback
+
+
+def test_naive_interval_bounds_preserve_subtraction_and_integer_power_enclosures() -> None:
+    bounds = {"x": (1.0, 2.0)}
+    assert _naive_interval(rhs_ast("x^3 - x^3"), bounds) == (-7.0, 7.0)
+    signed_bounds = {"x": (-2.0, 3.0)}
+    assert _naive_interval(rhs_ast("x^2"), signed_bounds) == (0.0, 9.0)
+    assert _naive_interval(rhs_ast("x^3"), signed_bounds) == (-8.0, 27.0)
+    assert _naive_interval(rhs_ast("1/x"), signed_bounds) is None
+    assert _naive_interval(rhs_ast("x^0.5"), {"x": (1.0, 4.0)}) == (1.0, 2.0)
+    assert _naive_interval(rhs_ast("sqrt(x)"), signed_bounds) is _UNKNOWN_INTERVAL
+
+
+def test_nested_denominator_probe_names_the_deepest_cancelling_formula() -> None:
+    form = _nested_form()
+    problem = preflight_form(form, target_id=SWEEP, deep=True)
+    probe = probe_denominators(form, "sigma")
+    assert isinstance(problem, FormDiagnostic) and problem.diagnosis == "INTERVAL_DEPENDENCY_OVERAPPROXIMATION"
+    assert isinstance(probe, DenominatorProbe) and probe.diagnosis == problem.diagnosis
+    cancelling = next(item for item in probe.cancelling if item.name == "I_a")
+    assert cancelling.naive_lo is not None and cancelling.naive_hi is not None
+    assert cancelling.naive_lo <= 0 <= cancelling.naive_hi
+    assert cancelling.sampled_min > 0
+    assert probe.inline is not None and probe.inline.naive_lo <= 0 <= probe.inline.naive_hi
+    assert "The cancelling difference is in `I_a = (b*h^3 - bi*hi^3)/12`" in problem
+    assert f"naive interval [{cancelling.naive_lo:.4g}" in problem
+    assert f"sampled [{cancelling.sampled_min:.4g}" in problem
+    assert "inline denominator" in problem
+    assert "Splitting the difference into named parts" in problem
+    feedback = render_repair_feedback(problem)
+    assert str(problem) in feedback and "I_a = (b*h^3 - bi*hi^3)/12" in feedback
 
 
 def test_denominator_with_a_sampled_sign_change_is_classified_as_a_pole() -> None:

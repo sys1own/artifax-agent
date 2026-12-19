@@ -30,10 +30,12 @@ def _render_note(note: Any) -> str:
     for index in range(0, len(parts), 2):
         def wrap(match: re.Match[str]) -> str:
             token = match.group()
-            core = token.lstrip("('\"")
+            core = token.lstrip("([{'\"")
             leading = token[:len(token) - len(core)]
-            trimmed = core.rstrip(".,;:)\'\"")
+            trimmed = core.rstrip(".,;:)]}'\"")
             trailing = core[len(trimmed):]
+            if any(ch in token for ch in "'\"`"):
+                return token
             return f"{leading}`{trimmed}`{trailing}" if any(ch in trimmed for ch in "*_^") else token
 
         parts[index] = re.sub(r"\S+", wrap, parts[index])

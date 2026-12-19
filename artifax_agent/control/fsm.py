@@ -646,7 +646,7 @@ class ArtifaxFSM:
 
     _CODE_RE = re.compile(r"\b((?:E|L\d|CLAIM|ORACLE|DERIVED|PLANNING|VAULT|FALSUM|TASK)_[A-Z0-9_]{3,}|"
                           r"INTERVAL_DEPENDENCY_OVERAPPROXIMATION|DENOMINATOR_POLE|IDENTIFIABILITY_FAILED"
-                          r"|TOO_MANY_SLOTS|TAUTOLOGICAL_TARGET|NEEDS_CLARIFICATION)\b")
+                          r"|MODE_B_PROJECTION_FAILED|TOO_MANY_SLOTS|TAUTOLOGICAL_TARGET|NEEDS_CLARIFICATION)\b")
 
     def _store_mode_state(self) -> None:
         export = getattr(self.agent, "export_mode_state", None)
@@ -682,6 +682,24 @@ class ArtifaxFSM:
         # structured failure memory read by the loop controller (exact gate code + offending symbols of THIS cycle)
         self.ctx["last_failure"] = {"cycle": self.cycle_id, "code": code, "symbols": syms,
                                     "detail": " ".join(detail.split())[:160]}
+
+    @staticmethod
+    def _projection_failure_memo(exc: TranslationFailed) -> str:
+        """Build the same bounded projection-repair memory for raised and Mode A-fallback failures."""
+        memo = f"{exc.step} [{exc.fingerprint}]" if exc.fingerprint else f"{exc.step}: {exc.error}"
+        payload = getattr(exc, "diagnostic_payload", {})
+        diagnosis = (str(payload.get("diagnosis") or payload.get("prior_diagnosis") or "")
+                     if isinstance(payload, Mapping) else "")
+        if not diagnosis:
+            source = f"{exc.error} {exc.fingerprint}"
+            diagnosis = next((code for code in ("INTERVAL_DEPENDENCY_OVERAPPROXIMATION", "DENOMINATOR_POLE")
+                              if code in source), "")
+        if diagnosis == "INTERVAL_DEPENDENCY_OVERAPPROXIMATION":
+            if diagnosis not in memo:
+                memo = f"{exc.step} [{diagnosis}] {exc.fingerprint or exc.error}"
+            memo = (f"{memo[:100]}; denominator positive on every sampled point; rewrite A(x)-B(x) as a sum of "
+                    "strictly positive terms (a^n-b^n=(a-b)(…), x_outer=x_inner+delta)")
+        return memo
 
     # ------------------------------------------------------------------------------------------ PROPOSE + DEDUP
     def _brief(self, ir: SystemModelIR | None, bns: list[Bottleneck], phase: str, directive: str):
@@ -833,15 +851,15 @@ class ArtifaxFSM:
             self.record.notes.append(clip_text(exc.error))
             # a projection failure is remembered by its bounded structured fingerprint (verifier code + offending entry and
             # expression), so the next cycle's brief names exactly what not to repeat; any other step keeps its error text
-            memo = f"{exc.step} [{exc.fingerprint}]" if exc.fingerprint else f"{exc.step}: {exc.error}"
-            if "INTERVAL_DEPENDENCY_OVERAPPROXIMATION" in exc.error:
-                memo = (f"{memo[:100]}; denominator positive on every sampled point; rewrite A(x)-B(x) as a sum of "
-                        "strictly positive terms (a^n-b^n=(a-b)(…), x_outer=x_inner+delta)")
+            memo = self._projection_failure_memo(exc)
             self._remember("PROPOSAL_UNTRANSLATABLE", memo)
             self.ctx["recent_inconclusive"] = (self.ctx.get("recent_inconclusive", []) + [
                 f"c{self.cycle_id}:{exc.step} rejected: {clip_text(exc.fingerprint or exc.error, 240)}"])[-4:]
             return "EVALUATE_TERMINATION"
         self._store_mode_state()
+        projection_failure = getattr(self.agent, "last_projection_failure", None)
+        if projection_failure is not None:
+            self._remember("MODE_B_PROJECTION_FAILED", self._projection_failure_memo(projection_failure))
         if (proposal.falsum_mode == "MODE_B_STRUCTURED" and proposal.structured_target_form is None
                 and proposal.hypothesis_intent not in ("CERTIFY_PHYSICAL_UPPER_BOUND", "TEST_GLOBAL_INFEASIBILITY")):
             self.record.outcome = "PROPOSAL_UNTRANSLATABLE"
