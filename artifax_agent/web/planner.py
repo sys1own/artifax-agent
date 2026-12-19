@@ -802,6 +802,11 @@ class PlannerService:
                         warnings.extend(dry_errs[:4])
                         hard_errors = list(dry_errs) if draft_dict is None else []
 
+                if hard_errors:
+                    # no executable draft: the directive is locked from text alone, so it must state every constant's value
+                    fixed = "; ".join(f"{c.name} = {c.value:g} {c.unit_expr}" for c in d.constants)
+                    if fixed and fixed not in cleaned_text:
+                        cleaned_text = cleaned_text.rstrip() + "\n\nFixed constants (SI): " + fixed + "."
                 warnings.extend(open_ended_closure_lint(d))
                 # Deterministic consistency lint
                 declared_names = {dv.name for dv in d.design_variables} | {c.name for c in d.constants}

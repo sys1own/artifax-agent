@@ -102,3 +102,13 @@ def test_a_definition_built_on_a_declared_metric_is_dimension_checked_at_lock_ti
         draft_to_task_spec(_metric_draft("J/m^3"), "energy per area")
     assert exc.value.code == "L1_UNIT_DIMENSION_MISMATCH" and "e_dens" in str(exc.value)
     assert draft_to_task_spec(_metric_draft("J/m^2"), "energy per area").objectives[0].definition_expr == "(Q_c*V_n)/A_s"
+
+
+def test_placeholder_constants_rejected_when_goal_states_no_value():
+    from types import SimpleNamespace as N
+
+    from artifax_agent.service.lock import placeholder_constants
+
+    draft = N(global_constants=[N(name="rho", value=1.0, unit_expr="kg/m^3"), N(name="n", value=1.0, unit_expr="1")])
+    assert placeholder_constants(draft, "design a cell, rho is fixed") == ["rho = 1 kg/m^3"]
+    assert placeholder_constants(draft, "rho = 1 kg/m^3") == []

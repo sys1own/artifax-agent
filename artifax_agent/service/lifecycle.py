@@ -12,7 +12,7 @@ from ..schemas.budget import BudgetLimits, ModelPricingRate
 from ..schemas.errors import TERMINAL_VERDICT_EXIT, ConfigError, ExitCode, IntegrityError
 from . import ART, DB_NAME, LEDGER_NAME
 from .assemble import assemble_fsm
-from .lock import check_numeric_fidelity, draft_to_task_spec
+from .lock import check_numeric_fidelity, draft_to_task_spec, placeholder_constants
 from .lock_domain import check_domain_wellposedness, domain_diagnostic, rename_reserved_symbols, repair_auxiliary_bounds
 from .locking import RunLock
 from .readonly import latest_run, open_db
@@ -314,6 +314,11 @@ def start_run(
                         return ("LOCK_NUMERIC_FIDELITY: these numbers from the goal are missing or changed in the lock: "
                                 + "; ".join(lost) + ". Copy every number of the goal exactly (convert only by the unit's "
                                 "scale); do not round, rewrite fractions or invent values.")
+                    ph = placeholder_constants(d, goal)
+                    if ph:
+                        return ("LOCK_PLACEHOLDER_CONSTANT: these constants were locked as the placeholder 1 but the goal states "
+                                "no such value: " + "; ".join(ph) + ". Use the numeric value the goal states for each constant; "
+                                "never invent a value or default to 1.")
                     # Fix 1: a closed box for an auxiliary variable the goal does not bound must not contain a pole or a
                     # strict-boundary collision (zero-LLM probe of the locked definitions over the box corners/midpoints)
                     report = check_domain_wellposedness(d, goal)
