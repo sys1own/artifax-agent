@@ -121,6 +121,20 @@ test('parseSseBuffer handles split chunks, CRLF, comments, and ids', () => {{
   assert.equal(b[0].data, '{{"a":1}}');
 }});
 
+test('milestoneKey identifies Cycle-done frames and nextBackoff is bounded and escalating', () => {{
+  const done = {{ type: 'log', run_id: 'r1', data: {{ tag: 'cycle_done:2', cycle: 2, text: 'Cycle 2 done · x · $0.01' }} }};
+  assert.equal(app.milestoneKey(done), app.milestoneKey(JSON.parse(JSON.stringify(done))));
+  assert.notEqual(app.milestoneKey(done), app.milestoneKey({{ ...done, run_id: 'r2' }}));
+  assert.equal(app.milestoneKey({{ type: 'log', data: {{ tag: null, cycle: 2, text: 'hi' }} }}), null);
+  assert.ok(app.milestoneKey({{ type: 'cycle_update', run_id: 'r1', data: {{ closed: true, cycle: 2, outcome: 'COMMITTED' }} }}));
+  assert.equal(app.milestoneKey({{ type: 'cycle_update', run_id: 'r1', data: {{ closed: false, cycle: 2 }} }}), null);
+  let b = 500;
+  const seq = [];
+  for (let i = 0; i < 8; i++) {{ b = app.nextBackoff(b, 100); seq.push(b); }}
+  assert.deepEqual(seq, [1000, 2000, 4000, 8000, 8000, 8000, 8000, 8000]);
+  assert.equal(app.nextBackoff(8000, 60000), 500);
+}});
+
 test('resolveAutoIntent and stripProjectTag follow spec D4', () => {{
   assert.equal(app.resolveAutoIntent('', 'BUDGET_CAPPED'), 'resume');
   assert.equal(app.resolveAutoIntent('why did it fail?', 'CERTIFIED_GOAL'), 'ask');

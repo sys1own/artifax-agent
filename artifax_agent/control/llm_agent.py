@@ -39,7 +39,7 @@ from ..governance import provider_errors as _pe
 from ..schemas.errors import ConfigError
 from ..falsum_seam.client import MODE_A_FALLBACK_MAX_TOKENS
 from .form_projection import (
-    MODE_B_TARGETS, diagnostic_fields, disambiguate_case_collisions, expected_schema_version, form_guidance, preflight_form,
+    MODE_B_TARGETS, binding_from_inventory, diagnostic_fields, disambiguate_case_collisions, expected_schema_version, form_guidance, preflight_form,
     render_repair_feedback, target_schema,
 )
 from ..schemas.llm_io import (
@@ -458,7 +458,7 @@ class OuterLLMAgent:
             return proposal
         form = proposal.structured_target_form if not was_mode_a else None
         if form is not None and preflight_form(form, target_id=proposal.falsum_target_id, deep=True,
-                                                refutation_ok=True) is None:
+                                                refutation_ok=True, binding=binding_from_inventory(inventory)) is None:
             return proposal  # the translation already produced a form that dry-compiles: no extra call
         key = self._mode_key(proposal)
         refused_armed = False
@@ -608,7 +608,7 @@ class OuterLLMAgent:
             if renamed:
                 self._emit("TARGET_FORM_CASE_DISAMBIGUATED", {"renamed": renamed})
             previous = json.dumps(form, ensure_ascii=True, separators=(",", ":"))[:3000]
-            problem = preflight_form(form, target_id=target_id, deep=True)
+            problem = preflight_form(form, target_id=target_id, deep=True, binding=binding_from_inventory(inventory))
             if problem:
                 error = render_repair_feedback(problem)
                 sig = f"{diagnostic_fields(problem)['code']}|{diagnostic_fields(problem)['field']}|{str(problem)[:160]}"

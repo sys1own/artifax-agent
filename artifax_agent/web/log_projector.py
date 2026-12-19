@@ -116,6 +116,7 @@ class ProjectorContext:
     closed_cycles_emitted: set[int] = field(default_factory=set)
     objective_units: dict[str, str] = field(default_factory=dict)
     flushed_through: int = 0
+    last_event_ts: str = ""
     last_log_key: tuple[Any, Any] | None = None
     finalize_logged: set[str] = field(default_factory=set)   # v1.6: the terminal verdict line is shown once per stream
 
@@ -212,6 +213,8 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         ctx.last_cycle = cycle_raw
         if ts:
             ctx.cycle_last_ts[cycle_raw] = ts
+    if ts:
+        ctx.last_event_ts = ts
     if line_obj.get("run_id"):
         ctx.run_id = str(line_obj["run_id"])
 
@@ -561,6 +564,19 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
                 cycle=cycle,
             )
         ]
+
+    if kind == "LOOP_DETECTED":
+        return [_log_frame(ts, f"Cycle {cycle} · repeated issue detected", level="warn", phase="evaluate", cycle=cycle,
+                           tag=f"loop:{cycle}")]
+
+    if kind == "RECOVERY_DIRECTIVE_APPLIED":
+        pivot = str(line_obj.get("pivot") or "")
+        msg = {"ROTATE": f"Cycle {cycle} · switching to another open bottleneck to unblock progress",
+               "COOLDOWN_INFEASIBILITY": f"Cycle {cycle} · no conflict found; switching to constructive modelling",
+               "HALT": f"Cycle {cycle} · recovery options exhausted"}.get(
+            pivot, f"Cycle {cycle} · switching approach to resolve a repeated issue")
+        return [_log_frame(ts, msg, level="warn" if pivot == "HALT" else "info", phase="evaluate", cycle=cycle,
+                           tag=f"recovery:{cycle}")]
 
     if kind == "AUTO_FRONTIER_ESCALATION":
         return [_log_frame(ts, "Escalating to the frontier physics profile", level="warn", phase="evaluate", cycle=cycle)]

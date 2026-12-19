@@ -24,6 +24,7 @@ MAX_STREAMS_PER_PROJECT = 4
 MAX_STREAMS_TOTAL = 16
 REPLAY_LINE_CAP = 5000
 REPLAY_BYTE_CAP = 1024 * 1024
+MIN_POLL_S = 0.05
 
 
 def format_sse(
@@ -200,10 +201,20 @@ async def stream_project_events(
             cid = int(crow.get("cycle_id") or 0)
             if cid <= through:
                 ts = ctx.cycle_last_ts.get(cid) or fallback_ts
-                for fr in _dedupe(project_closed_cycle(ts, crow, ctx)):
-                    out.append(format_sse(event_type=fr.event_type, project_id=project_id, run_id=ctx.run_id, eid=None,
-                                          ts=fr.ts, data=fr.data))
+                out.extend(_emit_closed(project_closed_cycle(ts, crow, ctx), cid))
         return out
+
+    def _emit_closed(frames: list[ProjectedFrame], cid: int) -> list[str]:
+        """Closed-cycle frames carry a deterministic per-(run, cycle) identity, so the client (and a reconnecting stream)
+        can never render the same `Cycle N done` twice; ordinary frames keep their `line:idx` identity."""
+        return [format_sse(event_type=fr.event_type, project_id=project_id, run_id=ctx.run_id,
+                           eid=f"cycle:{ctx.run_id}:{cid}:{i}", ts=fr.ts, data=fr.data)
+                for i, fr in enumerate(_dedupe(frames))]
+
+    def _closed_ts(cid: int) -> str:
+        """The cycle's real completion time: the timestamp of its own last journal event, never the poll's `now()`. Only a
+        cycle with no journal event at all (an empty or rotated journal) falls back to the last event time seen."""
+        return ctx.cycle_last_ts.get(cid) or ctx.last_event_ts or utc_now()
 
     def _closed_before_event(obj: Mapping[str, Any]) -> list[str]:
         """Closed-cycle frames that must precede `obj`: earlier cycles before a later cycle's first event, every cycle
@@ -300,6 +311,19 @@ async def stream_project_events(
                         "tag": None,
                     },
                 )
+            # Resume (Last-Event-ID): the skipped lines were already delivered. Replay them silently so the context knows
+            # the cycles they closed and their real timestamps; otherwise the first poll would re-announce every closed
+            # cycle stamped with the current time.
+            for raw_line in all_lines[:start_idx]:
+                if not raw_line.strip():
+                    continue
+                try:
+                    skipped = json.loads(raw_line)
+                except ValueError:
+                    continue
+                _closed_before_event(skipped)
+                project_event(skipped, ctx)
+            ctx.last_log_key = None
             line_no = start_idx
             for raw_line in all_lines[start_idx:]:
                 line_no += 1
@@ -348,6 +372,7 @@ async def stream_project_events(
             return
 
         # Phase 3: Follow mode
+        poll_s = max(MIN_POLL_S, float(poll_s))   # a zero / negative interval can never become a busy loop
         while True:
             await asyncio.sleep(poll_s)
             now = time.monotonic()
@@ -365,9 +390,12 @@ async def stream_project_events(
                         line_no = 0
                     if st.st_size > byte_offset:
                         inode = st.st_ino
-                        with open(events_path, "rb") as fh:
-                            fh.seek(byte_offset)
-                            chunk_bytes = fh.read()
+                        try:
+                            with open(events_path, "rb") as fh:
+                                fh.seek(byte_offset)
+                                chunk_bytes = fh.read()
+                        except OSError:
+                            chunk_bytes = b""     # transient (rotation / lock): retry on the next tick, keep the context
                         last_nl = chunk_bytes.rfind(b"\n")
                         if last_nl >= 0:
                             complete = chunk_bytes[: last_nl + 1]
@@ -398,16 +426,9 @@ async def stream_project_events(
                 budget, cycles, obj_units = _read_budget_and_cycles(ws)
                 ctx.objective_units.update(obj_units)
                 for crow in cycles:
-                    cframes = _dedupe(project_closed_cycle(utc_now(), crow, ctx))
-                    for fr in cframes:
-                        yield format_sse(
-                            event_type=fr.event_type,
-                            project_id=project_id,
-                            run_id=ctx.run_id,
-                            eid=None,
-                            ts=fr.ts,
-                            data=fr.data,
-                        )
+                    cid = int(crow.get("cycle_id") or 0)
+                    for chunk in _emit_closed(project_closed_cycle(_closed_ts(cid), crow, ctx), cid):
+                        yield chunk
                         last_send = time.monotonic()
                 if budget is not None and budget != last_budget:
                     last_budget = budget

@@ -291,8 +291,35 @@
     return true;
   }
 
+  // Identity of a milestone frame that must render exactly once per (run, cycle, outcome) however often the server replays
+  // it (a reconnect, a poll tick, a second tab): `Cycle N done` and its closed `cycle_update`. Null for ordinary frames.
+  function milestoneKey(payload) {
+    if (!payload) return null;
+    var d = payload.data || {};
+    var run = payload.run_id || '';
+    if (payload.type === 'log' && typeof d.tag === 'string' && d.tag.indexOf('cycle_done:') === 0) {
+      return 'done|' + run + '|' + d.cycle + '|' + d.text;
+    }
+    if (payload.type === 'cycle_update' && d.closed === true) {
+      return 'closed|' + run + '|' + d.cycle + '|' + d.outcome;
+    }
+    return null;
+  }
+
+  // Reconnect delay: grows (500 ms -> 8000 ms) unless the previous connection stayed open long enough to be healthy, so a
+  // server that sends a burst and closes at once can never be re-fetched in a tight loop.
+  var BACKOFF_MIN_MS = 500;
+  var BACKOFF_MAX_MS = 8000;
+  var HEALTHY_STREAM_MS = 5000;
+  function nextBackoff(current, connectionMs) {
+    if (connectionMs >= HEALTHY_STREAM_MS) return BACKOFF_MIN_MS;
+    return Math.min(BACKOFF_MAX_MS, Math.max(BACKOFF_MIN_MS, current * 2));
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
+      milestoneKey: milestoneKey,
+      nextBackoff: nextBackoff,
       esc: esc,
       isRunnablePrompt: isRunnablePrompt,
       stripProjectTag: stripProjectTag,
@@ -358,6 +385,7 @@
     activeStreams: {},
     reconnectingStreams: {},
     seenEids: {},
+    seenMilestones: {},
     runCards: {},
     lastEids: {},
     token: sessionStorage.getItem('artifax.token') || null,
@@ -1019,6 +1047,11 @@
     if (!payload || payload.event_version !== '2.0') return;
     if (!state.seenEids[projectId]) state.seenEids[projectId] = new Set();
     if (payload.eid && !dedupeEid(state.seenEids[projectId], payload.eid)) return;
+    var mkey = milestoneKey(payload);
+    if (mkey) {
+      if (!state.seenMilestones[projectId]) state.seenMilestones[projectId] = new Set();
+      if (!dedupeEid(state.seenMilestones[projectId], mkey)) return;
+    }
 
     var rec = ensureRunCard(projectId);
     var t = payload.type;
@@ -1114,6 +1147,7 @@
       try {
         while (!ctrl.signal.aborted) {
           var gotData = false;
+          var openedAt = Date.now();
           try {
             var hdrs = getAuthHeaders(false);
             var lastId = state.lastEids[projectId];
@@ -1149,7 +1183,7 @@
           // (never a zero-delay spin) and show the pill until a connection succeeds again.
           setStreamReconnecting(projectId, true);
           await abortableSleep(backoff, ctrl.signal);
-          backoff = gotData ? 500 : Math.min(8000, backoff * 2);
+          backoff = nextBackoff(backoff, gotData ? Date.now() - openedAt : 0);
         }
       } finally {
         if (state.activeStreams[projectId] === ctrl) delete state.activeStreams[projectId];

@@ -18,16 +18,17 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from hypo_verify.api.embedded import render_form_question, run_structured_fastpath
 from hypo_verify.nl.sample import evaluate_payload, structured_error_digest
 from hypo_verify.nl.target_schemas import FORM_BY_TARGET, form_wire_schema, is_target_form_payload
 
+from ..consistency.pinned_params import unlicensed_form_parameters
 from ..schemas.llm_io import TargetId
 from ..sim.lowering import INTRINSICS
 
-__all__ = ["target_schema", "expected_schema_version", "form_guidance", "preflight_form", "FormPreflightError",
+__all__ = ["binding_from_inventory", "pinned_parameter_diagnostic", "target_schema", "expected_schema_version", "form_guidance", "preflight_form", "FormPreflightError",
            "FormDiagnostic", "MODE_B_TARGETS", "disambiguate_case_collisions"]
 
 MODE_B_TARGETS = tuple(t for t in TargetId.__args__ if t in FORM_BY_TARGET)  # type: ignore[attr-defined]
@@ -357,15 +358,15 @@ def _coded(text: str, form: Any, code: str = "") -> FormDiagnostic:
 
 
 
-def _fastpath_dry_run(form: dict[str, Any], *, refutation_ok: bool = False) -> str | None:
+def _fastpath_dry_run(form: dict[str, Any], *, refutation_ok: bool = False, pins: Any = None) -> str | None:
     """`_fastpath_dry_run_text` with the verifier's error code / offending entry attached (`FormDiagnostic`)."""
-    out = _fastpath_dry_run_text(form, refutation_ok=refutation_ok)
+    out = _fastpath_dry_run_text(form, refutation_ok=refutation_ok, pins=pins)
     if out is None or isinstance(out, FormDiagnostic):
         return out
     return _coded(out, form)
 
 
-def _fastpath_dry_run_text(form: dict[str, Any], *, refutation_ok: bool = False) -> str | None:
+def _fastpath_dry_run_text(form: dict[str, Any], *, refutation_ok: bool = False, pins: Any = None) -> str | None:
     """Run the real Mode B fast path (zero LLM calls) in a throwaway workspace; None only when the claim is certified
     (a discovery). A refused plan, an inconclusive run or a falsified claim comes back as repair feedback instead of
     spending a verified cycle on a form that cannot certify a component."""
@@ -375,7 +376,10 @@ def _fastpath_dry_run_text(form: dict[str, Any], *, refutation_ok: bool = False)
                                       allow_bounded_repair=False, max_wall_clock_s=90.0)
         verdict = str(raw.get("verdict", ""))
         if verdict in ("VERIFIED_DISCOVERY", "VERIFIED_BOUNDARY_DISCOVERY"):
-            return None
+            # a certified claim becomes an ADMITTED component, and Level 1 refuses an admitted component that pins an unlocked
+            # dimensional parameter: reject it here, at zero verifier cost. A falsified claim is negative evidence (0x15
+            # ledger), not a component, so it is never subject to this gate.
+            return pins
         if verdict == "VERIFIED_FALSIFICATION" and refutation_ok:
             return None  # a hypothesis the engineer deliberately asserted: its refutation is evidence for the 0x15 ledger
         if verdict == "VERIFIED_FALSIFICATION":
@@ -428,8 +432,45 @@ def _fastpath_dry_run_text(form: dict[str, Any], *, refutation_ok: bool = False)
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def binding_from_inventory(inventory: Mapping[str, Any]) -> dict[str, Any]:
+    """The symbol-binding context of a projection call, taken from the same inventory the prompt already carries: the locked
+    constants (name -> [value, unit]), the locked design variables, the certified upstream outputs and the epistemic scope."""
+    if "locked_constant_values" not in inventory:
+        return {}     # the caller did not state the locked symbol set: nothing can be judged unbound
+    return {"locked_constants": {str(n): (v[0], v[1]) for n, v in (inventory.get("locked_constant_values") or {}).items()},
+            "design_variables": sorted(str(n) for n in (inventory.get("design_variables") or ())),
+            "active_ports": sorted(str(p) for p in (inventory.get("active_ports") or ())),
+            "scope": str(inventory.get("epistemic_scope") or "STANDARD_PHYSICS")}
+
+
+def pinned_parameter_diagnostic(form: Any, binding: Mapping[str, Any]) -> "FormDiagnostic | None":
+    """Zero-cost Level-1 twin: a dimensional form `parameter` that is not a locked constant, a universal constant or a design
+    variable is rejected HERE, naming every unbound symbol, the valid bound symbols and the three legal repairs, instead of
+    after a paid Falsum run (`L1_UNBOUND_PINNED_PARAMETER`). `gate_l1_static` stays the strict defence in depth."""
+    if not isinstance(form, Mapping):
+        return None
+    locked = {n: (v[0], v[1]) for n, v in (binding.get("locked_constants") or {}).items()}
+    dvs = frozenset(binding.get("design_variables") or ())
+    bad = unlicensed_form_parameters(form.get("parameters"), locked, dvs, str(binding.get("scope") or "STANDARD_PHYSICS"))
+    if not bad:
+        return None
+    names = ", ".join(i.name for i in bad)
+    pins = "; ".join(f"{i.name} = {i.value:g} {i.unit}" for i in bad)
+    valid_c = "; ".join(f"{n} = {v[0]:g} {v[1]}" for n, v in sorted(locked.items())[:14]) or "(none)"
+    ports = list(binding.get("active_ports") or ())
+    hint = (f"UNBOUND PINNED PARAMETER(S): {names} ({pins}). DO NOT pin these as fixed numbers. Valid bound symbols: locked "
+            f"constants [{valid_c}]; design variables {sorted(dvs)}; certified upstream outputs {ports[:12] or '(none)'}. "
+            "Repair by ONE of: (a) replace the parameter by the locked constant of the same dimension (use its exact name "
+            "and value); (b) if it is a dimensionless or derived quantity, write it as a numeric literal inside a formula "
+            "or compute it from locked constants; (c) declare it in `searched` over a physically justified box (it is then "
+            "an input wired from a design variable or an upstream certified output), never as a fixed parameter.")
+    return FormDiagnostic(f"L1_UNBOUND_PINNED_PARAMETER: {pins} is not a locked TaskSpec constant, a universal constant or a "
+                          f"design variable. {hint}", code="L1_UNBOUND_PINNED_PARAMETER", field=f"parameters[{bad[0].name}]",
+                          expression=f"{bad[0].name}={bad[0].value:g} {bad[0].unit}", hint=hint)
+
+
 def preflight_form(form: Any, *, target_id: str | None = None, deep: bool = False,
-                   refutation_ok: bool = False) -> str | None:
+                   refutation_ok: bool = False, binding: Mapping[str, Any] | None = None) -> str | None:
     """Zero-token dry compile. Returns None when the form compiles cleanly, else concise compiler diagnostics.
 
     `deep=True` additionally executes the real Mode B fast path in a scratch directory (still zero LLM tokens): it catches
@@ -440,13 +481,14 @@ def preflight_form(form: Any, *, target_id: str | None = None, deep: bool = Fals
         return "the payload is not an invar.form.*.v1 object (missing or wrong schema_version)"
     if target_id is not None and form.get("schema_version") != expected_schema_version(target_id):
         return f"schema_version must be exactly {expected_schema_version(target_id)!r} for target {target_id}"
+    pins = pinned_parameter_diagnostic(form, binding) if binding else None
     try:
         question = render_form_question(form)
         cand = evaluate_payload(0, "artifax_preflight", json.loads(json.dumps(form)), prompt=question)
     except Exception as exc:  # noqa: BLE001 - a dry compile must never raise into the control loop
         return f"{type(exc).__name__}: {str(exc)[:300]}"
     if cand.clean:
-        return _fastpath_dry_run(form, refutation_ok=refutation_ok) if deep else None
+        return _fastpath_dry_run(form, refutation_ok=refutation_ok, pins=pins) if deep else None
     if cand.compile is not None and not cand.compile.ok:
         diags = "; ".join(f"{d.error_code} ({d.offending_collection}:{d.offending_id}): {d.math_explanation}"[:260]
                           for d in cand.compile.diagnostics[:4])

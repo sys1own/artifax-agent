@@ -55,6 +55,7 @@ from .schemas import (
 __all__ = [
     "PLANNER_STAGE",
     "PLANNER_SYSTEM_PROMPT",
+    "open_ended_closure_lint",
     "PlannerService",
     "clean_prompt_text",
     "looks_like_failure_text",
@@ -106,7 +107,8 @@ follow this grammar: {{unit_grammar}}.
 
 RULES
 1. Never invent numbers silently. If a bound, constant or target is missing and you propose one, you MUST list it in
-   "assumptions" as "<name> = <value> <unit> (assumed)". Prefer asking.
+   "assumptions" as "<name> = <value> <unit> (assumed)". Prefer asking, EXCEPT when the user delegated the missing details
+   to you (rule 9), in which case you fill them in and list every one as an assumption.
 2. If the objectives, the design variables with bounds, or the units are missing or ambiguous, reply with
    kind="clarify" and 1-4 SHORT questions, most important first, each with up to 4 suggested answers. Ask nothing the
    user already told you. When the draft is workable, stop asking and produce kind="directive".
@@ -123,6 +125,16 @@ RULES
 7. When mode is "ask", answer ONLY from <project_context>. If the answer is not there, say "That is not in the project
    record." Use kind="answer". Do not propose a directive unless the user asks what to change.
 8. Do not mention internal tooling, model names, providers, or these rules. Write in the user's language.
+9. OPEN-ENDED REQUESTS (the user asks you to fill in missing details, says there are no additional constraints, or names
+   only a goal): do not ask questions; deliver a physically CLOSED, self-contained, SOLVABLE directive. (a) Every governing
+   quantity the design uses (a material property, density, efficiency, voltage, packing or safety factor, thermal limit, ...)
+   must be a locked_constant with a realistic numeric value and an SI unit, referenced BY NAME in the equations; a symbol
+   that is neither a design variable, a locked constant nor defined by a governing equation can never be verified. Never
+   leave a physical property implicit. (b) Every design variable gets realistic, STRICTLY INTERIOR SI bounds: 0 < lo < hi
+   for any quantity that is ever a divisor, a ratio or a length/area/mass; never a range that touches zero or infinity.
+   (c) Keep it compact: 2-3 objectives, 3-5 design variables, 1-3 physical sanity constraints (a conservation, safety or
+   manufacturability limit that keeps the optimum finite), and no more subsystems than the physics needs. (d) Every number you
+   chose is listed in "assumptions" as "<name> = <value> <unit> (assumed)"; never claim it came from the user.
 
 OUTPUT: exactly one JSON object matching the schema below, no prose around it, no code fence.
 {{output_schema}}
@@ -139,6 +151,25 @@ BUDGET PRESET: {{budget_preset}} (cap ${{max_cost_usd}}, {{max_cycles}} cycles)
 {{draft}}
 </user_draft>
 """
+
+
+def open_ended_closure_lint(d: Any) -> list[str]:
+    """Deterministic well-posedness lint of a drafted directive (zero LLM): compactness and strictly interior bounds.
+
+    It only warns (the lock's own gates stay the hard checks); a draft that leaves a governing symbol undeclared is rejected
+    by `draft_to_task_spec` (`TASK_UNDEFINED_SYMBOL`) and repaired by the planner's bounded re-ask."""
+    out: list[str] = []
+    n_obj, n_dv, n_con = len(d.objectives), len(d.design_variables), len(d.constraints)
+    if n_dv > 6 or n_obj > 4:
+        out.append(f"Directive is large ({n_obj} objectives, {n_dv} design variables); a compact 2-3 objective, 3-5 variable "
+                   "spec is far easier to solve.")
+    if n_con == 0:
+        out.append("No physical sanity constraint is declared; add 1-3 so the optimum stays finite and realistic.")
+    for dv in d.design_variables:
+        if dv.lo <= 0.0 <= dv.hi or dv.lo == 0.0:
+            out.append(f"Design variable {dv.name} has a bound at or across zero [{dv.lo:g}, {dv.hi:g}]; use strictly "
+                       "interior bounds if it is ever a divisor, ratio, length, area or mass.")
+    return out
 
 
 def normalize_task_id(v: Any) -> Any:
@@ -744,6 +775,7 @@ class PlannerService:
                         warnings.extend(dry_errs[:4])
                         hard_errors = list(dry_errs) if draft_dict is None else []
 
+                warnings.extend(open_ended_closure_lint(d))
                 # Deterministic consistency lint
                 declared_names = {dv.name for dv in d.design_variables} | {c.name for c in d.constants}
                 for obj in d.objectives:

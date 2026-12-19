@@ -115,6 +115,7 @@ def test_sse_durable_replay_and_last_event_id(tmp_path: Path) -> None:
             json.loads(ln[6:])
             for ln in r2.text.splitlines()
             if ln.startswith("data: ") and json.loads(ln[6:])["eid"] is not None
+            and not json.loads(ln[6:])["eid"].startswith("cycle:")   # closed-cycle frames carry a per-(run, cycle) identity
         ]
         assert durable
         assert all(int(f["eid"].split(":")[0]) > 2 for f in durable)

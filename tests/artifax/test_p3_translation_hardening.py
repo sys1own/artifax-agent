@@ -95,7 +95,10 @@ def _fsm_validation(tmp_path):
     fsm = _closed_fsm(tmp_path)
     ir = fsm.active_ir()
     bns = [Bottleneck("B1:settle", 1, 100.0, "NEW_SUBSYSTEM_MODEL", "x", {})]
-    return fsm, ir, bns, fsm._inventory(ir, bns), fsm._validate_proposal(ir, bns)
+    inv = fsm._inventory(ir, bns)
+    # FORM pins T0 and dT: they must be locked constants for the zero-cost L1 binding preflight to license them
+    inv["locked_constant_values"].update({"T0": [216.65, "K"], "dT": [2776.0, "K"]})
+    return fsm, ir, bns, inv, fsm._validate_proposal(ir, bns)
 
 
 def test_invalid_slug_from_flash_is_repaired_without_a_retry(env, monkeypatch):

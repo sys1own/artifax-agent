@@ -424,6 +424,27 @@ Browser tests under `tests/artifax/web/` need Playwright for Python and a Chromi
 existing Chromium executable if Playwright has none downloaded. Continuous integration (`.github/workflows/ci.yml`) runs
 these gates on Linux, macOS, and Windows.
 
+## Supported targets
+
+The embedded Falsum core certifies these claim targets (rendered from `hypo_verify/ir/capabilities.py`):
+
+| Target id | Archetype | Quantifier | Functional ops | Certified outcome |
+|---|---|---|---|---|
+| `PARAM_SWEEP_EXISTENCE` | PARAM_SWEEP | EXISTS | none | VERIFIED_DISCOVERY, VERIFIED_FALSIFICATION |
+| `PARAM_SWEEP_UNIVERSAL` | PARAM_SWEEP | FORALL | none | VERIFIED_DISCOVERY, VERIFIED_FALSIFICATION |
+| `PARAM_SWEEP_GLOBAL_EXTREMUM` | PARAM_SWEEP | EXISTS | global_max, global_min | VERIFIED_DISCOVERY, VERIFIED_FALSIFICATION |
+| `ODE_TRAJECTORY_CLAIM` | ODE_PDE | FORALL | max, min, final, abs_max | VERIFIED_FALSIFICATION |
+| `ODE_PARAM_THRESHOLD` | ODE_PDE | FORALL | max, min, final, abs_max | VERIFIED_FALSIFICATION |
+| `FIXED_POINT_STABILITY` | FIXED_POINT | EXISTS | none | VERIFIED_DISCOVERY, VERIFIED_FALSIFICATION |
+| `FIXED_POINT_BOUNDARY` | PARAM_SWEEP | BOUNDARY | none | VERIFIED_BOUNDARY_DISCOVERY |
+| `COMPUTE_ONLY` | ALGEBRAIC_CLOSURE | COMPUTE_ONLY | none | COMPUTED_NO_CLAIM |
+
+Unsupported classes (refused up front, never advertised): `SPATIAL_PDE_FEM`, `DISCRETE_RECURRENCE_MAP`, `EXTERNAL_DATASET_REQUIRED`, `UNSPECIFIED_EMPIRICAL_MODEL`, `UNSUPPORTED_SPECIAL_FUNCTIONS`, `UNSUPPORTED_FUNCTIONALS`, `STATISTICAL_MONTE_CARLO_CLAIM`, `INDEXED_SUMS_OR_COMBINATORICS`, `EQUILIBRIUM_VALUE_CLAIM`, `NON_QUANTITATIVE_OR_UNFALSIFIABLE`.
+
+## Layout
+
+See [Architecture, Repository Layout, and Development](#architecture-repository-layout-and-development-for-developers) above.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

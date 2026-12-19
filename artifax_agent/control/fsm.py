@@ -38,6 +38,7 @@ from ..sim.cargo_driver import build_simulator, run_simulator
 from ..sim.coverage import compute_coverage
 from ..storage.sealing import canonical_json
 from ..storage.state_db import StateDB, utc_now
+from .loop_recovery import INFEASIBILITY_INTENT, LoopController, RecoveryPlan
 from .bottleneck import Bottleneck, certified_front, phase_for, rank_bottlenecks
 from .bound_claim import build_bound_form
 from .cycle_brief import build_brief
@@ -130,6 +131,7 @@ class ArtifaxFSM:
                      ("epistemic_scope", task.epistemic_scope), ("shbt_pack_blake3", task.shbt_pack_blake3),
                      ("standard_infeasibility_cert", None), ("infeas_checked", []), ("bound_attempts", {})):
             self.ctx.setdefault(k, v)
+        self.loop = LoopController(self.ctx.setdefault("loop", {}))   # plain JSON in the context: resume-safe
         self.record: CycleRecord | None = None
         if self.ctx.get("record"):
             self.record = CycleRecord(**self.ctx["record"])
@@ -273,7 +275,24 @@ class ArtifaxFSM:
                 "feasible_fraction", "ok", "error")})
         return cov
 
+    def _graph_key(self, ir: SystemModelIR | None) -> tuple[int, int]:
+        """(certified components, recorded refutations): the infeasibility cooldown lifts only when either changes."""
+        return (len(ir.components) if ir is not None else 0, len(self.ledger.entries()))
+
+    def _infeasibility_gate(self, ir: SystemModelIR | None, bns: Sequence[Bottleneck]) -> tuple[bool, str]:
+        """May a TEST_GLOBAL_INFEASIBILITY detour be taken now? Needs a hard constraint that could conflict, evidence of a
+        conflict (an empty certified feasible set, i.e. the ranked B3 test bottleneck, or a recorded refutation) and no
+        cooldown after an unproven attempt. Never gates the zero-token deterministic prover itself."""
+        evidence = any(b.intent == INFEASIBILITY_INTENT for b in bns) or bool(self.ledger.entries())
+        return self.loop.infeasibility_allowed(has_constraints=bool(self.task.constraints), evidence=evidence,
+                                               graph_key=self._graph_key(ir))
+
     def _bottlenecks(self, ir: SystemModelIR | None) -> list[Bottleneck]:
+        ranked = self._ranked_bottlenecks(ir)
+        ok, _why = self._infeasibility_gate(ir, ranked)
+        return self.loop.adjust(ranked, cycle=self.cycle_id, infeasibility_ok=ok)
+
+    def _ranked_bottlenecks(self, ir: SystemModelIR | None) -> list[Bottleneck]:
         return rank_bottlenecks(self.task, ir, opt=self.ctx["last_opt"], sensitivities=self.ctx["last_sens"],
                                 empty_feasible_streak=self.ctx["empty_streak"],
                                 examined_upgrades=self.ctx["examined_upgrades"],
@@ -594,7 +613,10 @@ class ArtifaxFSM:
             self.diagnostic("FEASIBILITY_ASSESSMENT", fa.model_dump(mode="json"))
         except TranslationFailed as exc:
             self.record.notes.append(f"feasibility assessment untranslatable: {exc.error}")
-        self._check_infeasibility(ir, force=True)
+        if not self._check_infeasibility(ir, force=True):
+            self.record.outcome = "INFEASIBILITY_NOT_PROVEN"
+            self._remember("INFEASIBILITY_NOT_PROVEN", "the deterministic prover found no contradiction; model the open "
+                           "bottleneck instead of asserting infeasibility")
         return "EVALUATE_TERMINATION"
 
     def _check_infeasibility(self, ir: SystemModelIR | None, *, force: bool = False) -> bool:
@@ -643,14 +665,20 @@ class ArtifaxFSM:
             return "REPEATED_IDEA"
         return "NO_PROGRESS"
 
-    def _remember(self, code: str, detail: str) -> None:
+    def _remember(self, code: str, detail: str, symbols: Sequence[str] = ()) -> None:
         """Bounded structured rejection memory (cross-cycle, deterministic reason + offender) fed to Block C of the next
         brief so the reasoning tier does not re-propose what was just refused (audit v1 P1-1: A4a repeated one doomed
         proposal in 3 of 3 cycles)."""
         codes = list(dict.fromkeys(self._CODE_RE.findall(detail)))[:3]
         entry = f"c{self.cycle_id} {code}" + (f" [{', '.join(codes)}]" if codes else "") + f": {' '.join(detail.split())[:170]}"
+        syms = [str(x) for x in symbols][:6]
+        if syms:   # the exact offending symbol(s) are part of the entry the next brief shows
+            entry = f"c{self.cycle_id} {code} [symbols: {', '.join(syms)}]: {' '.join(detail.split())[:150]}"
         mem = [m for m in (self.ctx.get("rejection_memory") or []) if m != entry]
         self.ctx["rejection_memory"] = (mem + [entry])[-8:]
+        # structured failure memory read by the loop controller (exact gate code + offending symbols of THIS cycle)
+        self.ctx["last_failure"] = {"cycle": self.cycle_id, "code": code, "symbols": syms,
+                                    "detail": " ".join(detail.split())[:160]}
 
     # ------------------------------------------------------------------------------------------ PROPOSE + DEDUP
     def _brief(self, ir: SystemModelIR | None, bns: list[Bottleneck], phase: str, directive: str):
@@ -662,7 +690,16 @@ class ArtifaxFSM:
         return build_brief(self.task, ir, front=front, bottlenecks=bns, refutations=self.ledger.relevant(symbols),
                            phase=phase, directive=directive, l3_notes=self.ctx["l3_notes"],
                            shbt_context=sl.summary_text if sl is not None else None, inherited=self.inherited,
-                           rejections=self.ctx.get("rejection_memory") or ())
+                           rejections=self.ctx.get("rejection_memory") or (), recovery=self._recovery_block(ir))
+
+    def _recovery_block(self, ir: SystemModelIR | None) -> str:
+        plan = self.loop.plan
+        if plan is None or plan.pivot == "HALT":
+            return ""
+        outputs = sorted(f"{c.component_id}.{p.name}" for c in (ir.components if ir else ()) for p in c.ports)
+        return self.loop.render(plan, bound_symbols={
+            "constants": [f"{n}={v[0]:g} {v[1]}" for n, v in sorted(self.task.global_constants.items())],
+            "design_variables": [d.name for d in self.task.design_variables], "outputs": outputs})
 
     def _inventory(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> dict[str, Any]:
         return {"bottleneck_ids": [b.bottleneck_id for b in bns],
@@ -673,6 +710,7 @@ class ArtifaxFSM:
                                        | {k.metric_port for k in self.task.constraints}),
                 "active_ports": sorted(f"{c.component_id}.{p.name}" for c in (ir.components if ir else ())
                                        for p in c.ports),
+                "epistemic_scope": str(self.ctx.get("epistemic_scope") or "STANDARD_PHYSICS"),
                 "locked_constants": sorted(self.task.global_constants),
                 "locked_constant_values": {n: [v[0], v[1]] for n, v in sorted(self.task.global_constants.items())}}
 
@@ -703,6 +741,10 @@ class ArtifaxFSM:
                 if p.hypothesis_intent in ("CERTIFY_PHYSICAL_UPPER_BOUND", "TEST_GLOBAL_INFEASIBILITY"):
                     return "shbt_law_id is only valid with NEW_SUBSYSTEM_MODEL / EXTEND_VALIDITY_DOMAIN / UPGRADE_MODEL_FIDELITY"
             if p.hypothesis_intent == "TEST_GLOBAL_INFEASIBILITY":
+                ok, why = self._infeasibility_gate(ir, bns)
+                if not ok:
+                    return (f"TEST_GLOBAL_INFEASIBILITY is not available now: {why}; choose a constructive intent "
+                            "(NEW_SUBSYSTEM_MODEL / EXTEND_VALIDITY_DOMAIN / UPGRADE_MODEL_FIDELITY) for the top bottleneck")
                 return None  # deterministic prover only: needs no verifier mode, form or component id, any closure level
             if p.falsum_mode == "MODE_B_STRUCTURED" and p.hypothesis_intent != "CERTIFY_PHYSICAL_UPPER_BOUND":
                 form = p.structured_target_form  # absent is fine: the dedicated projection step fills it deterministically
@@ -740,9 +782,14 @@ class ArtifaxFSM:
                      "Choose falsum_mode MODE_B_STRUCTURED (leave structured_target_form and nl_hypothesis_brief null) for "
                      "closed-form maps, fractional-power correlations and implicit balances (FIXED_POINT_STABILITY); "
                      "MODE_A_NL with a self-contained nl_hypothesis_brief only for prose-shaped claims. "
-                     "Use CERTIFY_PHYSICAL_UPPER_BOUND only when a B5 bottleneck is listed. If the locked hard constraints "
-                     "look jointly contradictory under established physics choose TEST_GLOBAL_INFEASIBILITY (no verifier run "
-                     "is spent; a deterministic prover checks them against every law admitted so far).")
+                     "Use CERTIFY_PHYSICAL_UPPER_BOUND only when a B5 bottleneck is listed.")
+        if self._infeasibility_gate(ir, bns)[0]:
+            directive += (" If the locked hard constraints look jointly contradictory under established physics choose "
+                          "TEST_GLOBAL_INFEASIBILITY (no verifier run is spent; a deterministic prover checks them against "
+                          "every law admitted so far).")
+        plan = self.loop.plan
+        if plan is not None and plan.pivot != "HALT":
+            directive += " Follow the RECOVERY DIRECTIVE in block C exactly: it names the failure not to repeat."
         if getattr(self.task, "governing_equations", ()):
             directive += (" LOCKED GOVERNING EQUALITIES: when computing a quantity governed by a locked equality in "
                           "Block A, you MUST satisfy it identically (use falsum_target_id FIXED_POINT_STABILITY for "
@@ -1161,7 +1208,9 @@ class ArtifaxFSM:
                         (canonical_json(self.record.consistency), self.run_id, self.cycle_id))
         if not out.passed:
             self.record.outcome = f"REJECTED_{out.code}"
-            self._remember(f"REJECTED_{out.code}", out.report.diagnostic_summary or "")
+            offenders = [str(x) for x in (out.details.get("parameters") or ())]
+            offenders += [str(out.details[k]) for k in ("port", "constant", "wire", "constraint", "objective") if out.details.get(k)]
+            self._remember(f"REJECTED_{out.code}", out.report.diagnostic_summary or "", symbols=offenders)
             return "EVALUATE_TERMINATION"
         return self._commit_and_optimize(out, cand)
 
@@ -1277,6 +1326,7 @@ class ArtifaxFSM:
         bns = self._bottlenecks(ir)
         cov = self._coverage(ir)
         dominating = sum(1 for b in bns if b.tier == 2)
+        self._track_loop(ir, bns)
         st = TerminationState(task=self.task, closure_complete=closure, front=front, dominating_alerts=dominating,
                               unresolved_contradictions=self.ctx["contradictions"],
                               tier4_pending=any(b.tier == 4 for b in bns),
@@ -1290,6 +1340,10 @@ class ArtifaxFSM:
             self.record.epistemic_scope = "CONDITIONAL_SHBT_MODEL"
             self.record.shbt_pack_blake3 = self.ctx.get("shbt_pack_blake3")
         verdict, reason = evaluate_termination(st)
+        if verdict is None and self.loop.halt:
+            # rung 4: every recovery rung and every open bottleneck is spent; the reason says whether this was physics
+            # stagnation or schema/projection exhaustion (the circuit breaker's own 5-cycle cap is unchanged)
+            verdict, reason = "STALLED_CIRCUIT_BREAKER", str(self.loop.halt)
         if verdict == "PARETO_CONVERGED_CERTIFIED" and cov is not None and not cov.get("error"):
             reason += (f"; certified region covers {cov['box_fraction']:.1%} of the declared design box and "
                        f"{cov['feasible_fraction']:.1%} of its constraint-feasible designs "
@@ -1353,6 +1407,34 @@ class ArtifaxFSM:
             return verdict
         self.record = None
         return "DIAGNOSE_SIM_BOTTLENECK"
+
+    def _track_loop(self, ir: SystemModelIR | None, bns: Sequence[Bottleneck]) -> None:
+        """Feed the finished cycle to the loop controller; announce a detected loop and the recovery rung it selects."""
+        outcome = str(self.record.outcome or "NO_OUTCOME")
+        if outcome in ("NO_BOTTLENECK", "INFEASIBILITY_CERTIFIED"):
+            return                           # convergence / a genuine certificate is never a loop
+        prop = self.record.proposal or {}
+        last = self.ctx.get("last_failure") or {}
+        detail = ""
+        if int(last.get("cycle") or -1) == self.cycle_id:
+            syms = ", ".join(last.get("symbols") or ())
+            detail = f"{last.get('code', '')}" + (f" symbols: {syms}" if syms else "") + f" {last.get('detail', '')}".rstrip()
+        signal, plan = self.loop.record(
+            cycle=self.cycle_id, bottleneck_id=str(prop.get("bottleneck") or self.record.top_bottleneck or "-"),
+            action=str(prop.get("intent") or ("TEST_GLOBAL_INFEASIBILITY" if outcome.startswith("INFEASIBILITY_") else "NONE")),
+            mode=str(prop.get("mode") or "NONE"), outcome=outcome, detail=detail.strip(),
+            progress=bool(self.ctx.get("cycle_progress")), graph_key=self._graph_key(ir),
+            open_bottlenecks=[b.bottleneck_id for b in bns], has_constraints=bool(self.task.constraints))
+        if signal is None or plan is None:
+            return
+        if signal.kind != "GATE_REJECTION":   # a first gate rejection is remediated at once; it is not yet a loop
+            self.diagnostic("LOOP_DETECTED", signal.to_dict())
+        self.diagnostic("RECOVERY_DIRECTIVE_APPLIED", {"rung": plan.rung, "pivot": plan.pivot,
+                                                      "bottleneck_id": plan.bottleneck_id,
+                                                      "focus_bottleneck_id": plan.focus_bottleneck_id,
+                                                      "failure_class": plan.failure_class, "detail": plan.detail[:160],
+                                                      "halt": plan.pivot == "HALT"})
+        self.record.notes.append(f"loop recovery rung {plan.rung}/{4}: {plan.pivot} ({signal.kind})")
 
     def _finalize(self) -> str:
         verdict = self.ctx.get("pending_verdict") or "STALLED_CIRCUIT_BREAKER"

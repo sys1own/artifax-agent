@@ -1,0 +1,72 @@
+"""Open-ended planner closure: the contract, the deterministic lint and the lock's symbol-completeness gate (0 tokens)."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from artifax_agent.schemas.errors import ConfigError
+from artifax_agent.service.lock import draft_to_task_spec
+from artifax_agent.web.log_projector import ProjectorContext, project_event
+from artifax_agent.web.planner import PLANNER_SYSTEM_PROMPT, PlannerDirectiveLLM, open_ended_closure_lint
+
+from .conftest import sample_task_draft
+
+
+def _directive(**over):
+    d = {"task_id": "open_task", "directive_text": "Minimise mass and maximise capacity.", "regime": "0D steady",
+         "subsystems": ["a", "b", "c"],
+         "objectives": [{"objective_id": "cap", "metric_port": "cap", "direction": "MAXIMIZE", "unit_expr": "J",
+                         "hypervolume_ref": 0.0}],
+         "design_variables": [{"name": "t", "unit_expr": "m", "lo": 0.001, "hi": 0.01}],
+         "constraints": [{"constraint_id": "mass_cap", "description": "mass", "metric_port": "m", "comparator": "<=",
+                          "threshold": 1.0, "unit_expr": "kg"}], "constants": [], "governing_equations": []}
+    d.update(over)
+    return PlannerDirectiveLLM(**d)
+
+
+def test_prompt_contract_demands_closed_interior_compact_open_ended_directives():
+    p = PLANNER_SYSTEM_PROMPT
+    assert "OPEN-ENDED REQUESTS" in p
+    assert "locked_constant with a realistic numeric value and an SI unit" in p
+    assert "STRICTLY INTERIOR" in p and "0 < lo < hi" in p
+    assert "2-3 objectives, 3-5 design variables, 1-3 physical sanity constraints" in p
+    assert "never claim it came from the user" in p
+    assert "Prefer asking, EXCEPT when the user delegated" in p
+
+
+def test_lint_flags_oversized_unconstrained_and_zero_touching_drafts_and_passes_a_compact_one():
+    assert open_ended_closure_lint(_directive()) == []
+    bad = _directive(constraints=[], design_variables=[{"name": f"v{i}", "unit_expr": "m", "lo": 0.0, "hi": 1.0}
+                                                       for i in range(7)])
+    msgs = " ".join(open_ended_closure_lint(bad))
+    assert "large" in msgs and "No physical sanity constraint" in msgs and "strictly interior" in msgs and "v0" in msgs
+
+
+def test_lock_rejects_a_directive_whose_governing_equation_uses_an_undeclared_symbol_and_accepts_the_closed_one():
+    draft = sample_task_draft()
+    data = json.loads(draft.model_dump_json())
+    data["governing_equations"] = [{"equation_id": "balance", "lhs_expr": "E_cap", "rhs_expr": "rho_e * V_cell",
+                                    "unit_expr": "J"}]
+    open_draft = type(draft)(**data)
+    with pytest.raises(ConfigError) as exc:
+        draft_to_task_spec(open_draft, "Design a cell.")
+    assert exc.value.code == "TASK_UNDEFINED_SYMBOL" and "rho_e" in str(exc.value)
+    data["global_constants"] = list(data.get("global_constants") or []) + [
+        {"name": "rho_e", "value": 9.0e5, "unit_expr": "J/m^3"}]
+    data["design_variables"] = list(data["design_variables"]) + [{"name": "V_cell", "unit_expr": "m^3", "lo": 1e-5, "hi": 1e-3}]
+    closed = draft_to_task_spec(type(draft)(**data), "Design a cell.")
+    assert "rho_e" in closed.global_constants
+
+
+def test_loop_and_recovery_events_project_to_concise_user_friendly_milestones():
+    ctx = ProjectorContext(project_id="loop-demo-01", run_id="r1")
+    loop = project_event({"kind": "LOOP_DETECTED", "cycle": 4, "ts": "2026-12-18T13:00:00Z", "signal": "x"}, ctx)
+    rec = project_event({"kind": "RECOVERY_DIRECTIVE_APPLIED", "cycle": 4, "pivot": "REMEDIATE", "rung": 1,
+                         "ts": "2026-12-18T13:00:01Z", "detail": "SECRET_SENTINEL"}, ctx)
+    rot = project_event({"kind": "RECOVERY_DIRECTIVE_APPLIED", "cycle": 5, "pivot": "ROTATE", "rung": 3,
+                         "ts": "2026-12-18T13:00:02Z"}, ctx)
+    assert loop[0].data["text"] == "Cycle 4 · repeated issue detected"
+    assert rec[0].data["text"] == "Cycle 4 · switching approach to resolve a repeated issue"
+    assert "another open bottleneck" in rot[0].data["text"]
+    assert "SECRET_SENTINEL" not in json.dumps([f.data for f in loop + rec + rot])
