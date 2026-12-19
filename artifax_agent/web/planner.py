@@ -810,7 +810,7 @@ class PlannerService:
                             return None, errs
                         return tsd.model_dump(mode="json"), errs
                     except (ConfigError, ValueError) as exc:
-                        errs.append(redact_secrets(str(exc))[:220])
+                        errs.append(redact_secrets(str(exc))[:1000])
                         return None, errs
 
                 hard_errors: list[str] = []
@@ -821,12 +821,15 @@ class PlannerService:
                             break
                         # Bounded repair re-asks (at most two): the validator's exact diagnostic goes back to the model
                         repair_msgs = messages + [
+                            {"role": "assistant", "content": redact_secrets(out.model_copy(update={"directive": d}).model_dump_json())},
                             {
                                 "role": "user",
                                 "content": "The previous draft failed TaskSpec validation:\n"
                                 + "\n".join(dry_errs)
-                                + "\nFix the units/bounds/identifiers (every definition_expr and rhs_expr must have exactly"
-                                " the dimension of its declared unit_expr) and return valid JSON.",
+                                + "\nRepair the draft above rather than generating a new one. Resolve every undeclared symbol "
+                                "through a declared variable, an explicit SI constant, or a governing equation using only "
+                                "defined symbols. Keep every definition_expr and rhs_expr dimensionally consistent, then "
+                                "return the complete corrected JSON.",
                             }
                         ]
                         try:

@@ -84,6 +84,9 @@ def test_delegated_draft_retries_bad_scope_bounds_and_units_before_it_is_runnabl
     assert len(clients) == 2
     feedback = str(clients[1].seen_messages)
     assert "physical sanity constraints" in feedback and "strictly interior" in feedback and "coherent SI" in feedback
+    previous, repair = clients[1].seen_messages[-1][-2:]
+    assert previous["role"] == "assistant" and json.loads(previous["content"])["directive"]["constraints"] == []
+    assert "Repair the draft above" in repair["content"]
     proposal = ret.json()["proposal"]
     assert proposal["draft_errors"] == []
     assert proposal["task_spec_draft"]["global_constants"] == good["constants"]
