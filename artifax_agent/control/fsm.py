@@ -42,6 +42,7 @@ from .bottleneck import Bottleneck, certified_front, phase_for, rank_bottlenecks
 from .bound_claim import build_bound_form
 from .cycle_brief import build_brief
 from .form_projection import preflight_form
+from .implicit_binding import build_implicit_balance_form, implicit_component_id
 from .llm_agent import TranslationFailed
 from .termination import TerminationState, evaluate_termination
 
@@ -461,6 +462,45 @@ class ArtifaxFSM:
                     addresses_bottleneck_id=b.bottleneck_id,
                     engineering_rationale=f"Zero-LLM deterministic certification of locked metric definition {spec.metric_port} := {spec.definition_expr}.",
                 )
+        # (C) Zero-LLM implicit-balance binding: a locked governing equation that determines a constrained/optimised state
+        # (e.g. a steady-state temperature) is encoded as the one FIXED_POINT_STABILITY form the verifier accepts, built from
+        # the locked equation itself. The dry compile + real Falsum run still decide; a refusal falls through to the LLM route.
+        implicit_tried = list(self.ctx.get("implicit_balance_attempted") or [])
+        for b in bns:
+            if not b.bottleneck_id.startswith("B1:"):
+                continue
+            mid = b.bottleneck_id.split(":", 1)[1]
+            if mid in implicit_tried:
+                continue
+            spec = next((k for k in self.task.constraints if k.constraint_id == mid), None) or \
+                next((o for o in self.task.objectives if o.objective_id == mid), None)
+            if spec is None or spec.definition_expr or not getattr(self.task, "governing_equations", None):
+                continue
+            implicit_tried.append(mid)
+            self.ctx["implicit_balance_attempted"] = implicit_tried
+            built = build_implicit_balance_form(self.task, spec.metric_port, spec.unit_expr)
+            if built is None:
+                continue
+            form, eq_id = built
+            cid = implicit_component_id(spec.metric_port)
+            if cid in active_ids:
+                continue
+            problem = preflight_form(form, target_id="FIXED_POINT_STABILITY", deep=True)
+            if problem is not None:
+                self.diagnostic("IMPLICIT_BALANCE_BINDING_REFUSED", {"metric_id": mid, "equation_id": eq_id, "reason": str(problem)[:300]})
+                continue
+            self.diagnostic("IMPLICIT_BALANCE_BINDING", {"metric_id": mid, "component_id": cid, "equation_id": eq_id})
+            return HypothesisProposal(
+                target_subsystem=normalize_slug(eq_id),
+                candidate_component_id=cid,
+                hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+                falsum_mode="MODE_B_STRUCTURED",
+                falsum_target_id="FIXED_POINT_STABILITY",
+                fidelity_tier=2,
+                structured_target_form=form,
+                addresses_bottleneck_id=b.bottleneck_id,
+                engineering_rationale=f"Zero-LLM deterministic encoding of locked implicit balance {eq_id} for {spec.metric_port}.",
+            )
         return None
 
     def _feasibility_assessment(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> str:
