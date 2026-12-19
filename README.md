@@ -5,7 +5,7 @@ proposes physical laws, has every law certified (or refuted) by an embedded, fro
 composes certified components into a typed system model, compiles that model into a precompiled Rust simulator,
 optimizes it, and stops only on a sealed, auditable verdict.
 
-Status: `OPERATIONAL` (v1.3). All Section 5 architectural gaps from the v1.2 audit are closed and verified live on DeepSeek (`deepseek-v4-pro` / `deepseek-flash`) across CLI and Web Workspace (`artifax serve --runner process` + Playwright) without modifying any frozen-core file: objective/constraint `definition_expr` and `governing_equations` are machine-locked in `0x10` and enforced fail-closed at Level 3, fractional SI exponents (`Q^7`) lock and certify end-to-end, live coupled implicit balances (`DEUFLHARD_NEWTON_ANDERSON` + 32/32 differential parity) are proven, linked revisions re-certify compatible parent components at zero LLM tokens, and `DESIGN_DOSSIER.md` renders live KaTeX math. See `docs/audit/operational_status_audit_v3.md` for the verdict, evidence, and progression table (earlier audits: `operational_status_audit_v2.md`, `operational_status_audit_v1.md`, `live_qa_v1_1_report.md`, `live_qa_v1_report.md`).
+Status: `OPERATIONAL` (v1.6). The v1.6 release certification ran on a fresh non-editable release wheel installed outside the source tree, on DeepSeek (`deepseek-v4-pro` / `deepseek-flash`), through the CLI and the Web Workspace (`artifax serve --runner process` + Playwright), for a total of 0.7028 USD against a 1.20 USD cap. Every certified run matched independent ground truth (0 false certifications), the aggregate `PROPOSAL_UNTRANSLATABLE` rate was 6.6 %, and `hypo_verify/` was not edited in v1.6 (the diff against `origin/main` is limited to the three files the repository owner authorized in v1.5). See `docs/audit/final_operational_audit_v1_6.md` for the verdict, the live results and the remaining issues (earlier: `final_operational_audit_v1_5.md`, `operational_status_audit_v3.md`, `operational_status_audit_v2.md`, `operational_status_audit_v1.md`, `live_qa_v1_1_report.md`, `live_qa_v1_report.md`).
 
 ## Design principles
 
@@ -229,10 +229,10 @@ Linux x86_64, Python 3.13, Rust 1.97, `PYTHONUTF8` unset.
 
 | Gate | Result |
 |---|---|
-| `cargo test --workspace --release` | 94 passed (75 Falsum native, 19 `artifax_sim_runtime`) |
+| `cargo test --workspace --release` | 95 passed (75 Falsum native, 20 `artifax_sim_runtime`) |
 | `maturin develop --release` | built and installed |
 | `ruff check hypo_verify artifax_agent tests --select F821,PLW1514` | clean |
-| `pytest -m "not live and not serial" -n 4` / `pytest -m "serial and not live"` | 1989 passed, 1 skipped / 144 passed (v1.3 tree) |
+| `pytest -m "not live and not serial" -n 4` / `pytest -m "serial and not live"` | 2214 passed, 1 skipped / 144 passed (v1.6 tree) |
 | `tests/test_import_dag.py` + `tests/test_frozen_core.py` (six-layer DAG, zero `exec`/`eval`, frozen core checksums) | 87 passed |
 | `tests/artifax/test_two_stage_llm_separation.py` | 4 passed |
 | `tests/artifax/test_e2e_ramjet.py` (6-cycle offline ramjet campaign) | 1 passed, `PARETO_CONVERGED_CERTIFIED`, exit 0 |
@@ -335,6 +335,37 @@ tokens), with every final workspace passing `artifax audit` 9/9 checks (exit `0`
   Invariant I6 and parent immutability); per-invocation Mode A fallback token cap (`MODE_A_FALLBACK_MAX_TOKENS = 22_000`); calibrated
   planner `budget_fit` estimates (`P2-3`); and inline KaTeX math rendering in `DESIGN_DOSSIER.md` (`P2-11`). See
   `docs/audit/operational_status_audit_v3.md`.
+
+### Release certification (v1.5 and v1.6)
+
+v1.5 added the certified-coverage gate (`artifax_agent/sim/coverage.py`, `L2_CERTIFIED_COVERAGE_CONTRACTION`: a run cannot converge while
+the certified region covers less of the constraint-feasible designs than the box allows), scale-invariant identifiability (a relative
+sensitivity floor, so laws at `1e-13 m` or `1e-26 J` certify), a boundary-seeded multi-objective optimizer (Pareto hypervolume at or above
+99 % of brute force), and a deterministic zero-LLM implicit-balance binding (`control/implicit_binding.py`). v1.6 closes the remaining items:
+
+- **Lock completeness (`TASK_UNDEFINED_SYMBOL`, `TASK_SYMBOL_TOO_LONG`).** `INIT_LOCK` rejects a lock that leaves a symbol undefined in a
+  governing equation or a `definition_expr`, and a constant or variable name longer than the verifier envelope accepts (32 characters), so
+  the second LLM call repairs it before the lock is sealed.
+- **Binding-aware bound fidelity.** A goal that states `L in [1.0, 3.0] m` (also `\in`, `between ... and ...`, `1.0 <= L <= 3.0`, unit
+  suffixes, SI conversion) cannot be locked as `[0.6, 2.8]` just because 1.0 and 3.0 appear elsewhere.
+- **Deterministic definition and implicit-balance binding.** Chained definitions (`R = E_batt / P_tot * v` over three locked equations) and
+  the builtin `pi` are inlined to design variables and constants and certified through the Mode B fast path at zero LLM tokens; the implicit
+  balance route derives a unit-consistent anchor, handles arbitrary definition depth, fails closed on cycles and falls back on multi-root brackets.
+- **Widened revision recertification.** A Linked Revision that widens a design-variable bound first re-certifies the parent's own Mode B form
+  over the child's wider box at zero tokens (the envelope bound is re-derived deterministically and dry-compiled); a claim the verifier would
+  refuse falls back to the parent box and the old `B2` extension.
+- **Sound pinned-constant infeasibility.** A pinned constant is never mutated: the locked `E_reset = P_vis / f_bit` is composed with the
+  certified law `P_vis(f_bit)` in the Z3 `QF_NRA` proof, giving a `CERTIFIED_LAWS` `0x17` certificate with a non-empty `law_vault_runs`
+  and the `AUTO_FRONTIER_ESCALATION` into `CONDITIONAL_SHBT_MODEL`.
+- **Termination and log hygiene.** No scalar `B5` on models with two or more objectives; the Web log shows each verdict line once, orders
+  `Cycle N done` before the next diagnosis and drops `; retrying` on the last rejected attempt.
+
+Measured on the release wheel (see the audit for every run): the implicit busbar certified 4 of 4 runs at 0.0115 - 0.0192 USD each with
+`T_b(0.04 m, 450 A)` equal to an independent bisection to the last digit; an unseen implicit PTC heater certified after one lock defect
+was fixed; the widened V-T2 reached 100 % of the feasible region (394/394) in cycle 1 at 0.0159 USD (was 0.146 USD); the pinned `T_b = 0.010 K`
+Landauer goal certified `0x17` with law receipts and escalated in 4 of 5 samples; `sim.zip` in Python, Rust and C++20 matched
+`artifax simulate` with maximum relative error 0.0 on both a closed-form and an implicit-Newton model; tampering one byte gives exit `6`
+and `409 PARENT_AUDIT_FAILED`. `sealed_plan.py:117` (`>= 1e12`) in the frozen core is left unchanged and documented as a known offline boundary.
 
 ## Supported targets
 
