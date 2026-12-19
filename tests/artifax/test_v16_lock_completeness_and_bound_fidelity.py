@@ -111,3 +111,16 @@ def test_clauses_about_other_symbols_and_one_sided_limits_are_not_this_gates_bus
     assert check_variable_bound_fidelity(draft, "keep L >= 1.0 m") == []
     # an unambiguous canonical name match (case / underscore insensitive) binds the clause to the variable
     assert check_variable_bound_fidelity(_draft(l_lo=0.6, l_hi=2.8), "l in [1.0, 3.0] m")
+
+
+# ------------------------------------------------------------------------- live finding: verifier symbol length limit
+def test_lock_rejects_identifiers_the_verifier_envelope_cannot_carry() -> None:
+    """Live V-T3 heater: a 34-character constant name locked fine, then every cycle died with FALSUM_INPUT_REJECTED."""
+    long_name = "resistance_temperature_coefficient"
+    assert len(long_name) > 32
+    draft = _draft(extra_consts=((long_name, 0.012, "1/K"),))
+    with pytest.raises(ConfigError) as exc:
+        draft_to_task_spec(draft, "ptc heater")
+    assert exc.value.code == "TASK_SYMBOL_TOO_LONG" and long_name in exc.value.message
+    ok = _draft(extra_consts=(("beta_R", 0.012, "1/K"),))
+    assert draft_to_task_spec(ok, "ptc heater") is not None

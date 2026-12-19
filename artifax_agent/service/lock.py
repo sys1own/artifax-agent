@@ -116,6 +116,21 @@ def case_collisions(names: Iterable[str]) -> list[tuple[str, str]]:
     return out
 
 
+_FALSUM_SYMBOL_MAX = 32  # `LockedConstantAnnotation.symbol` pattern `^[A-Za-z][A-Za-z0-9_]{0,31}$` (schemas/falsum_envelope.py)
+
+
+def _check_symbol_length(draft: Any) -> None:
+    """Reject a constant / design-variable name the verifier envelope cannot carry (> 32 characters) at INIT_LOCK, where Call 2
+    can still shorten it, instead of letting every later cycle die with `FALSUM_INPUT_REJECTED`."""
+    names = [d.name for d in draft.design_variables] + [c.name for c in draft.global_constants]
+    long = sorted({n for n in names if len(n) > _FALSUM_SYMBOL_MAX})
+    if long:
+        raise ConfigError("TASK_SYMBOL_TOO_LONG",
+                          f"identifiers longer than {_FALSUM_SYMBOL_MAX} characters cannot be passed to the verifier "
+                          f"({', '.join(long[:4])}); rename them to at most {_FALSUM_SYMBOL_MAX} characters "
+                          "(for example beta_R instead of resistance_temperature_coefficient)")
+
+
 def _check_case_uniqueness(draft: Any) -> None:
     ports = [o.metric_port for o in draft.objectives] + [k.metric_port for k in draft.constraints]
     names = ([d.name for d in draft.design_variables] + [c.name for c in draft.global_constants]
@@ -343,6 +358,7 @@ def draft_to_task_spec(
     from ..schemas.task_spec import DesignVariableSpec, GoverningEquationSpec, ObjectiveSpec, SystemConstraintSpec
 
     _check_case_uniqueness(draft)
+    _check_symbol_length(draft)
     for dv in draft.design_variables:
         if not (math.isfinite(dv.lo) and math.isfinite(dv.hi) and dv.lo < dv.hi):
             raise ConfigError("TASK_DESIGN_BOX_INVALID", dv.name)
