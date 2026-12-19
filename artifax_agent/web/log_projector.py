@@ -60,6 +60,16 @@ def translation_failure_reason(error: Any) -> str:
     """Map an exhausted-translation error onto a short, fixed reason phrase. The raw error (which can echo model output)
     is only inspected here and never copied into the log."""
     text = str(error or "").lower()
+    # verifier dry-compile rejections (Mode B projection) are physics/formulation failures with a fixed code vocabulary, not
+    # output-format failures: name the class, never the model's own text
+    if "derived_domain_unbounded" in text:
+        return "the verifier could not bound a formula (a denominator can cross zero)"
+    if "dimensional_mismatch" in text or "dimension_mismatch" in text:
+        return "a formula's units did not balance"
+    if "identifiability_failed" in text:
+        return "a searched input was not used by the claim"
+    if "tautological_target" in text:
+        return "the claim was already implied by the declared ranges"
     if "already active" in text:
         return "its component id was already in use"
     if "supersedes_component_id" in text:
@@ -469,6 +479,15 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
 
     if kind == "MODE_B_FALLBACK_MODE_A":
         return [_log_frame(ts, "Switching verification strategy", level="info", phase="verify", cycle=cycle)]
+
+    if kind == "MODE_A_FALLBACK_SKIPPED":
+        why = {"DUPLICATE_BRIEF": "that claim was already tried that way", "MAX_ATTEMPTS": "it was already tried several times",
+               "CYCLE_HEADROOM": "this cycle has no budget left for it"}.get(str(line_obj.get("reason") or ""), "a guard refused it")
+        return [_log_frame(ts, f"Skipped the prose verification fallback: {why}", level="info", phase="verify", cycle=cycle)]
+
+    if kind == "TARGET_FORM_REPAIR_STOPPED":
+        return [_log_frame(ts, "Stopped repairing the verification target: the cycle must keep budget for the fallback",
+                           level="info", phase="verify", cycle=cycle)]
 
     if kind == "WIRING_AMBIGUOUS":
         unres = line_obj.get("unresolved")

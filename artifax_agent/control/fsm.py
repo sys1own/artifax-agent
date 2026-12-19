@@ -623,6 +623,26 @@ class ArtifaxFSM:
     _CODE_RE = re.compile(r"\b((?:E|L\d|CLAIM|ORACLE|DERIVED|PLANNING|VAULT|FALSUM|TASK)_[A-Z0-9_]{3,}|IDENTIFIABILITY_FAILED"
                           r"|TOO_MANY_SLOTS|TAUTOLOGICAL_TARGET|NEEDS_CLARIFICATION)\b")
 
+    def _store_mode_state(self) -> None:
+        export = getattr(self.agent, "export_mode_state", None)
+        state = export() if callable(export) else None
+        if isinstance(state, dict):
+            self.ctx["mode_state"] = state
+
+    def _stall_cause(self) -> str:
+        """Why a zero-progress cycle made no progress: a formulation/projection loop (no physics evidence was produced), a
+        per-cycle token cap, an inconclusive or refuted verification, or a repeated idea (telemetry only)."""
+        out = str(self.record.outcome or "")
+        if out in ("PROPOSAL_UNTRANSLATABLE", "RECONCILIATION_UNTRANSLATABLE", "FALSUM_INPUT_REJECTED"):
+            return "PROJECTION_FAILURE"
+        if out in ("CYCLE_TOKEN_CAP", "FALSUM_CYCLE_TOKEN_CAP"):
+            return "TOKEN_CAP"
+        if out.startswith("FALSUM_") or out in ("INFEASIBILITY_NOT_PROVEN",):
+            return "INCONCLUSIVE_VERIFICATION"
+        if "DUPLICATE" in out or "REFUT" in out:
+            return "REPEATED_IDEA"
+        return "NO_PROGRESS"
+
     def _remember(self, code: str, detail: str) -> None:
         """Bounded structured rejection memory (cross-cycle, deterministic reason + offender) fed to Block C of the next
         brief so the reasoning tier does not re-propose what was just refused (audit v1 P1-1: A4a repeated one doomed
@@ -704,8 +724,9 @@ class ArtifaxFSM:
         bns = [Bottleneck(**b) for b in self.ctx["bottlenecks"]]
         top = bns[0]
         directive = (f"Address bottleneck {top.bottleneck_id} ({top.intent}). Decide ONE hypothesis: the target subsystem, a "
-                     "new component id, the physical law written explicitly as output = f(inputs, constants) directly over "
-                     "the locked design variables, with every parameter value and SI unit, the input box it must hold over, "
+                     "new component id, the physical law written explicitly as output = f(inputs, constants) over the locked "
+                     "design variables and the certified outputs of Block B (reuse a certified quantity as an input, never "
+                     "re-derive it), with every parameter value and SI unit, the input box it must hold over, "
                      "and a self-contained claim stating ONE inequality (<= or >=) against a plain numeric bound (never a "
                      "chain a <= x <= b). The claim must be TRUE on the whole box: derive a safe envelope bound from the box "
                      "corners with margin, never the hard-constraint limit itself. "
@@ -743,16 +764,24 @@ class ArtifaxFSM:
                           "pack.")
         brief = self._brief(ir, bns, self.record.phase, directive)
         self.diagnostic("CYCLE_BRIEF", {"tokens": brief.tokens, "blocks": {k: len(v) for k, v in brief.blocks.items()}})
+        load_state = getattr(self.agent, "load_mode_state", None)
+        if callable(load_state) and isinstance(self.ctx.get("mode_state"), dict):  # the Mode B -> Mode A escalation state lives in the persisted run context (resume-safe)
+            load_state(self.ctx.get("mode_state"))
         try:
             proposal: HypothesisProposal = self.agent.propose_hypothesis(
                 brief.text, self._inventory(ir, bns), cycle_id=self.cycle_id, validate=self._validate_proposal(ir, bns))
         except TranslationFailed as exc:
+            self._store_mode_state()
             self.record.outcome = "PROPOSAL_UNTRANSLATABLE"
             self.record.notes.append(exc.error[:300])
-            self._remember("PROPOSAL_UNTRANSLATABLE", f"{exc.step}: {exc.error}")
+            # a projection failure is remembered by its bounded structured fingerprint (verifier code + offending entry and
+            # expression), so the next cycle's brief names exactly what not to repeat; any other step keeps its error text
+            memo = f"{exc.step} [{exc.fingerprint}]" if exc.fingerprint else f"{exc.step}: {exc.error}"
+            self._remember("PROPOSAL_UNTRANSLATABLE", memo)
             self.ctx["recent_inconclusive"] = (self.ctx.get("recent_inconclusive", []) + [
-                f"c{self.cycle_id}:{exc.step} rejected: {exc.error[:200]}"])[-4:]
+                f"c{self.cycle_id}:{exc.step} rejected: {(exc.fingerprint or exc.error)[:200]}"])[-4:]
             return "EVALUATE_TERMINATION"
+        self._store_mode_state()
         if (proposal.falsum_mode == "MODE_B_STRUCTURED" and proposal.structured_target_form is None
                 and proposal.hypothesis_intent not in ("CERTIFY_PHYSICAL_UPPER_BOUND", "TEST_GLOBAL_INFEASIBILITY")):
             self.record.outcome = "PROPOSAL_UNTRANSLATABLE"
@@ -1238,8 +1267,13 @@ class ArtifaxFSM:
         converging = closure and bool(front) and self.record.outcome == "NO_BOTTLENECK"
         if self.ctx["cycle_progress"]:
             self.ctx["no_progress"] = 0
+            self.ctx["stall_causes"] = {}
         elif not converging:  # a closed, feasible model with nothing left to improve is converging, not stalled
             self.ctx["no_progress"] += 1
+            causes = self.ctx.setdefault("stall_causes", {})
+            cause = self._stall_cause()
+            causes[cause] = int(causes.get(cause, 0)) + 1
+            self.record.notes.append(f"zero-progress cycle: {cause}")
         bns = self._bottlenecks(ir)
         cov = self._coverage(ir)
         dominating = sum(1 for b in bns if b.tier == 2)
@@ -1250,6 +1284,7 @@ class ArtifaxFSM:
                               hv_history=[h for h in self.ctx["hv_history"] if h is not None],
                               infeasibility_certificate=self.ctx.get("infeasibility_cert"),
                               no_progress_streak=self.ctx["no_progress"], duplicate_cycles=self.ctx["duplicate_cycles"],
+                              stall_causes=dict(self.ctx.get("stall_causes") or {}),
                               current_cycle=self.cycle_id, coverage_ok=True if cov is None or cov.get("error") else bool(cov["ok"]))
         if self._shbt_active():
             self.record.epistemic_scope = "CONDITIONAL_SHBT_MODEL"
@@ -1284,6 +1319,7 @@ class ArtifaxFSM:
             self.ctx["shbt_frontier_active"] = True
             self.ctx["empty_streak"] = 0
             self.ctx["no_progress"] = 0
+            self.ctx["stall_causes"] = {}
             pack = self._get_shbt_pack()
             self.diagnostic("AUTO_FRONTIER_ESCALATION", {
                 "standard_infeasibility_cert": std_cert,

@@ -42,7 +42,7 @@ def test_guidance_teaches_the_rational_exponent_rule_not_the_contradictory_dimen
         g = form_guidance(target)
         assert "keep the base of a fractional power dimensionless" not in g
         assert "K^(5/4)" in g and "dT_lo > 0" in g and "dimensionless" in g  # exp/ln need a dimensionless argument
-    assert len(form_guidance(SWEEP)) < 2600  # the guidance stays concise
+    assert len(form_guidance(SWEEP)) < 2900  # the guidance stays concise (v1.7: +290 chars for the factoring rule)
 
 
 # ------------------------------------------------------------------------------- fractional SI power fixture corpus

@@ -228,6 +228,15 @@ class BudgetGovernor:
         cur = self.db._conn().cursor()
         return self._sum_usage_and_pending(cur, cycle_id=cycle_id)
 
+    def cycle_headroom_tokens(self, cycle_id: int | None = None) -> int:
+        """Tokens this cycle may still reserve before the `tokens_per_cycle` axis denies (advisory, read-only).
+
+        Planning input for callers that must leave room for a later, more expensive step of the same cycle (the Mode A
+        verifier fallback needs its full reservation after the outer Pro + Flash calls). It never grants anything: every
+        `reserve()` still enforces every axis fail-closed."""
+        cid = self.current_cycle if cycle_id is None else cycle_id
+        return max(0, self.limits.max_tokens_per_cycle - self.usage(cid).cycle_tok)
+
     def remaining(self, cycles_used: int = 0) -> BudgetRemaining:
         u = self.usage()
         return BudgetRemaining(

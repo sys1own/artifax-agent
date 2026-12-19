@@ -24,7 +24,7 @@ from typing import Any, Mapping, Sequence
 from ..schemas.task_spec import TaskSpec
 
 __all__ = ["TerminationState", "evaluate_termination", "optimality_gap", "STALL_CYCLES", "DUPLICATE_LIMIT",
-           "DUPLICATE_WINDOW"]
+           "DUPLICATE_WINDOW", "stall_breakdown_text"]
 
 STALL_CYCLES = 5
 DUPLICATE_LIMIT = 3
@@ -47,6 +47,7 @@ class TerminationState:
     current_cycle: int = 0
     coverage_ok: bool = True  # v1.5: nothing constraint-feasible lies outside the certified region (sim.coverage)
     coverage_note: str = ""
+    stall_causes: Mapping[str, int] = field(default_factory=dict)  # zero-progress cycles of the current streak by cause
 
 
 def _best(front: Sequence[Mapping[str, Any]], objective_id: str, direction: str) -> float | None:
@@ -71,6 +72,28 @@ def optimality_gap(best: float, bound: float, direction: str) -> float:
     ((f_min - L_cert) / max(|L_cert|, 1e-9))."""
     gap = (bound - best) if direction == "MAXIMIZE" else (best - bound)
     return gap / max(abs(bound), 1e-9)
+
+
+_STALL_LABELS = {
+    "PROJECTION_FAILURE": "formulation/projection failure (nothing was verified)",
+    "TOKEN_CAP": "per-cycle token cap",
+    "INCONCLUSIVE_VERIFICATION": "inconclusive verification",
+    "REPEATED_IDEA": "repeated or refuted idea",
+    "NO_PROGRESS": "no improvement",
+}
+
+
+def stall_breakdown_text(causes: Mapping[str, int]) -> str:
+    """`"(4 formulation/projection failure (nothing was verified), 1 inconclusive verification)"`, plus a plain statement
+    when the whole streak is a formulation loop: the circuit breaker fires either way (hard cap unchanged), but the verdict
+    reason then says the run did not hit a physics dead end."""
+    items = [(k, int(v)) for k, v in sorted(causes.items(), key=lambda kv: (-kv[1], kv[0])) if int(v) > 0]
+    if not items:
+        return ""
+    text = " (" + ", ".join(f"{n} {_STALL_LABELS.get(k, k.lower())}" for k, n in items) + ")"
+    if len(items) == 1 and items[0][0] == "PROJECTION_FAILURE":
+        text += ": a formulation loop, not a physics dead end; the verifier-facing form of the open law never compiled"
+    return text
 
 
 def evaluate_termination(s: TerminationState) -> tuple[str | None, str]:
@@ -108,5 +131,6 @@ def evaluate_termination(s: TerminationState) -> tuple[str | None, str]:
     if len(recent) >= DUPLICATE_LIMIT:
         return "STALLED_CIRCUIT_BREAKER", f"{len(recent)} duplicate fingerprints within {DUPLICATE_WINDOW} cycles"
     if s.no_progress_streak >= STALL_CYCLES:
-        return "STALLED_CIRCUIT_BREAKER", f"{s.no_progress_streak} consecutive cycles without progress"
+        return ("STALLED_CIRCUIT_BREAKER",
+                f"{s.no_progress_streak} consecutive cycles without progress" + stall_breakdown_text(s.stall_causes))
     return None, ""

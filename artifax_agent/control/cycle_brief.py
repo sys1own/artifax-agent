@@ -110,6 +110,16 @@ def block_b(ir: SystemModelIR | None, front: Sequence[Mapping[str, Any]]) -> str
                 ports.append(f"{'in' if p.role == SlotRole.INPUT_PORT else 'out'} {p.name} {p.unit_expr}{box}")
         lines.append(f"- {c.component_id} ({c.subsystem_tag}, tier {int(c.fidelity_tier)}, {c.program_kind.value}): "
                      + "; ".join(ports))
+    reuse: list[str] = []
+    for c in ir.components:
+        for p in c.ports:
+            if p.role == SlotRole.OUTPUT_PORT:
+                box = f" [{p.domain_lo:.6g}, {p.domain_hi:.6g}]" if p.domain_lo is not None and p.domain_hi is not None else ""
+                reuse.append(f"{p.name} {p.unit_expr}{box} (from {c.component_id})")
+    if reuse:
+        lines.append("Reusable certified outputs: take these as INPUT ports of the next law, by exact name, unit and box, and "
+                     "compose downstream; never re-derive an already certified quantity from the design variables: "
+                     + "; ".join(reuse[:10]) + (f"; +{len(reuse) - 10} more" if len(reuse) > 10 else ""))
     cyc = [b for b in ir.execution_plan if b.is_cyclic_scc]
     lines.append(f"Execution plan: {len(ir.execution_plan)} blocks, {len(cyc)} coupled SCC(s)"
                  + ("".join(f"; {list(b.component_ids)} via {b.solver_strategy}" for b in cyc)))

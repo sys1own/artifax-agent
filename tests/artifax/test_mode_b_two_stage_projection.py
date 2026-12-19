@@ -114,7 +114,7 @@ def test_preflight_accepts_valid_forms_and_names_compiler_errors():
 
 def test_guidance_is_concise_and_target_conditioned():
     g = form_guidance("PARAM_SWEEP_UNIVERSAL")
-    assert "invar.form.sweep.v1" in g and "^" in g and len(g) < 2600
+    assert "invar.form.sweep.v1" in g and "^" in g and len(g) < 2900
     assert "invar.form.fixed_point.v1" in form_guidance("FIXED_POINT_STABILITY")
 
 

@@ -28,7 +28,7 @@ from ..schemas.llm_io import TargetId
 from ..sim.lowering import INTRINSICS
 
 __all__ = ["target_schema", "expected_schema_version", "form_guidance", "preflight_form", "FormPreflightError",
-           "MODE_B_TARGETS", "disambiguate_case_collisions"]
+           "FormDiagnostic", "MODE_B_TARGETS", "disambiguate_case_collisions"]
 
 MODE_B_TARGETS = tuple(t for t in TargetId.__args__ if t in FORM_BY_TARGET)  # type: ignore[attr-defined]
 
@@ -44,7 +44,9 @@ _COMMON = (
     "bound TRUE on the whole box: evaluate the formulas at the box corners and state the tightest true bound, in one unit. Write a fractional exponent as a literal decimal (x^1.35), never "
     "a named parameter. A dimensional base to a rational power keeps an exact rational unit ((T_b - T_a)^1.25 is "
     "K^(5/4), coefficient 'W/(m^2*K^(5/4))'); keep such a base positive (dT_lo > 0). exp()/ln() take a dimensionless "
-    "argument (alpha*dT, alpha in 'K^-1').")
+    "argument (alpha*dT, alpha in 'K^-1'). Intervals bound each occurrence of a variable INDEPENDENTLY: never divide by a "
+    "difference of products that share variables, (b*h^3 - b_in*h_in^3); factor it into positive factors, b*h^3*(1 - X), "
+    "and give every searched ratio a strictly positive floor. One quantity per `formulas` entry.")
 _DIM_ARG_RE = re.compile(r"Function\s+(ln|log|exp|sin|cos|tan|tanh|sinh|cosh|log10|log2)\(\)\s+requires dimensionless argument",
                          re.IGNORECASE)
 _PER_FORM = {
@@ -96,6 +98,44 @@ class FormPreflightError(ValueError):
     pass
 
 
+class FormDiagnostic(str):
+    """A dry-compile rejection: the repair text (a plain `str`, so every `is None` / substring caller is unchanged) that also
+    carries the structured error path: the verifier's `code`, the JSON `field` of the offending entry (`formulas[2].expr`),
+    the offending `expression` and a deterministic `hint`. The Mode B retry prompt prints all of it and the next cycle's
+    brief keeps a bounded `fingerprint`, so neither repeats the identical invalid form."""
+    code: str
+    field: str
+    expression: str
+    hint: str
+
+    def __new__(cls, text: str, *, code: str = "", field: str = "", expression: str = "", hint: str = "") -> "FormDiagnostic":
+        obj = super().__new__(cls, text)
+        obj.code, obj.field, obj.expression, obj.hint = code, field, expression, hint
+        return obj
+
+    def fingerprint(self, limit: int = 170) -> str:
+        """Compact cross-cycle memory of this failure: code, entry, expression (never model prose)."""
+        parts = [p for p in (self.code, f"{self.field}={self.expression}" if self.expression else self.field) if p]
+        return " ".join(" ".join(parts).split())[:limit]
+
+
+def diagnostic_fields(problem: Any) -> dict[str, str]:
+    """`{code, field, expression, hint}` of a preflight problem (empty strings for a plain-text diagnostic)."""
+    return {k: str(getattr(problem, k, "") or "") for k in ("code", "field", "expression", "hint")}
+
+
+def render_repair_feedback(problem: Any, *, limit: int = 1400) -> str:
+    """The exact structured diagnostic for the retry prompt: error code, offending field, offending expression, then the
+    verifier's own text. Nothing is shortened below `limit` characters (the v1.6 loop cut it at 900 and dropped the path)."""
+    f = diagnostic_fields(problem)
+    head = [f"ERROR CODE: {f['code']}" if f["code"] else "", f"OFFENDING FIELD: {f['field']}" if f["field"] else "",
+            f"OFFENDING EXPRESSION: {f['expression']}" if f["expression"] else ""]
+    body = "\n".join(x for x in head if x)
+    text = str(problem)
+    return (body + ("\n" if body else "") + "VERIFIER DIAGNOSTIC: " + text)[:limit]
+
+
+_RESERVED_FORM_SYMBOLS = frozenset({"t", "pi"})  # mirrors service.lock_domain.RESERVED_SYMBOLS (layer 4 cannot import layer 5)
 _NO_RENAME_KEYS = frozenset({"schema_version", "unit", "claim_unit", "scientific_domain", "quantifier", "op", "kind"})
 
 
@@ -223,7 +263,109 @@ def _planning_detail(raw: dict[str, Any]) -> str:
     return re.sub(r"\s+", " ", text.replace("\\n", " ")).strip()[:500]
 
 
+_UNBOUNDED_NAME_RE = re.compile(r"finite domain for '([A-Za-z_][A-Za-z0-9_]*)'")
+_CODE_IN_TEXT_RE = re.compile(r"\b(DERIVED_DOMAIN_UNBOUNDED|E_DIMENSIONAL_MISMATCH|ORACLE_DIMENSION_MISMATCH|"
+                              r"NEWTON_CENTER_NOT_CONVERGED|IDENTIFIABILITY_FAILED|TAUTOLOGICAL_TARGET|E_SCHEMA|E_[A-Z_]{4,})\b")
+
+
+def _formula_entry(form: Any, name: str) -> tuple[str, str]:
+    """`(json path, expr)` of the formula/balance named `name` in a form, or ('', '')."""
+    if isinstance(form, dict):
+        for key in ("formulas", "balances"):
+            for i, item in enumerate(form.get(key) or []):
+                if isinstance(item, dict) and name in (item.get("name"), item.get("unknown")) and isinstance(item.get("expr"), str):
+                    return f"{key}[{i}].expr", item["expr"]
+    return "", ""
+
+
+def _denominator_chain(form: Any, name: str, *, depth: int = 3) -> list[str]:
+    """`['I = (b*h^3 - b_in*h_in^3)/12', ...]`: the definitions of the formulas a quotient divides by, resolved up to `depth`
+    levels, so the repair prompt shows WHERE the zero-crossing denominator comes from (pure, never raises)."""
+    from ..composition.rhs_expr import RhsError, rhs_ast
+
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def denominators(node: Any, acc: list[Any]) -> None:
+        if isinstance(node, dict):
+            if node.get("kind") == "binary" and node.get("op") == "div":
+                acc.append(node.get("rhs"))
+            for v in node.values():
+                denominators(v, acc)
+        elif isinstance(node, list):
+            for v in node:
+                denominators(v, acc)
+
+    def syms(node: Any) -> set[str]:
+        if isinstance(node, dict):
+            found = {str(node["name"])} if node.get("kind") == "sym" and "name" in node else set()
+            for v in node.values():
+                found |= syms(v)
+            return found
+        if isinstance(node, list):
+            return set().union(*(syms(v) for v in node)) if node else set()
+        return set()
+
+    def walk(symbol: str, level: int) -> None:
+        if level > depth or symbol in seen:
+            return
+        _field, expr = _formula_entry(form, symbol)
+        if not expr:
+            return
+        try:
+            ast = rhs_ast(expr)
+        except RhsError:
+            return
+        dens: list[Any] = []
+        denominators(ast, dens)
+        for d in dens:
+            for sym in sorted(syms(d)):
+                f, e = _formula_entry(form, sym)
+                if e and sym not in seen:
+                    seen.add(sym)
+                    out.append(f"{sym} = {e}")
+                    walk(sym, level + 1)
+
+    walk(name, 0)
+    return out[:4]
+
+
+def _unbounded_diagnostic(form: Any, combined: str, detail: str) -> FormDiagnostic:
+    """DERIVED_DOMAIN_UNBOUNDED with the offending formula, its field path and the denominator chain behind it."""
+    m = _UNBOUNDED_NAME_RE.search(combined)
+    name = m.group(1) if m else ""
+    field, expr = _formula_entry(form, name) if name else ("", "")
+    chain = _denominator_chain(form, name) if name else []
+    where = (f" The verifier names formula '{name}' ({field}: {expr})" + (f"; it divides by: {'; '.join(chain)}" if chain else "")
+             + ".") if name and expr else (f" Verifier detail: {detail}." if detail else "")
+    hint = ("keep every denominator strictly positive on the searched box and spell it as a PRODUCT of positive factors: "
+            "interval arithmetic treats repeated variables independently, so a difference such as b*h^3 - b_in*h_in^3 encloses 0 "
+            "even when it is positive. Factor shared variables out (b*h^3*(1 - X) with X a dimensionless formula whose box stays "
+            "strictly below 1) and give each searched ratio a box that excludes the value where the denominator collapses "
+            "(e.g. a strictly positive lower bound); verify every searched bound is finite" + _fractional_base_hint(form))
+    text = ("the verifier could not bound an intermediate formula (DERIVED_DOMAIN_UNBOUNDED: division crosses zero over the "
+            "searched box)." + where + " " + hint)
+    return FormDiagnostic(text, code="DERIVED_DOMAIN_UNBOUNDED", field=field, expression=expr, hint=hint)
+
+
+def _coded(text: str, form: Any, code: str = "") -> FormDiagnostic:
+    """Attach the verifier error code (and, for a form-level code, nothing more) to a plain repair text."""
+    if not code:
+        m = _CODE_IN_TEXT_RE.search(text)
+        code = m.group(1) if m else ""
+    return FormDiagnostic(text, code=code)
+
+
+
 def _fastpath_dry_run(form: dict[str, Any], *, refutation_ok: bool = False) -> str | None:
+    """`_fastpath_dry_run_text` with the verifier's error code / offending entry attached (`FormDiagnostic`)."""
+    out = _fastpath_dry_run_text(form, refutation_ok=refutation_ok)
+    if out is None or isinstance(out, FormDiagnostic):
+        return out
+    return _coded(out, form)
+
+
+def _fastpath_dry_run_text(form: dict[str, Any], *, refutation_ok: bool = False) -> str | None:
     """Run the real Mode B fast path (zero LLM calls) in a throwaway workspace; None only when the claim is certified
     (a discovery). A refused plan, an inconclusive run or a falsified claim comes back as repair feedback instead of
     spending a verified cycle on a form that cannot certify a component."""
@@ -249,10 +391,7 @@ def _fastpath_dry_run(form: dict[str, Any], *, refutation_ok: bool = False) -> s
         detail = _planning_detail(raw)
         combined = f"{why} {detail}"
         if "DERIVED_DOMAIN_UNBOUNDED" in combined:
-            return ("the verifier could not bound an intermediate formula (DERIVED_DOMAIN_UNBOUNDED): keep every "
-                    "denominator strictly positive on the searched box (avoid subtracting quantities that can cancel to 0), "
-                    "keep expressions simple over the searched inputs, and verify every searched box bound is finite and positive"
-                    + _fractional_base_hint(form))
+            return _unbounded_diagnostic(form, combined, detail)
         if "E_DIMENSIONAL_MISMATCH" in combined:
             return (f"dimensional mismatch ({detail or why}): check that every formula's declared `unit` matches the "
                     "exact SI dimension of its expression and that added/subtracted/compared terms share the same unit"
@@ -274,6 +413,14 @@ def _fastpath_dry_run(form: dict[str, Any], *, refutation_ok: bool = False) -> s
                     "or an expression; a dimensional base is allowed (its unit becomes the exact rational power, e.g. "
                     "(T_b - T_a)^1.25 is K^(5/4)), so declare the coefficient in the matching unit and keep the base "
                     "strictly positive")
+        if str(why) == "SI_OR_SEMANTIC_MISMATCH":
+            names: list[str] = []
+            _declared_names(form, names)
+            bad = sorted({n for n in names if n in _RESERVED_FORM_SYMBOLS})
+            if bad:
+                return (f"the verifier could not certify this form (SI_OR_SEMANTIC_MISMATCH): `{', '.join(bad)}` is a symbol "
+                        "the verifier reserves (the time axis / a constant). Rename it in EVERY entry of the form "
+                        f"(`{bad[0]}_var`) and keep the physics, units and bounds unchanged")
         return f"the verifier could not certify this form ({why}){': ' + detail if detail else ''}"
     except Exception as exc:  # noqa: BLE001 - a dry run must never raise into the control loop
         return f"{type(exc).__name__}: {str(exc)[:300]}"
@@ -304,7 +451,15 @@ def preflight_form(form: Any, *, target_id: str | None = None, deep: bool = Fals
         diags = "; ".join(f"{d.error_code} ({d.offending_collection}:{d.offending_id}): {d.math_explanation}"[:260]
                           for d in cand.compile.diagnostics[:4])
         if diags:
-            return f"compile pass '{cand.compile.failed_pass}' rejected the form: {diags}" + dimensional_repair_hint(diags, form)
+            first = cand.compile.diagnostics[0]
+            return FormDiagnostic(
+                f"compile pass '{cand.compile.failed_pass}' rejected the form: {diags}" + dimensional_repair_hint(diags, form),
+                code=str(first.error_code), field=f"{first.offending_collection}[{first.offending_id}]",
+                hint=dimensional_repair_hint(diags, form).strip())
     if cand.compile is not None and cand.compile.early_verdict:
         return f"the form was classified {cand.compile.early_verdict}; it must be a formalised claim (verdict FORMALISED)"
-    return structured_error_digest([cand])
+    digest = structured_error_digest([cand])
+    items = cand.error_items or ()
+    first_item = items[0] if items else None
+    return FormDiagnostic(digest, code=str(first_item.code) if first_item is not None else "",
+                          field=str(first_item.path) if first_item is not None else "")

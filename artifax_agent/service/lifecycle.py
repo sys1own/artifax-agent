@@ -13,6 +13,7 @@ from ..schemas.errors import TERMINAL_VERDICT_EXIT, ConfigError, ExitCode, Integ
 from . import ART, DB_NAME, LEDGER_NAME
 from .assemble import assemble_fsm
 from .lock import check_numeric_fidelity, draft_to_task_spec
+from .lock_domain import check_domain_wellposedness, domain_diagnostic, rename_reserved_symbols, repair_auxiliary_bounds
 from .locking import RunLock
 from .readonly import latest_run, open_db
 
@@ -293,6 +294,8 @@ def start_run(
                 else:
                     gov0.recover_orphaned_reservations()
 
+                domain_state = {"flagged": False}
+
                 def _validate_draft(d: Any) -> str | None:
                     try:
                         draft_to_task_spec(
@@ -311,7 +314,34 @@ def start_run(
                         return ("LOCK_NUMERIC_FIDELITY: these numbers from the goal are missing or changed in the lock: "
                                 + "; ".join(lost) + ". Copy every number of the goal exactly (convert only by the unit's "
                                 "scale); do not round, rewrite fractions or invent values.")
+                    # Fix 1: a closed box for an auxiliary variable the goal does not bound must not contain a pole or a
+                    # strict-boundary collision (zero-LLM probe of the locked definitions over the box corners/midpoints)
+                    report = check_domain_wellposedness(d, goal)
+                    if report.issues:
+                        domain_state["flagged"] = True
+                        init_diag(ws, db, run_id, "LOCK_DOMAIN_PREFLIGHT", {
+                            "issues": [{"kind": i.kind, "where": i.where, "detail": i.detail[:200]} for i in report.issues[:6]],
+                            "action": "llm_repair_requested"})
+                        return domain_diagnostic(d, goal, report)
                     return None
+
+                def _repair_domain(d: Any) -> Any:
+                    """A draft is first flagged by `_validate_draft`, and its exact diagnostic goes back to the translator (one
+                    bounded repair pass). Only a LATER draft that still carries the defect is repaired deterministically:
+                    un-stated endpoints of attributable defects move inward, on the record."""
+                    d, symbols = rename_reserved_symbols(d)
+                    if symbols:
+                        init_diag(ws, db, run_id, "LOCK_RESERVED_SYMBOL_RENAMED", {"renamed": symbols, "action": "deterministic_rename"})
+                        _log("INIT_LOCK: renamed identifiers the verifier reserves (" + ", ".join(f"{a} -> {b}" for a, b in symbols.items())
+                             + ") so every law over them can certify")
+                    if not domain_state["flagged"]:
+                        return d
+                    fixed, notes = repair_auxiliary_bounds(d, goal)
+                    if notes:
+                        init_diag(ws, db, run_id, "LOCK_DOMAIN_REPAIRED", {"notes": notes, "action": "deterministic_trim"})
+                        _log("INIT_LOCK: trimmed open endpoints of un-stated auxiliary bounds that made the box singular: "
+                             + "; ".join(n.split(" (")[0] for n in notes))
+                    return fixed
 
                 parent_spec = getattr(inherited, "parent_task_spec", None)
                 if parent_spec:
@@ -327,6 +357,7 @@ def start_run(
                             )
                         },
                         validate=_validate_draft,
+                        repair=_repair_domain,
                     )
                 task = draft_to_task_spec(
                     draft,
