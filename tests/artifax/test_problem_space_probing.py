@@ -423,3 +423,17 @@ def test_jcs_integer_range_is_a_formulation_hint():
     h = fh.from_outcome_code("FALSUM_INPUT_REJECTED", "RFC 8785 JCS error: integer 10000000000000000 outside exact IEEE-754 safe range",
                              cycle_id=5, bottleneck_id="B1:m")
     assert h.code == "JCS_INTEGER_RANGE" and h.family == "MECHANICAL" and "scientific notation" in h.directive
+
+
+def test_formal_division_refusal_is_interval_dependency_friction():
+    msg = ("PROJECT_TARGET_FORM: VERIFIER DIAGNOSTIC: the verifier could not certify this form (FORMAL_EVIDENCE_UNVERIFIED: "
+           "formal division requires a domain-proven nonzero denominator)")
+    exc = SimpleNamespace(error=msg, fingerprint=msg, step="PROJECT_TARGET_FORM", diagnostic_payload={}, code="")
+    h = fh.from_projection_failure(exc, cycle_id=1, bottleneck_id="B1:m")
+    assert h.kind == FailureKind.INTERVAL_DEPENDENCY and h.family == "MECHANICAL"
+    other = SimpleNamespace(error="PROJECT_TARGET_FORM: boom", fingerprint="", step="PROJECT_TARGET_FORM", diagnostic_payload={}, code="")
+    assert fh.from_projection_failure(other, cycle_id=1, bottleneck_id="B1:m").code == "MODE_B_PROJECTION_FAILED"
+    from artifax_agent.control.fsm import ArtifaxFSM
+    memo = ArtifaxFSM._projection_failure_memo(SimpleNamespace(step="PROJECT_TARGET_FORM", fingerprint=msg, error=msg,
+                                                               diagnostic_payload={}))
+    assert "strictly positive terms" in memo

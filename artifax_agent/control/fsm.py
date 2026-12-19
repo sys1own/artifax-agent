@@ -772,6 +772,8 @@ class ArtifaxFSM:
             source = f"{exc.error} {exc.fingerprint}"
             diagnosis = next((code for code in ("INTERVAL_DEPENDENCY_OVERAPPROXIMATION", "DENOMINATOR_POLE")
                               if code in source), "")
+            if not diagnosis and "domain-proven nonzero denominator" in source:
+                diagnosis = "INTERVAL_DEPENDENCY_OVERAPPROXIMATION"
         if diagnosis == "INTERVAL_DEPENDENCY_OVERAPPROXIMATION":
             if diagnosis not in memo:
                 memo = f"{exc.step} [{diagnosis}] {exc.fingerprint or exc.error}"

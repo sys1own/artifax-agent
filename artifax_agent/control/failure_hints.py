@@ -181,7 +181,7 @@ def from_outcome_code(outcome: str, detail: str = "", *, cycle_id: int, bottlene
     if base == "L4_PORT_SUBSUMPTION_BROKEN" and ":" in code:
         offenders = tuple(offenders) + (code.split(":", 1)[1],)
     row = table_row(code)
-    if "outside exact IEEE-754" in detail or "JCS" in detail:
+    if base != "JCS_INTEGER_RANGE" and ("outside exact IEEE-754" in detail or "JCS" in detail):
         return from_outcome_code("JCS_INTEGER_RANGE", detail, cycle_id=cycle_id, bottleneck_id=bottleneck_id,
                                  offenders=offenders, evidence=evidence)
     if base == "FALSUM_INCONCLUSIVE":   # a structural verifier code in the reason is formulation friction, not an unproven law
@@ -210,6 +210,8 @@ def from_projection_failure(exc: Any, *, cycle_id: int, bottleneck_id: str, expr
     for known in ("INTERVAL_DEPENDENCY_OVERAPPROXIMATION", "DENOMINATOR_POLE"):
         if not diagnosis and known in text:
             diagnosis = known
+    if not diagnosis and "domain-proven nonzero denominator" in text:
+        diagnosis = "INTERVAL_DEPENDENCY_OVERAPPROXIMATION"   # the verifier's formal-division refusal: the denominator is not proven one-signed
     expr = expression or str(payload.get("expression") or "")
     if not expr:
         m = re.search(r"formulas\[\d+\]\.expr=(.+)$", str(getattr(exc, "fingerprint", "")))
@@ -231,7 +233,7 @@ def from_projection_failure(exc: Any, *, cycle_id: int, bottleneck_id: str, expr
                       stage=Stage.PROJECTION)
     if row is None:
         row = TABLE["MODE_B_PROJECTION_FAILED"] if getattr(exc, "step", "") == "PROJECT_TARGET_FORM" else TABLE["PROPOSAL_UNTRANSLATABLE"]
-        key = key or row.kind.value
+        key = key or ("MODE_B_PROJECTION_FAILED" if getattr(exc, "step", "") == "PROJECT_TARGET_FORM" else "PROPOSAL_UNTRANSLATABLE")
     off = [expr] if expr else []
     return _build(row, key or "PROPOSAL_UNTRANSLATABLE", cycle_id=cycle_id, bottleneck_id=bottleneck_id, offenders=off,
                   detail=str(getattr(exc, "error", ""))[:180], evidence={"code": code, "diagnosis": diagnosis},
