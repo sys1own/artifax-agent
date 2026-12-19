@@ -86,7 +86,9 @@ def refresh_documents(workspace: Path, db: StateDB, run_id: str, *, verdict: str
                        bottlenecks=[] if certified else (ctx.get("bottlenecks") or []),
                        certified_bounds=ctx.get("certified_bounds") or {}, infeasibility=inf,
                        spend_usd=_total_spend(db, run_id), epistemic_scope=eff_scope, shbt_pack_blake3=eff_pack,
-                       standard_infeasibility_cert=ctx.get("standard_infeasibility_cert"))
+                       standard_infeasibility_cert=ctx.get("standard_infeasibility_cert"),
+                       coverage=(lambda c: c if c and ir is not None and c.get("model_blake3") == ir.model_blake3 else None)(
+                           ctx.get("last_cov")))
     write_dossier(ws / DOSSIER, render_dossier(data))
     manifest = build_manifest(run_id=run_id, task_lock_digest=run["task_lock_digest"],
                               active_model_digest=ir.model_blake3 if ir else None,

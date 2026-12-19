@@ -533,5 +533,16 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
     if kind == "AUTO_FRONTIER_ESCALATION":
         return [_log_frame(ts, "Escalating to the frontier physics profile", level="warn", phase="evaluate", cycle=cycle)]
 
+    if kind == "CERTIFIED_COVERAGE" and not line_obj.get("error"):
+        try:
+            frac = float(line_obj.get("box_fraction"))
+            feas = float(line_obj.get("feasible_fraction"))
+        except (TypeError, ValueError):
+            return []
+        ok = bool(line_obj.get("ok"))
+        msg = (f"Certified coverage: {frac * 100:.1f}% of the design box, {feas * 100:.1f}% of its feasible designs"
+               + ("" if ok else "; extending the validity domain"))
+        return [_log_frame(ts, msg, level="info" if ok else "warn", phase="evaluate", cycle=cycle)]
+
     # Unknown diagnostic kinds are dropped (whitelist, never echoed).
     return []

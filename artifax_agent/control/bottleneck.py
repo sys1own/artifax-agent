@@ -5,6 +5,9 @@ Five ordered tiers computed from the locked TaskSpec, the active SystemModelIR a
   Tier 1 (100)        missing TaskSpec closure: an objective / constraint / conservation law with no active producer
   Tier 2 (80 + gain)  an UnverifiedExtrapolation probe dominating the certified front by > 1 %: exact breached
                       (component, port, needed_lo, needed_hi) box-expansion target
+         (85 + 14 f)  v1.5: certified-coverage gap. Independent of any nearby alert, a global probe of the declared design box
+                      finds a fraction f of the constraint-feasible designs outside the certified region (a component certified
+                      on a sliver of the declared box): exact (component, port, certified box, needed box) extension targets
   Tier 3 (60 + 20 s)  every subsystem wired but the certified feasible set is empty (s = normalized violation);
                       after two consecutive empty cycles the directive becomes TEST_GLOBAL_INFEASIBILITY
   Tier 4 (40 + 20 e)  a CONSTANT_PROPERTY_0D component whose objective elasticity |e| > 0.25 at the Pareto knee
@@ -21,7 +24,8 @@ from ..composition.system_ir import open_metrics, rhs_gaps
 from ..schemas.system_ir import DESIGN_VAR, FidelityTier, SystemModelIR
 from ..schemas.task_spec import TaskSpec
 
-__all__ = ["Bottleneck", "rank_bottlenecks", "certified_front", "phase_for", "ELASTICITY_THRESHOLD"]
+__all__ = ["Bottleneck", "rank_bottlenecks", "certified_front", "phase_for", "coverage_bottlenecks",
+           "ELASTICITY_THRESHOLD", "DOMINANCE_GAIN"]
 
 ELASTICITY_THRESHOLD = 0.25
 DOMINANCE_GAIN = 0.01
@@ -90,10 +94,51 @@ def _consumed_design_vars(ir: SystemModelIR, comp_id: str) -> set[str]:
     return out
 
 
+def coverage_bottlenecks(coverage: Mapping[str, Any] | None, *, skip: Iterable[str] = ()) -> list[Bottleneck]:
+    """Tier-2 EXTEND_VALIDITY_DOMAIN targets from a `sim.coverage.CoverageReport.to_dict()` (zero LLM, deterministic).
+
+    One bottleneck per (component, port) whose certified box excludes a constraint-feasible design of the declared box, with the
+    exact current box, the box that would cover the uncovered feasible designs, and the declared-vs-certified span of every
+    design variable that is not fully covered."""
+    cov = coverage or {}
+    if cov.get("error") or not cov:
+        return []
+    gain = float(cov.get("dominating_gain") or 0.0)
+    gap = not cov.get("ok", True)
+    if not gap and gain <= DOMINANCE_GAIN:
+        return []
+    frac = 1.0 - float(cov.get("feasible_fraction", 1.0))
+    axes = [a for a in cov.get("axes") or () if a.get("uncovered")]
+    axis_txt = "; ".join(
+        f"{a['name']} certified "
+        + (f"[{a['cert_lo']:.6g}, {a['cert_hi']:.6g}]" if a.get("cert_lo") is not None else "nowhere")
+        + f" of declared [{a['task_lo']:.6g}, {a['task_hi']:.6g}]" for a in axes)
+    skipped = set(skip)
+    out: list[Bottleneck] = []
+    for br in cov.get("breaches") or ():
+        key = f"{br['component_id']}.{br['port_name']}"
+        if key in skipped:
+            continue
+        out.append(Bottleneck(
+            f"B2:{key}", 2, 85.0 + 14.0 * min(1.0, max(frac, min(1.0, gain))), "EXTEND_VALIDITY_DOMAIN",
+            f"certified coverage gap: {frac:.1%} of the constraint-feasible designs of the declared box lie outside the "
+            f"certified region; {key} is certified on [{br['certified_lo']:.6g}, {br['certified_hi']:.6g}] but the declared box "
+            f"needs [{br['needed_lo']:.6g}, {br['needed_hi']:.6g}] (re-certify over that whole range or supersede the "
+            f"component; do not add a narrower component)" + (f". {axis_txt}" if axis_txt else ""),
+            {"component_id": br["component_id"], "port_name": br["port_name"], "needed_lo": br["needed_lo"],
+             "needed_hi": br["needed_hi"], "certified_lo": br["certified_lo"], "certified_hi": br["certified_hi"],
+             "gain": gain, "reason": "CERTIFIED_COVERAGE_GAP", "uncovered_feasible_fraction": frac,
+             "design_needed": {n: [br["design_lo"][n], br["design_hi"][n]] for n in sorted(br.get("design_lo") or ())},
+             "axes": axes}))
+        if len(out) >= 3:
+            break
+    return out
+
+
 def rank_bottlenecks(task: TaskSpec, ir: SystemModelIR | None, *, opt: Mapping[str, Any] | None = None,
                      sensitivities: Iterable[Mapping[str, Any]] = (), empty_feasible_streak: int = 0,
                      examined_upgrades: Iterable[str] = (), upper_bound_certified: bool = False,
-                     resolved_bounds: Iterable[str] = ()) -> list[Bottleneck]:
+                     resolved_bounds: Iterable[str] = (), coverage: Mapping[str, Any] | None = None) -> list[Bottleneck]:
     out: list[Bottleneck] = []
     open_ids = open_metrics(ir, task)
     metric_of = {o.objective_id: o.metric_port for o in task.objectives}
@@ -142,6 +187,9 @@ def rank_bottlenecks(task: TaskSpec, ir: SystemModelIR | None, *, opt: Mapping[s
                                   f"(objective gain {gain:+.2%})",
                                   {"component_id": v["component_id"], "port_name": v["port_name"],
                                    "needed_lo": min(lo, obs), "needed_hi": max(hi, obs), "gain": gain}))
+    for b in coverage_bottlenecks(coverage, skip=seen_ports):
+        seen_ports.add(f"{b.detail['component_id']}.{b.detail['port_name']}")
+        out.append(b)
     if not front:
         worst = None
         for p in (opt or {}).get("pareto") or ():

@@ -28,13 +28,14 @@ from ..governance.refutation_ledger import RefutationLedger, claim_family, propo
 from ..schemas.errors import ConsistencyGateError, IntegrityError, ToolchainError, VaultAdmissionError
 from ..schemas.falsum_envelope import BudgetExceededAbort, FalsumOutcomeEnvelope, FalsumVerdict
 from ..schemas.llm_io import (
-    AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, WiringIntent,
+    AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, WiringIntent, normalize_slug,
 )
 from ..schemas.system_ir import (
     CONSTRAINT, DESIGN_VAR, GLOBAL_CONST, OBJECTIVE, CertifiedComponent, FidelityTier, PortWire, SystemModelIR,
 )
 from ..schemas.task_spec import TaskSpec
 from ..sim.cargo_driver import build_simulator, run_simulator
+from ..sim.coverage import compute_coverage
 from ..storage.sealing import canonical_json
 from ..storage.state_db import StateDB, utc_now
 from .bottleneck import Bottleneck, certified_front, phase_for, rank_bottlenecks
@@ -120,7 +121,7 @@ class ArtifaxFSM:
         self.ctx.setdefault("cycle_id", int(row["current_cycle"] or 0))
         for k, v in (("hv_history", []), ("fingerprints", []), ("duplicate_cycles", []), ("certified_bounds", {}),
                      ("examined_upgrades", []), ("empty_streak", 0), ("no_progress", 0), ("contradictions", 0),
-                     ("last_opt", None), ("last_sens", []), ("vault_runs", []), ("l3_notes", []),
+                     ("last_opt", None), ("last_sens", []), ("last_cov", None), ("vault_runs", []), ("l3_notes", []),
                      ("recent_inconclusive", []),
                      ("terminal_reason", ""), ("shbt_frontier_active", False),
                      ("epistemic_scope", task.epistemic_scope), ("shbt_pack_blake3", task.shbt_pack_blake3),
@@ -255,11 +256,26 @@ class ArtifaxFSM:
         return self.state
 
     # ------------------------------------------------------------------------------------------- DIAGNOSE
+    def _coverage(self, ir: SystemModelIR | None, binary: Path | None = None) -> dict[str, Any] | None:
+        """v1.5 P1-A: certified design-space coverage of the active closed model, measured once per snapshot digest."""
+        if ir is None or self.ctx["last_opt"] is None or open_metrics(ir, self.task):
+            return None
+        cov = self.ctx.get("last_cov")
+        if not cov or cov.get("model_blake3") != ir.model_blake3:
+            cov = compute_coverage(ir, binary or self._active_binary(ir), task=self.task,
+                                   front=certified_front(self.ctx["last_opt"])).to_dict()
+            self.ctx["last_cov"] = cov
+            self.diagnostic("CERTIFIED_COVERAGE", {k: cov[k] for k in (
+                "model_blake3", "samples", "box_fraction", "min_axis_ratio", "feasible", "feasible_certified",
+                "feasible_fraction", "ok", "error")})
+        return cov
+
     def _bottlenecks(self, ir: SystemModelIR | None) -> list[Bottleneck]:
         return rank_bottlenecks(self.task, ir, opt=self.ctx["last_opt"], sensitivities=self.ctx["last_sens"],
                                 empty_feasible_streak=self.ctx["empty_streak"],
                                 examined_upgrades=self.ctx["examined_upgrades"],
-                                resolved_bounds=set(self.ctx["certified_bounds"]) | set(self.ctx["bound_attempts"]))
+                                resolved_bounds=set(self.ctx["certified_bounds"]) | set(self.ctx["bound_attempts"]),
+                                coverage=self._coverage(ir))
 
     def _diagnose(self) -> str:
         nxt = self.cycle_id + 1
@@ -359,7 +375,7 @@ class ArtifaxFSM:
                         "subsystem": item.get("subsystem_tag", "inherited"),
                     })
                     return HypothesisProposal(
-                        target_subsystem=str(item.get("subsystem_tag") or (self.task.required_subsystems[0] if self.task.required_subsystems else "core")),
+                        target_subsystem=normalize_slug(str(item.get("subsystem_tag") or (self.task.required_subsystems[0] if self.task.required_subsystems else "core"))),
                         candidate_component_id=cid,
                         hypothesis_intent="NEW_SUBSYSTEM_MODEL",
                         falsum_mode="MODE_B_STRUCTURED",
@@ -435,7 +451,7 @@ class ArtifaxFSM:
                     "metric_id": mid, "component_id": cid, "definition_expr": spec.definition_expr,
                 })
                 return HypothesisProposal(
-                    target_subsystem=(self.task.required_subsystems[0] if self.task.required_subsystems else "core"),
+                    target_subsystem=normalize_slug(self.task.required_subsystems[0] if self.task.required_subsystems else "core"),
                     candidate_component_id=cid,
                     hypothesis_intent="NEW_SUBSYSTEM_MODEL",
                     falsum_mode="MODE_B_STRUCTURED",
@@ -1045,6 +1061,8 @@ class ArtifaxFSM:
             knee = front[len(front) // 2]
             sens = run_simulator(binary, {"cmd": "sensitivities", "point": knee["design"]}).get("sensitivities") or []
         self.ctx["last_sens"] = sens
+        self.ctx["last_cov"] = None  # re-measured for this snapshot by _coverage() (needs last_opt, set above)
+        self._coverage(cir, binary)
         with self.db.begin_immediate() as cur:
             cur.execute("DELETE FROM pareto_frontier WHERE run_id=? AND model_blake3=?", (self.run_id, digest))
             for i, pt in enumerate(front):
@@ -1103,6 +1121,7 @@ class ArtifaxFSM:
         elif not converging:  # a closed, feasible model with nothing left to improve is converging, not stalled
             self.ctx["no_progress"] += 1
         bns = self._bottlenecks(ir)
+        cov = self._coverage(ir)
         dominating = sum(1 for b in bns if b.tier == 2)
         st = TerminationState(task=self.task, closure_complete=closure, front=front, dominating_alerts=dominating,
                               unresolved_contradictions=self.ctx["contradictions"],
@@ -1111,11 +1130,15 @@ class ArtifaxFSM:
                               hv_history=[h for h in self.ctx["hv_history"] if h is not None],
                               infeasibility_certificate=self.ctx.get("infeasibility_cert"),
                               no_progress_streak=self.ctx["no_progress"], duplicate_cycles=self.ctx["duplicate_cycles"],
-                              current_cycle=self.cycle_id)
+                              current_cycle=self.cycle_id, coverage_ok=True if cov is None or cov.get("error") else bool(cov["ok"]))
         if self._shbt_active():
             self.record.epistemic_scope = "CONDITIONAL_SHBT_MODEL"
             self.record.shbt_pack_blake3 = self.ctx.get("shbt_pack_blake3")
         verdict, reason = evaluate_termination(st)
+        if verdict == "PARETO_CONVERGED_CERTIFIED" and cov is not None and not cov.get("error"):
+            reason += (f"; certified region covers {cov['box_fraction']:.1%} of the declared design box and "
+                       f"{cov['feasible_fraction']:.1%} of its constraint-feasible designs "
+                       f"({cov['feasible_certified']}/{cov['feasible']} probes)")
         if (
             verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED"
             and self.task.physics_profile == "AUTO_FRONTIER"

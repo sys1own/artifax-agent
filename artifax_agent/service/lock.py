@@ -67,6 +67,23 @@ _NUM = r"(?<![A-Za-z_0-9.])(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
 _FRACTION_RE = re.compile(_NUM + r"\s*/\s*(\d+(?:\.\d+)?)(?![A-Za-z_0-9(])")
 _NUMBER_RE = re.compile(_NUM + r"(?:\s*([A-Za-z\u00b0%][A-Za-z0-9_/^*.\-]{0,14}))?")
 _TIME_AND_ANGLE = (60.0, 3600.0, 86400.0, math.pi / 180.0, 180.0 / math.pi)
+# a LaTeX-style scientific literal states ONE number: `2.5 \\times 10^{-7}`, `2.5\\cdot10^{-7}`, `2.5 x 10^-7`, `2.5 * 10^{-7}`
+_SCI_RE = re.compile(r"(?<![A-Za-z_0-9.])(\d+(?:\.\d+)?)\s*(?:\\times|\\cdot|\u00d7|\u22c5|\*|x)\s*10\s*\^\s*\{?\s*([+-]?\d+)\s*\}?")
+# a unit typeset as a LaTeX text group right after a number: `0.25\\ \\text{mW}`, `0.39\\,\\mathrm{pm}`
+_TEXT_UNIT_RE = re.compile(r"(?<![A-Za-z_0-9.])(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(?:\\[ ,;:!]|~|\s)*"
+                           r"\\(?:text|mathrm|textrm|rm)\s*\{\s*([A-Za-z\u00b0%\u00b5\u03bc][A-Za-z0-9_/^*.\-]{0,14})\s*\}")
+# an exponent such as `K^{5/4}`, `K^(-5/4)` or `s^-1/2` is a power of a unit, never a value stated by the goal
+_EXPONENT_CONTEXT_RE = re.compile(r"\^\s*[({]?\s*[+-]?\s*$")
+
+
+def _normalize_scientific_notation(text: str) -> str:
+    """Collapse `a x 10^b` literals to the single number `aeb` so the scan sees one value instead of `2.5` and `10`."""
+    return _SCI_RE.sub(lambda m: f"{m.group(1)}e{int(m.group(2))}", text)
+
+
+def _normalize_text_units(text: str) -> str:
+    """Flatten `number \\text{unit}` to `number unit` so the unit-scale rule applies to the figure."""
+    return _TEXT_UNIT_RE.sub(lambda m: f"{m.group(1)} {m.group(2)}", text)
 
 
 def _draft_numbers(draft: Any) -> list[float]:
@@ -114,6 +131,7 @@ def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
     # a figure the lock keeps in its own sealed regime text ("... at 20 km") is stated, not dropped
     have += [abs(float(x)) for x in re.findall(r"\d+(?:\.\d+)?", getattr(draft, "physical_regime", "") or "")]
     text = "\n".join(re.sub(r"^\s*\(?\d+[.)]\s", "", ln) for ln in goal_text.splitlines())
+    text = _normalize_text_units(_normalize_scientific_notation(text))
 
     def preserved(g: float, unit: str | None) -> bool:
         if g == 0.0:
@@ -130,8 +148,7 @@ def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
     problems: list[str] = []
     consumed: list[tuple[int, int]] = []
     for m in _FRACTION_RE.finditer(text):
-        prefix = text[max(0, m.start() - 3):m.start()]
-        if "^(" in prefix or "^" in prefix[-1:]:
+        if _EXPONENT_CONTEXT_RE.search(text[max(0, m.start() - 6):m.start()]):
             consumed.append(m.span())
             continue
         a, b = float(m.group(1)), float(m.group(2))
@@ -139,7 +156,7 @@ def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
         if b != 0 and not preserved(a / b, None):
             problems.append(f"{m.group(0).strip()} (= {a / b:.6g})")
     for m in _NUMBER_RE.finditer(text):
-        if any(s <= m.start() < e for s, e in consumed):
+        if any(s <= m.start() < e for s, e in consumed) or _EXPONENT_CONTEXT_RE.search(text[max(0, m.start() - 6):m.start()]):
             continue
         raw, unit = m.group(1), (m.group(2) or "").rstrip(".,;:-/^*") or None
         g = float(raw)

@@ -16,13 +16,17 @@ from ..schemas.errors import ConsistencyGateError
 from ..schemas.system_ir import CertifiedComponent, PortWire, SystemModelIR
 from ..schemas.task_spec import TaskSpec
 from ..sim.cargo_driver import build_simulator
+from ..sim.coverage import compute_coverage, coverage_contraction
 from ..storage.sealing import TAG_CONSISTENCY_AUDIT, seal_model
 from .gate_l1_static import check_l1
 from .gate_l2_domain import check_l2
 from .gate_l3_physics import L3Outcome, check_l3
 from .gate_l4_supersession import Regression, check_guards_1_2, receptiveness_audit, regression, swap_component
 
-__all__ = ["GateOutcome", "integrate", "supersede", "seal_audit", "verify_audit_seal", "as_gate"]
+__all__ = ["GateOutcome", "integrate", "supersede", "seal_audit", "verify_audit_seal", "as_gate",
+           "COVERAGE_CONTRACTION_CODE"]
+
+COVERAGE_CONTRACTION_CODE = "L2_CERTIFIED_COVERAGE_CONTRACTION"
 
 
 @dataclass
@@ -74,7 +78,8 @@ def _outcome(passed: bool, code: str | None, summary: str, *, candidate_id: str,
 
 def integrate(candidate_ir: SystemModelIR, task: TaskSpec, candidate_id: str, *, workdir: Path,
               target_dir: Path | None = None, supersedes: str | None = None, parent_ir: SystemModelIR | None = None,
-              parent_binary: Path | None = None, skip_l3: bool = False) -> GateOutcome:
+              parent_binary: Path | None = None, skip_l3: bool = False,
+              allow_contraction: bool = False) -> GateOutcome:
     workdir = Path(workdir)
     common = dict(candidate_id=candidate_id, supersedes=supersedes, ir=candidate_ir)
     l1 = check_l1(candidate_ir, candidate_id, supersedes=supersedes)
@@ -101,6 +106,24 @@ def integrate(candidate_ir: SystemModelIR, task: TaskSpec, candidate_id: str, *,
     if parent_ir is not None and parent_ir.components:
         if parent_binary is None:
             parent_binary = build_simulator(parent_ir, workdir / "active", target_dir=target_dir).binary
+        if not allow_contraction:
+            # v1.5 P1-A: stacking a narrow-slice component on a working model silently shrinks the region the front speaks
+            # for (live T2-r2: a [1.43, 1.55] m/s component left 0.5 % of a [1.2, 4.5] m/s box certified)
+            parent_cov = compute_coverage(parent_ir, parent_binary, task=task)
+            cand_cov = compute_coverage(candidate_ir, l3.binary, task=task)
+            lost = coverage_contraction(parent_cov, cand_cov)
+            if lost is not None:
+                axes = "; ".join(f"{a['axis']} certified hull [{a['parent'][0]:.6g}, {a['parent'][1]:.6g}] -> "
+                                 f"{('[%.6g, %.6g]' % tuple(a['candidate'])) if a['candidate'][0] is not None else 'empty'} "
+                                 f"of declared [{a['task'][0]:.6g}, {a['task'][1]:.6g}]" for a in lost["shrunk_axes"])
+                summary = (f"{candidate_id} contracts the certified design region (certified probes "
+                           f"{lost['parent_box_fraction']:.1%} -> {lost['candidate_box_fraction']:.1%}, "
+                           f"{lost['lost_fraction']:.1%} of the active region lost{'; ' + axes if axes else ''}). Do not stack "
+                           "narrow-slice components: certify the component over the FULL union of the domain it must serve, or "
+                           "supersede the component that restricts the design variables")
+                return _outcome(False, COVERAGE_CONTRACTION_CODE, summary, l1=True, l2_class=l2_class, gaps=gaps, l3=l3,
+                                l4_passed=False, recept=rec.fraction if rec.applicable else None,
+                                details={"contraction": lost}, **common)
         reg = regression(parent_ir, parent_binary, candidate_ir, l3.binary)
     summary = (f"L1-L4 passed ({l2_class}; parity {l3.diff.status_parity}/{l3.diff.points}, "
                f"max rel err {l3.diff.max_rel_err:.2e}"
@@ -119,8 +142,8 @@ def supersede(parent_ir: SystemModelIR, task: TaskSpec, new_comp: CertifiedCompo
                         l4_passed=False)
     candidate = swap_component(parent_ir, task, new_comp, old_id, cycle_id=cycle_id, extra_wires=extra_wires)
     out = integrate(candidate, task, cid, workdir=workdir, target_dir=target_dir, supersedes=old_id,
-                    parent_ir=parent_ir, parent_binary=parent_binary)
-    if out.passed or (out.code or "").startswith("L4_"):
+                    parent_ir=parent_ir, parent_binary=parent_binary, allow_contraction=forced_by_refutation)
+    if out.passed or (out.code or "").startswith("L4_") or out.code == COVERAGE_CONTRACTION_CODE:
         return out
     code = f"L4_SUPERSESSION_SUBGATE_FAILED:{out.code}"
     fields = out.report.model_dump(exclude={"audit_blake3", "error_code", "l4_passed"})
