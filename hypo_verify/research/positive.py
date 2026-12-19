@@ -155,7 +155,12 @@ def _require_sensitive(values: list[float]) -> None:
     """A claim whose margin never moves with the inputs proves nothing about the model's mechanism."""
     if not values:
         raise _Refused("MODEL_UNDEFINED_ON_DOMAIN")
-    if max(values) - min(values) <= 1e-12 * max(1.0, abs(max(values)), abs(min(values))):
+    # v1.5 (audit v1.5, R1): the floor is RELATIVE to the margin's own magnitude. The former `max(1.0, ...)` made it an absolute
+    # 1e-12, which refused every claim whose whole margin is physically tiny (Landauer 1e-26 J, picometre metrology) even when
+    # it moves by O(1) of itself with the inputs. A constant margin (range 0) and a round-off-flat one (relative range
+    # <= 1e-12, e.g. 1e-26 * (1 + 1e-15 x)) are still refused; so is an identically zero margin (0 <= 0).
+    scale = max(abs(max(values)), abs(min(values)))
+    if max(values) - min(values) <= 1e-12 * scale:
         raise _Refused("CLAIM_OBSERVABLE_INSENSITIVE_TO_INPUTS")
 
 

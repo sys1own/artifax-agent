@@ -48,7 +48,7 @@
   "hypo_verify/research/falsification.py": "4f957769f59bf41adad774db0fd32052692323e3428458abaca57b696f9f5fa4",
   "hypo_verify/research/literature.py": "327f38142fd43dd6bf276cdc6b8aa963b810f4aa8643c52f5959222cd68e408b",
   "hypo_verify/research/meaningfulness.py": "f462ea9297abf04fddd4ee57a2a1dcbe1c65c800b8f87ed38c2d77ecbe35988e",
-  "hypo_verify/research/positive.py": "75acc816fb54636961a511a18ca17122cd1f8eb62884986de5f694e6c06974e0",
+  "hypo_verify/research/positive.py": "575b52635ec07117e9e387152506d9d6d4c98b82bcc6f658d1f1fe2fb7a381c9",
   "hypo_verify/research/uniqueness.py": "322990db61017b343a18112592f9a5d4325058b91b1682a817368d9f2cf6f972",
   "hypo_verify/research/vault.py": "90bcc9847a9569ae3fb5cab485b243c4b05f5a25026466ef4d7432868a971a2e",
   "hypo_verify/runtime/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -73,9 +73,10 @@
   "hypo_verify/schemas"
  ],
  "local_patches": {
-  "hypo_verify/runtime/research_reference.py": "approved by the repository owner: also catch ValueError/OSError from setrlimit(RLIMIT_AS), which macOS rejects (upstream only expected ImportError)",
   "hypo_verify/nl/fidelity.py": "v1.1 audit, approved by the repository owner (single authorised checksum bump): thousands-grouped integers (10,000) are one numeric literal for check 2 (live QA L3 gap); decimal commas and Claim Lock untouched; anti-gaming tests in tests/artifax/test_thousands_separator_fidelity.py; previous upstream sha256 7d2dd5740db80c879ed0bb1f54860d395cf9aac120c5d9a8834f4fe554376616",
-  "hypo_verify/research/default_verification.py": "v1.5 audit (2026-12-19), approved by the repository owner (single authorised file): scale-invariant identifiability audit - dimensionless elasticities normalised by each parameter's domain magnitude and each functional's own observed magnitude replace the max(1,|p|)/max(1,|f|) floors that rejected active laws of order 1e-14..1e-26 as IDENTIFIABILITY_FAILED (v1.4 audit P1-B); dead and floating-point-noise parameters still fail closed; anti-gaming tests in tests/test_identifiability_scale_invariance.py; this file was not pinned before v1.5, previous sha256 72fc3b3ccdb0c6218e29a41afc3e1183af2f972ec8c65fab548741232600b59b"
+  "hypo_verify/research/default_verification.py": "v1.5 audit (2026-12-19), approved by the repository owner (single authorised file): scale-invariant identifiability audit - dimensionless elasticities normalised by each parameter's domain magnitude and each functional's own observed magnitude replace the max(1,|p|)/max(1,|f|) floors that rejected active laws of order 1e-14..1e-26 as IDENTIFIABILITY_FAILED (v1.4 audit P1-B); dead and floating-point-noise parameters still fail closed; anti-gaming tests in tests/test_identifiability_scale_invariance.py; this file was not pinned before v1.5, previous sha256 72fc3b3ccdb0c6218e29a41afc3e1183af2f972ec8c65fab548741232600b59b",
+  "hypo_verify/research/positive.py": "v1.5 audit R1 (2026-12-19), approved by the repository owner (single authorised file): _require_sensitive floor is relative to the margin's own magnitude (1e-12*max(|margin|)) instead of the absolute max(1.0, ...) floor that refused every TRUE-bound claim of order 1e-26 (Landauer) as CLAIM_OBSERVABLE_INSENSITIVE_TO_INPUTS; constant, round-off-flat and zero margins still refused; anti-gaming tests in tests/test_identifiability_scale_invariance.py; previous upstream sha256 75acc816fb54636961a511a18ca17122cd1f8eb62884986de5f694e6c06974e0",
+  "hypo_verify/runtime/research_reference.py": "approved by the repository owner: also catch ValueError/OSError from setrlimit(RLIMIT_AS), which macOS rejects (upstream only expected ImportError)"
  },
  "schema_version": "artifax.frozen_core.v1"
 }

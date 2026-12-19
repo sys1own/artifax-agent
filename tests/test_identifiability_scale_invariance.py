@@ -143,13 +143,42 @@ def test_anti_gaming_roundoff_dead_input_at_tiny_scale_is_never_certified():
     assert _preflight(form) is not None
 
 
-# ---------------------------------------------------------------------------------------------- documented residual gap
-@pytest.mark.xfail(strict=True, reason=(
-    "v1.5 residual P1-B: a TRUE-bound claim whose margin spans <= 1e-12 absolute is refused by "
-    "hypo_verify/research/positive.py::_require_sensitive (CLAIM_OBSERVABLE_INSENSITIVE_TO_INPUTS). That file is outside the "
-    "single-file v1.5 frozen-core authorization, so Landauer-scale (1e-26 J) laws still cannot be certified; this test flips "
-    "to XPASS (and fails strict) once the absolute floor is made relative."))
-def test_known_gap_true_bound_tiny_scale_law_is_not_yet_certifiable():
+# ------------------------------------------------- v1.5 R1: the positive-claim sensitivity floor is relative, not absolute
+@pytest.mark.parametrize("bound", ["4.6e-26", "4.7e-26"])
+def test_true_bound_landauer_scale_law_certifies(bound):
     form = _sweep("Landauer bit energy law check", LANDAUER, [("Tb", "K", "0.005", "0.01")],
+                  [("E_erase", "J", "kB*Tb*ln2")], [("E_erase", ">=", bound)], "J")
+    assert _preflight(form) is None
+
+
+def test_true_bound_landauer_scale_law_over_a_wide_temperature_range_certifies():
+    form = _sweep("Landauer bit energy law check", LANDAUER, [("Tb", "K", "0.005", "300")],
                   [("E_erase", "J", "kB*Tb*ln2")], [("E_erase", ">=", "4.6e-26")], "J")
     assert _preflight(form) is None
+
+
+def test_false_bound_landauer_scale_law_is_still_falsified():
+    form = _sweep("Landauer bit energy law check", LANDAUER, [("Tb", "K", "0.005", "0.01")],
+                  [("E_erase", "J", "kB*Tb*ln2")], [("E_erase", ">=", "5e-26")], "J")
+    msg = _preflight(form)
+    assert msg is not None and "FALSIFIED" in msg
+
+
+@pytest.mark.parametrize("expr, cond", [
+    ("1e-26*(1 + 1e-15*q)", ("y", "<=", "2.5e-26")),        # round-off-flat tiny margin
+    ("1e-26 + 0*q", ("y", "<=", "2.5e-26")),                 # constant tiny margin
+    ("1e-26*(1 + 1e-15*q)", ("y", ">=", "0.5e-26")),
+    ("1e20*(1 + 1e-15*q)", ("y", "<=", "2.5e20")),           # round-off-flat huge margin
+])
+def test_anti_gaming_flat_margins_are_never_certified_at_any_scale(expr, cond):
+    form = _sweep("one input scale check of a law", [], [("q", "1", "1.0", "2.0")], [("y", "1", expr)], [cond], "1")
+    assert _preflight(form) is not None  # refused (insensitive / unidentifiable / tautological), never certified
+
+
+def test_sensitivity_floor_is_relative_in_the_frozen_core():
+    from hypo_verify.research import positive
+    positive._require_sensitive([1e-26, 9.6e-26])        # moves by O(1) of itself: sensitive
+    positive._require_sensitive([1.0, 2.0])
+    for flat in ([1e-26, 1e-26], [1e-26, 1e-26 * (1 + 1e-14)], [1e20, 1e20 * (1 + 1e-14)], [0.0, 0.0], [1.0, 1.0 + 1e-13]):
+        with pytest.raises(positive._Refused):
+            positive._require_sensitive(flat)
