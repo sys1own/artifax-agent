@@ -54,9 +54,12 @@ TABLE: dict[str, Row] = {
     "NEWTON_CENTER_NOT_CONVERGED": Row(K.SOLVER_OR_BUDGET_LIMIT, MECH, "Scale the balance expression so its residual is O(1); same root, same unit.", stage=Stage.PROJECTION),
     "SI_OR_SEMANTIC_MISMATCH": Row(K.SYMBOL_OR_UNIT_ERROR, MECH, "Rename {o} in every entry: the verifier reserves the name.", stage=Stage.PROJECTION),
     "IDENTIFIABILITY_FAILED": Row(K.SCHEMA_OR_AST_ERROR, MECH, "Keep in `searched` only inputs the claimed quantity depends on.", stage=Stage.PROJECTION),
+    "E_GAMED_CLAIM_DEMOTION": Row(K.SCHEMA_OR_AST_ERROR, MECH, "The claim was demoted as a restated definition: state the law as an explicit formula over the declared inputs and bound its output by a plain number; never alter the locked target.", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
+    "E_NUMERIC_LITERAL_LOST": Row(K.SCHEMA_OR_AST_ERROR, MECH, "A numeric literal of the derivation was lost in projection: write every constant as a plain decimal or as a locked-constant symbol, and quote each number once.", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
+    "PLANNING_VALIDATION_FAILED": Row(K.SCHEMA_OR_AST_ERROR, MECH, "The verifier rejected the form structure ({d}): use consistent units, list only used inputs as searched, and leave no free symbol; keep the physics.", "TO_BLOCKED_FORMULATION", Stage.FALSUM_INPUT),
     "TAUTOLOGICAL_TARGET": Row(K.SCHEMA_OR_AST_ERROR, MECH, "The claim is already entailed by the declared brackets: state a claim that depends on a searched input.", stage=Stage.PREFLIGHT),
     "L1_UNBOUND_PINNED_PARAMETER": Row(K.SYMBOL_OR_UNIT_ERROR, MECH, "Parameter {o} is pinned to an unlocked number: use a locked constant (exact name and value), a literal the lock states, or make it a searched input.", "TO_BLOCKED_FORMULATION", Stage.PREFLIGHT),
-    "MODE_B_PROJECTION_FAILED": Row(K.SCHEMA_OR_AST_ERROR, MECH, "Keep one component to at most 20 symbols/terms and split the law.", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
+    "MODE_B_PROJECTION_FAILED": Row(K.SCHEMA_OR_AST_ERROR, MECH, "The structured form could not be projected ({d}): restate the same law as explicit formulas over declared inputs.", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
     "TOO_MANY_SLOTS": Row(K.SCHEMA_OR_AST_ERROR, MECH, "Keep one component to at most 20 symbols/terms and split the law.", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
     "MODE_A_UNAVAILABLE": Row(K.SOLVER_OR_BUDGET_LIMIT, MECH, "Prose verification is unavailable for this bottleneck now: use MODE_B_STRUCTURED only.", stage=Stage.PROJECTION),
     "PROPOSAL_UNTRANSLATABLE": Row(K.SCHEMA_OR_AST_ERROR, MECH, "{d}", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
@@ -177,6 +180,11 @@ def from_outcome_code(outcome: str, detail: str = "", *, cycle_id: int, bottlene
     if base == "L4_PORT_SUBSUMPTION_BROKEN" and ":" in code:
         offenders = tuple(offenders) + (code.split(":", 1)[1],)
     row = table_row(code)
+    if base == "FALSUM_INCONCLUSIVE":   # a structural verifier code in the reason is formulation friction, not an unproven law
+        for known in ("PLANNING_VALIDATION_FAILED", "IDENTIFIABILITY_FAILED", "TAUTOLOGICAL_TARGET"):
+            if known in f"{detail} {code}":
+                return from_outcome_code(known, detail, cycle_id=cycle_id, bottleneck_id=bottleneck_id, offenders=offenders,
+                                         evidence=evidence)
     if row is None:
         row = _FALLBACK
     return _build(row, code, cycle_id=cycle_id, bottleneck_id=bottleneck_id, offenders=offenders, detail=detail,

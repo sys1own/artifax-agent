@@ -739,7 +739,8 @@ class ArtifaxFSM:
         self.ctx["last_failure"] = {"cycle": self.cycle_id, "code": code, "symbols": syms,
                                     "detail": " ".join(detail.split())[:160]}
         note = getattr(self, "_note_hint", None)
-        if callable(note):   # advisory: never part of the rejection memory contract
+        # projection failures carry their own, more specific hint (from_projection_failure): no duplicate generic one
+        if callable(note) and code not in ("PROPOSAL_UNTRANSLATABLE", "MODE_B_PROJECTION_FAILED"):   # advisory: never part of the rejection memory contract
             note(fh.from_outcome_code(code, detail, cycle_id=self.cycle_id, bottleneck_id=self._current_bottleneck(),
                                       offenders=syms))
 
@@ -946,6 +947,12 @@ class ArtifaxFSM:
         projection_failure = getattr(self.agent, "last_projection_failure", None)
         if projection_failure is not None:
             self._remember("MODE_B_PROJECTION_FAILED", self._projection_failure_memo(projection_failure))
+            try:
+                self._note_hint(fh.from_projection_failure(projection_failure, cycle_id=self.cycle_id,
+                                                           bottleneck_id=self._current_bottleneck(),
+                                                           expression=str(getattr(projection_failure, "fingerprint", "") or "")))
+            except Exception:   # advisory only
+                pass
         if (proposal.falsum_mode == "MODE_B_STRUCTURED" and proposal.structured_target_form is None
                 and proposal.hypothesis_intent not in ("CERTIFY_PHYSICAL_UPPER_BOUND", "TEST_GLOBAL_INFEASIBILITY")):
             self.record.outcome = "PROPOSAL_UNTRANSLATABLE"

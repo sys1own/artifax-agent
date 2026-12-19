@@ -404,3 +404,16 @@ def test_fsm_b5_ceiling_below_target_promotes_pl1(tmp_path):
     fsm2._ranked_bottlenecks(fsm2.active_ir())
     fsm2._promote_bound_below_target(_discovery("DUAL_MODE2B_INTERVAL_BB"), {"objective_id": "pwr", "bound": 6.0e5})  # above target
     assert fsm2._ps().limits_certified() == 0
+
+
+# live-run regression (L1): verifier projection codes must map to their own formulation directive ----------------------------------
+@pytest.mark.parametrize("code", ["E_GAMED_CLAIM_DEMOTION", "E_NUMERIC_LITERAL_LOST", "PLANNING_VALIDATION_FAILED", "TAUTOLOGICAL_TARGET"])
+def test_projection_codes_get_specific_formulation_directives(code):
+    exc = SimpleNamespace(error=f"PROJECT_TARGET_FORM [{code} root[0]]", fingerprint=f"PROJECT_TARGET_FORM [{code} root[0]]",
+                          step="PROJECT_TARGET_FORM", diagnostic_payload={"error_code": code}, code=code)
+    h = fh.from_projection_failure(exc, cycle_id=2, bottleneck_id="B1:m")
+    assert h.family == "MECHANICAL" and h.code == code and "20 symbols" not in h.directive
+    inc = fh.from_outcome_code("FALSUM_INCONCLUSIVE", f"x_bound: {code}", cycle_id=2, bottleneck_id="B1:m") \
+        if code in ("PLANNING_VALIDATION_FAILED", "TAUTOLOGICAL_TARGET") else None
+    if inc is not None:
+        assert inc.family == "MECHANICAL" and inc.code == code      # a structural rejection is friction, never a physics verdict
