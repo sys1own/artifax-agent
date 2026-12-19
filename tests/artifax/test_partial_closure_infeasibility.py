@@ -101,16 +101,20 @@ def test_run_certifies_infeasibility_right_after_init_lock_with_zero_verifier_cy
 def test_run_with_a_feasible_goal_does_not_certify_infeasibility(tmp_path, monkeypatch, capsys, sim_target_dir):
     draft = json.loads(json.dumps(CARNOT_DRAFT))
     draft["constraints"][0]["threshold"] = 0.3
-    # the engineer (wrongly) suspects infeasibility under partial closure: the deterministic prover must say NOT PROVEN
+    # the engineer (wrongly) suspects infeasibility under partial closure with no conflict evidence at all: the loop
+    # controller's gate refuses the detour (no empty feasible set, no refutation), so the cycle is a zero-cost
+    # untranslatable proposal and nothing is certified infeasible
     probe = {"_prefer": "B1:", "target_subsystem": "engine", "candidate_component_id": "engine",
              "hypothesis_intent": "TEST_GLOBAL_INFEASIBILITY", "falsum_mode": "MODE_A_NL",
              "falsum_target_id": "PARAM_SWEEP_UNIVERSAL", "fidelity_tier": 2, "addresses_bottleneck_id": "",
              "engineering_rationale": "suspect contradictory constraints"}
-    ws, llm, mock = setup_campaign(tmp_path, monkeypatch, [probe], draft)
+    from artifax_agent.control.llm_agent import HYPOTHESIS_TRANSLATION_ATTEMPTS
+    ws, llm, mock = setup_campaign(tmp_path, monkeypatch, [probe] * (HYPOTHESIS_TRANSLATION_ATTEMPTS * 8), draft)
     cli.main(["run", "-w", str(ws), "--goal", "Reach 30 percent efficiency between 600 K and 300 K.", "--max-cycles", "1",
               "--cargo-target-dir", str(sim_target_dir)])
     out = json.loads(capsys.readouterr().out)
     assert out["verdict"] != "DEFINITIVE_INFEASIBILITY_CERTIFIED", out
     cli.main(["status", "-w", str(ws)])
     st = json.loads(capsys.readouterr().out)
-    assert st["cycles"][0]["outcome"] == "INFEASIBILITY_NOT_PROVEN" and not st.get("terminal_verdict") == "DEFINITIVE_INFEASIBILITY_CERTIFIED"
+    assert st["cycles"][0]["outcome"] == "PROPOSAL_UNTRANSLATABLE" and not st.get("terminal_verdict") == "DEFINITIVE_INFEASIBILITY_CERTIFIED"
+    assert "not available now" in json.dumps(mock.requests), "the gate's reason is fed back to the translator"

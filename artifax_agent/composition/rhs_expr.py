@@ -372,6 +372,21 @@ def symbol_units_from_task(task_like: TaskSpec | SystemModelIR,
         units[name] = _unit(unit_label)
     for d in task_like.design_variables:
         units[d.name] = _unit(d.unit_expr)
+    # A bare metric named by an objective / constraint carries the unit the lock itself declared for it (L1 later forces the
+    # producing port to match). Resolving it here lets a definition built on that metric be dimension-checked at LOCK time
+    # instead of failing every candidate component at Level 1 forever (an ill-posed lock can never certify). Two declarations
+    # that disagree on the unit leave the symbol unresolved.
+    declared: dict[str, tuple[Dim, Any] | None] = {}
+    for item in (*task_like.objectives, *task_like.constraints):
+        port = str(item.metric_port)
+        if "." in port or port in units:
+            continue
+        try:
+            u = _unit(item.unit_expr)
+        except Exception:  # noqa: BLE001 - an unparseable unit is reported by its own lock check
+            continue
+        declared[port] = u if declared.get(port, u) == u else None
+    units.update({k: v for k, v in declared.items() if v is not None})
     return units
 
 

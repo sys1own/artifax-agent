@@ -7,7 +7,7 @@ from typing import Any, Iterable
 
 from ..schemas.errors import ConfigError
 
-__all__ = ["q7", "draft_to_task_spec", "validate_symbolic_constraints", "case_collisions", "check_numeric_fidelity",
+__all__ = ["placeholder_constants", "q7", "draft_to_task_spec", "validate_symbolic_constraints", "case_collisions", "check_numeric_fidelity",
            "check_variable_bound_fidelity", "undefined_symbols", "check_symbol_completeness", "FRACTIONAL_DIMENSION_HINT"]
 
 FRACTIONAL_DIMENSION_HINT = (
@@ -204,6 +204,22 @@ def _unit_factor(unit: str | None) -> float | None:
         return float(u.scale)
     except (UnitError, ValueError, TypeError):
         return None
+
+
+def placeholder_constants(draft: Any, goal_text: str) -> list[str]:
+    """Dimensional constants locked as the bare placeholder `1` although the goal states no number equal to 1.
+
+    A translator that cannot find a value in the goal fills `value = 1.0`; locking it would silently turn a physical
+    property (a density, a voltage, a capacity floor) into unity and make the run solve a different, often infeasible,
+    problem. The goal must state each constant's value (the planner is required to write them out)."""
+    text = _normalize_text_units(_normalize_scientific_notation(goal_text))
+    if any(abs(float(m.group(1)) - 1.0) < 1e-9 for m in _NUMBER_RE.finditer(text)):
+        return []
+    out = []
+    for c in draft.global_constants:
+        if abs(float(c.value) - 1.0) < 1e-12 and (c.unit_expr or "").strip() not in ("", "1"):
+            out.append(f"{c.name} = 1 {c.unit_expr}")
+    return out[:6]
 
 
 def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:

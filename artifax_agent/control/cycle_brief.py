@@ -28,11 +28,12 @@ from ..schemas.task_spec import TaskSpec
 from ..sim.lowering import INTRINSICS
 from .bottleneck import Bottleneck
 
-__all__ = ["CycleBrief", "build_brief", "estimate_tokens", "BLOCK_CAPS", "MAX_BRIEF_TOKENS"]
+__all__ = ["CycleBrief", "build_brief", "estimate_tokens", "BLOCK_CAPS", "MAX_BRIEF_TOKENS", "RECOVERY_CAP"]
 
 BLOCK_CAPS = {"A": 1200, "B": 1400, "C": 1300, "D": 1000, "E": 1000}
 REJECTION_CAP = 400
 MAX_BRIEF_TOKENS = 6000
+RECOVERY_CAP = 350
 
 
 def estimate_tokens(text: str) -> int:
@@ -162,7 +163,7 @@ def block_e(phase: str, directive: str) -> str:
 def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Mapping[str, Any]],
                 bottlenecks: Sequence[Bottleneck], refutations: Sequence[RefutationEntry], phase: str, directive: str,
                 l3_notes: Iterable[str] = (), shbt_context: str | None = None,
-                inherited: Any = None, rejections: Sequence[str] = ()) -> CycleBrief:
+                inherited: Any = None, rejections: Sequence[str] = (), recovery: str = "") -> CycleBrief:
     a = block_a(task)
     if estimate_tokens(a) > BLOCK_CAPS["A"]:
         raise ConfigError("PINNED_SPINE_OVER_CAP", "the locked TaskSpec spine exceeds its 1,200-token pinned block")
@@ -188,8 +189,10 @@ def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Map
             d_text = d_text + f"\nParent starting-point hints (advisory only): {hint_str}"
     c_text = block_c(bottlenecks, l3_notes)
     rej = block_rejections(rejections)
-    if rej:
-        c_text = _fit(c_text, BLOCK_CAPS["C"] - REJECTION_CAP) + "\n" + rej
+    rec = _fit(recovery, RECOVERY_CAP) if recovery else ""   # the loop controller's RECOVERY DIRECTIVE, never truncated away
+    if rej or rec:
+        c_text = _fit(c_text, BLOCK_CAPS["C"] - (REJECTION_CAP if rej else 0) - (RECOVERY_CAP if rec else 0))
+        c_text = "\n".join(x for x in (c_text, rec, rej) if x)
     if shbt_context and task.physics_profile != "STANDARD":
         shbt_slice = _fit(shbt_context, 900)
         # Keep Block C (including the <=900-token SHBT slice) within its cap so total brief stays <= 6,000 tokens

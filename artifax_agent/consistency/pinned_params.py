@@ -18,7 +18,7 @@ from hypo_verify.ir.units import IrrationalScale, UnitError, parse_unit
 from ..schemas.system_ir import CertifiedComponent, PortSpec, SlotRole, SystemModelIR
 
 __all__ = ["UNIVERSAL_CONSTANTS", "PinnedIssue", "unlicensed_pinned_parameters", "is_universal_constant",
-           "components_with_unlicensed_pins", "without_unlicensed_components"]
+           "components_with_unlicensed_pins", "without_unlicensed_components", "unlicensed_form_parameters"]
 
 MATCH_RTOL = 1e-4  # CODATA values are quoted to >= 4 significant digits in engineering text
 LOCKED_RTOL = 1e-6
@@ -194,3 +194,45 @@ def without_unlicensed_components(ir: SystemModelIR | None) -> SystemModelIR | N
     return ir.model_copy(update={"components": comps, "wires": wires,
                                  "execution_plan": tuple(b for b in ir.execution_plan
                                                          if not (set(b.component_ids) & bad))})
+
+
+def unlicensed_form_parameters(parameters: Any, locked_values: Mapping[str, tuple[float, str]],
+                               design_variable_names: frozenset[str] = frozenset(),
+                               scope: str = "STANDARD_PHYSICS") -> list[PinnedIssue]:
+    """The pre-Falsum twin of `unlicensed_pinned_parameters`, evaluated on a candidate target form's `parameters` list.
+
+    A form `parameter` becomes a pinned READ_ONLY_PARAMETER of the certified component, so this applies the very same
+    licence (locked constant by name+dimension or by value+dimension, universal constant, design variable, sealed pack
+    constant under a SHBT scope; dimensionless always licensed) BEFORE a verifier run is paid for. It never weakens L1: it
+    only rejects what L1 would reject. Entries it cannot interpret (unparseable unit / value) are left to the compiler."""
+    from types import SimpleNamespace
+
+    locked: dict[str, tuple[float, str, Any]] = {}
+    for name, val in (locked_values or {}).items():
+        try:
+            gval, gunit = float(val[0]), str(val[1])
+            locked[str(name)] = (gval, gunit, tuple(int(d) for d in parse_unit(gunit).dim))
+        except (UnitError, ValueError, TypeError, IndexError):
+            continue
+    issues: list[PinnedIssue] = []
+    for prm in parameters or ():
+        if not isinstance(prm, Mapping):
+            continue
+        name, unit = str(prm.get("name") or ""), str(prm.get("unit") or "1")
+        try:
+            value = float(eval_number(prm.get("value")))
+            q7 = tuple(int(d) for d in parse_unit(unit).dim)
+        except (UnitError, ValueError, TypeError):
+            continue
+        if not name or not any(q7) or name in design_variable_names:
+            continue
+        port = SimpleNamespace(name=name, si_dim_q7=q7, unit_expr=unit)
+        if _locked_match(port, value, locked):  # type: ignore[arg-type]
+            continue
+        s = _si(value, unit)
+        if s is not None and is_universal_constant(s[1], q7):
+            continue
+        if scope == "CONDITIONAL_SHBT_MODEL" and s is not None and is_pack_constant(s[1], q7):
+            continue
+        issues.append(PinnedIssue("form", name, value, unit))
+    return issues

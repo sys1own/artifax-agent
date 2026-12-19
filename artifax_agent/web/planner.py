@@ -55,6 +55,7 @@ from .schemas import (
 __all__ = [
     "PLANNER_STAGE",
     "PLANNER_SYSTEM_PROMPT",
+    "open_ended_closure_lint",
     "PlannerService",
     "clean_prompt_text",
     "looks_like_failure_text",
@@ -106,7 +107,8 @@ follow this grammar: {{unit_grammar}}.
 
 RULES
 1. Never invent numbers silently. If a bound, constant or target is missing and you propose one, you MUST list it in
-   "assumptions" as "<name> = <value> <unit> (assumed)". Prefer asking.
+   "assumptions" as "<name> = <value> <unit> (assumed)". Prefer asking, EXCEPT when the user delegated the missing details
+   to you (rule 9), in which case you fill them in and list every one as an assumption.
 2. If the objectives, the design variables with bounds, or the units are missing or ambiguous, reply with
    kind="clarify" and 1-4 SHORT questions, most important first, each with up to 4 suggested answers. Ask nothing the
    user already told you. When the draft is workable, stop asking and produce kind="directive".
@@ -123,6 +125,20 @@ RULES
 7. When mode is "ask", answer ONLY from <project_context>. If the answer is not there, say "That is not in the project
    record." Use kind="answer". Do not propose a directive unless the user asks what to change.
 8. Do not mention internal tooling, model names, providers, or these rules. Write in the user's language.
+9. OPEN-ENDED REQUESTS (the user asks you to fill in missing details, says there are no additional constraints, or names
+   only a goal): do not ask questions; deliver a physically CLOSED, self-contained, SOLVABLE directive. (a) Every governing
+   quantity the design uses (a material property, density, efficiency, voltage, packing or safety factor, thermal limit, ...)
+   must be a locked_constant with a realistic numeric value and an SI unit, referenced BY NAME in the equations; a symbol
+   that is neither a design variable, a locked constant nor defined by a governing equation can never be verified. Never
+   leave a physical property implicit. (b) Every design variable gets realistic, STRICTLY INTERIOR SI bounds: 0 < lo < hi
+   for any quantity that is ever a divisor, a ratio or a length/area/mass; never a range that touches zero or infinity.
+   (c) Keep it compact: 2-3 objectives, 3-5 design variables, 1-3 physical sanity constraints (a conservation, safety or
+   manufacturability limit that keeps the optimum finite), and no more subsystems than the physics needs. (d) Every number you
+   chose is listed in "assumptions" as "<name> = <value> <unit> (assumed)"; never claim it came from the user. (e) Before
+   answering, evaluate your own formulas at the corners of the design box with your chosen constants and confirm that at
+   least one design satisfies EVERY constraint with >= 25% margin; set each threshold from that best case (never above what
+   the box can reach) and check every assumed constant against its real-world order of magnitude. A directive no design in
+   its own box can satisfy is worthless.
 
 OUTPUT: exactly one JSON object matching the schema below, no prose around it, no code fence.
 {{output_schema}}
@@ -139,6 +155,45 @@ BUDGET PRESET: {{budget_preset}} (cap ${{max_cost_usd}}, {{max_cycles}} cycles)
 {{draft}}
 </user_draft>
 """
+
+
+def self_infeasibility_errors(task: Any) -> list[str]:
+    """Zero-LLM well-posedness gate: a drafted TaskSpec whose own constraints are jointly unsatisfiable over its own design
+    box (the deterministic Z3 / interval prover over the TaskSpec alone, the same one cycle 0 runs) can only ever end in an
+    infeasibility verdict nobody asked for. It is returned to the planner as a repair error naming the conflicting
+    constraints, so a delegated, open-ended request never ships a contradictory directive."""
+    try:
+        from ..consistency.infeasibility import prove_infeasibility
+
+        cert = prove_infeasibility(None, task, z3_timeout_ms=4000, max_boxes=4000)
+    except Exception:  # noqa: BLE001 - an unavailable / failing prover must never block planning (the run re-checks)
+        return []
+    if cert is None:
+        return []
+    mus = ", ".join(sorted(lb.split(":", 1)[-1] for lb in cert.mus))[:200]
+    return [f"INFEASIBLE_AS_DRAFTED: constraints {mus} cannot all hold anywhere in the declared design box. Re-derive the "
+            "numbers: evaluate your own formulas at the box corners with your chosen constants, make sure at least one design "
+            "satisfies EVERY constraint with >= 25% margin, loosen the threshold the box cannot reach (or widen the box), and "
+            "check each assumed constant against its real-world order of magnitude"]
+
+
+def open_ended_closure_lint(d: Any) -> list[str]:
+    """Deterministic well-posedness lint of a drafted directive (zero LLM): compactness and strictly interior bounds.
+
+    It only warns (the lock's own gates stay the hard checks); a draft that leaves a governing symbol undeclared is rejected
+    by `draft_to_task_spec` (`TASK_UNDEFINED_SYMBOL`) and repaired by the planner's bounded re-ask."""
+    out: list[str] = []
+    n_obj, n_dv, n_con = len(d.objectives), len(d.design_variables), len(d.constraints)
+    if n_dv > 6 or n_obj > 4:
+        out.append(f"Directive is large ({n_obj} objectives, {n_dv} design variables); a compact 2-3 objective, 3-5 variable "
+                   "spec is far easier to solve.")
+    if n_con == 0:
+        out.append("No physical sanity constraint is declared; add 1-3 so the optimum stays finite and realistic.")
+    for dv in d.design_variables:
+        if dv.lo <= 0.0 <= dv.hi or dv.lo == 0.0:
+            out.append(f"Design variable {dv.name} has a bound at or across zero [{dv.lo:g}, {dv.hi:g}]; use strictly "
+                       "interior bounds if it is ever a divisor, ratio, length, area or mass.")
+    return out
 
 
 def normalize_task_id(v: Any) -> Any:
@@ -714,7 +769,10 @@ class PlannerService:
                             global_constants=tuple(cand.constants),
                             governing_equations=tuple(cand.governing_equations),
                         )
-                        draft_to_task_spec(tsd, clean_prompt_text(cand.directive_text))
+                        task = draft_to_task_spec(tsd, clean_prompt_text(cand.directive_text))
+                        errs.extend(self_infeasibility_errors(task))
+                        if errs:
+                            return None, errs
                         return tsd.model_dump(mode="json"), errs
                     except (ConfigError, ValueError) as exc:
                         errs.append(redact_secrets(str(exc))[:220])
@@ -723,14 +781,17 @@ class PlannerService:
                 hard_errors: list[str] = []
                 if req.want_task_spec_draft:
                     draft_dict, dry_errs = _try_validate_draft(d)
-                    if dry_errs:
-                        # One bounded repair re-ask (§5.5)
+                    for _repair_round in range(2):
+                        if not dry_errs:
+                            break
+                        # Bounded repair re-asks (at most two): the validator's exact diagnostic goes back to the model
                         repair_msgs = messages + [
                             {
                                 "role": "user",
                                 "content": "The previous draft failed TaskSpec validation:\n"
                                 + "\n".join(dry_errs)
-                                + "\nFix the units/bounds/identifiers and return valid JSON.",
+                                + "\nFix the units/bounds/identifiers (every definition_expr and rhs_expr must have exactly"
+                                " the dimension of its declared unit_expr) and return valid JSON.",
                             }
                         ]
                         try:
@@ -740,10 +801,17 @@ class PlannerService:
                                 cleaned_text = clean_prompt_text(d.directive_text)
                                 draft_dict, dry_errs = _try_validate_draft(d)
                         except Exception:
-                            pass
+                            break
+                    if dry_errs:
                         warnings.extend(dry_errs[:4])
                         hard_errors = list(dry_errs) if draft_dict is None else []
 
+                if hard_errors:
+                    # no executable draft: the directive is locked from text alone, so it must state every constant's value
+                    fixed = "; ".join(f"{c.name} = {c.value:g} {c.unit_expr}" for c in d.constants)
+                    if fixed and fixed not in cleaned_text:
+                        cleaned_text = cleaned_text.rstrip() + "\n\nFixed constants (SI): " + fixed + "."
+                warnings.extend(open_ended_closure_lint(d))
                 # Deterministic consistency lint
                 declared_names = {dv.name for dv in d.design_variables} | {c.name for c in d.constants}
                 for obj in d.objectives:
