@@ -63,6 +63,8 @@ def test_form_is_built_from_the_locked_equation_and_certifies_through_the_real_f
     assert u["name"] == "T_b" and u["unit"] == "K" and float(u["low"]) > 300.0          # the fractional base stays positive
     assert float(form["conditions"][0]["rhs"]) < float(u["high"])                        # non-tautological bracket
     assert {s["name"] for s in form["searched"]} == {"w", "I"}
+    # Level 1 licence: every pinned parameter is a locked constant of the task (nothing invented)
+    assert {p["name"] for p in form["parameters"]} <= {n for n, _, _ in _CONSTS}
     assert preflight_form(form, target_id="FIXED_POINT_STABILITY", deep=True) is None   # VERIFIED_DISCOVERY, zero tokens
 
 
@@ -144,3 +146,50 @@ def test_real_lock_naming_with_a_same_unit_limit_constant_and_a_renamed_unknown_
     form, _ = built
     assert form["unknowns"][0]["name"] == "T_bus" and float(form["unknowns"][0]["low"]) > 300.0
     assert preflight_form(form, target_id="FIXED_POINT_STABILITY", deep=True) is None
+
+
+def _chained_task():
+    """The shape a live lock took: the balance split over intermediate equations, with the 5/4 exponent as a named constant."""
+    consts = (("L_busbar", 1.0, "m"), ("d_busbar_fixed", 0.006, "m"), ("T_amb", 300.0, "K"), ("T_rho_ref", 293.0, "K"),
+              ("alpha_rho", 0.0039, "K^-1"), ("rho_cu_ref", 1.68e-8, "ohm*m"), ("h_nat", 1.32, "W/(m^2*K^(5/4))"),
+              ("n_conv", 1.25, "1"), ("eps_rad", 0.8, "1"), ("sigma_sb", 5.670374419e-8, "W/(m^2*K^4)"),
+              ("rho_cu_density", 8960.0, "kg/m^3"), ("T_busbar_max", 363.0, "K"))
+    eq = lambda i, lhs, rhs, u: GoverningEquationDraft(equation_id=i, lhs_expr=lhs, rhs_expr=rhs, unit_expr=u)  # noqa: E731
+    draft = TaskSpecDraft(
+        task_id="busbar_chain", physical_regime="steady DC busbar", required_subsystems=("thermal",),
+        design_variables=(DesignVariableDraft(name="w_busbar", unit_expr="m", lo=0.02, hi=0.08),
+                          DesignVariableDraft(name="I_busbar", unit_expr="A", lo=100.0, hi=600.0)),
+        objectives=(ObjectiveDraft(objective_id="max_current", metric_port="I_busbar", direction="MAXIMIZE",
+                                   unit_expr="A", hypervolume_ref=1.0),
+                    ObjectiveDraft(objective_id="m_copper", metric_port="m_copper", direction="MINIMIZE", unit_expr="kg",
+                                   hypervolume_ref=1.0, definition_expr="rho_cu_density*L_busbar*w_busbar*d_busbar_fixed")),
+        constraints=(ConstraintDraft(constraint_id="temp_limit", description="busbar temperature", metric_port="T_busbar",
+                                     comparator="<=", threshold=363.0, unit_expr="K"),),
+        global_constants=tuple(ConstantDraft(name=n, value=v, unit_expr=u) for n, v, u in consts),
+        governing_equations=(
+            eq("eq_area_cross", "A_cross", "w_busbar*d_busbar_fixed", "m^2"),
+            eq("eq_rho_cu", "rho_cu", "rho_cu_ref*exp(alpha_rho*(T_busbar - T_rho_ref))", "ohm*m"),
+            eq("eq_resistance", "R_busbar", "rho_cu*L_busbar/A_cross", "ohm"),
+            eq("eq_area_surf", "A_surf", "2*(w_busbar + d_busbar_fixed)*L_busbar", "m^2"),
+            eq("eq_joule", "Q_joule", "I_busbar^2*R_busbar", "W"),
+            eq("eq_conv", "Q_conv", "h_nat*A_surf*(T_busbar - T_amb)^n_conv", "W"),
+            eq("eq_rad", "Q_rad", "eps_rad*sigma_sb*A_surf*(T_busbar^4 - T_amb^4)", "W"),
+            eq("eq_heat_balance", "Q_joule", "Q_conv + Q_rad", "W")))
+    return draft_to_task_spec(draft, "busbar steady-state heat balance")
+
+
+def test_balance_split_over_defining_equations_with_a_named_exponent_closes_and_certifies() -> None:
+    built = build_implicit_balance_form(_chained_task(), "T_busbar", "K")
+    assert built is not None
+    form, _ = built
+    assert "n_conv" not in json.dumps(form)                       # the exponent is the literal 1.25, not a named parameter
+    assert {s["name"] for s in form["searched"]} == {"w_busbar", "I_busbar"}
+    assert {p["name"] for p in form["parameters"]} <= {"L_busbar", "d_busbar_fixed", "T_amb", "T_rho_ref", "alpha_rho",
+                                                       "rho_cu_ref", "h_nat", "eps_rad", "sigma_sb"}
+    assert preflight_form(form, target_id="FIXED_POINT_STABILITY", deep=True) is None
+
+
+def test_a_balance_whose_intermediates_are_undefined_is_not_bound() -> None:
+    """A lock that leaves `rho_Tb` and `A_s` undefined (seen live) cannot be solved: the route stays on the LLM path."""
+    task = _task(lhs="I^2 * rho_Tb * L / (w * t_bus)", rhs=_RHS)
+    assert build_implicit_balance_form(task, "T_b", "K") is None

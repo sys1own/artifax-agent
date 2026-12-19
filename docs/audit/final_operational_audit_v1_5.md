@@ -16,25 +16,29 @@ The temp tree, all servers and all browsers were removed at the end (section 8).
 
 **`CONDITIONALLY_OPERATIONAL` - the release gate did NOT pass. No push to `origin main` was made and `README.md` was not edited.**
 
-Eight of nine items are closed and verified live against independent ground truth (P1-A, P1-B, P1-C partially, P2-1, M1 - M4, the
-stuck-`DRAFT` hole). The previous blocker (R1, a second absolute-scale refusal in the frozen core) was fixed under an explicit
-owner authorization and V-T5a / V-T5b now pass live. **One P1 blocker remains: V-T3 (implicit busbar, `K^(5/4)` + `exp` + `T^4`)
-is not reliably certified.** It certified in the first live run (4 cycles, 32/32 parity, matches independent ground truth) but
-**0 of 3** re-runs on the final wheel certified (cycle cap, then two circuit-breaker stalls). Overall 1 of 4 live runs. There are
-no false certifications and no regression signature (zero `CLAIM_OBSERVABLE_INSENSITIVE_TO_INPUTS` / `IDENTIFIABILITY_FAILED` in
-any T3 run); the failures are the model repeatedly writing implicit-balance forms the verifier correctly rejects (section 5, R2).
+Nine of nine items are implemented and offline-verified; eight are also verified live against independent ground truth (P1-A,
+P1-B, P2-1, M1 - M4, the stuck-`DRAFT` hole). The former blocker R1 (a second absolute-scale refusal in the frozen core) was fixed
+under an explicit owner authorization and V-T5a / V-T5b now pass live. The remaining blocker, **R2 (V-T3 implicit busbar yield,
+1 of 4 live runs certified through the reasoning route)**, was then addressed with a deterministic zero-LLM implicit-balance binding
+(`artifax_agent/control/implicit_binding.py`, section 5). Live, the route fired in 3 of 5 fresh locks and certified the one run that
+could finish inside its cap (V-T3 route run 1: 4 cycles, 0 untranslatable, 32/32 parity max rel err 2.78e-15, matches independent
+ground truth, audit passes, 0.0264 USD). The other live runs on the new route either fell through before the final two fixes (a
+lock that left `rho_Tb` / `A_s` undefined; a lock that split the balance over defining equations; a rejected-by-L1 first version) or
+were stopped by the cap. **The 1.40 USD live budget is spent (1.3808 USD), so the final wheel's behaviour on the chained-equation lock
+shape is verified offline against the real locked specification (zero tokens, full Mode B fast path) but not live, and one live
+success is not a yield estimate.** Per the release gate that is not enough for `OPERATIONAL`.
 
 | Pillar | v1.4 | v1.5 |
 |---|---|---|
 | 1. Soundness (no false `*_CERTIFIED` / false `0x17`, ground-truth math) | PASS, but P1-A coverage defect | **PASS**: every certified or infeasibility-certified run matches independent ground truth, 0 false certifications in any live run; coverage now gated |
-| 2. Billing and budget (ledger == SQLite, 0 `PENDING`) | PASS | **PASS**: ledger == SQLite in every workspace, 0 `PENDING`; total 1.0738 USD of the 1.40 cap |
+| 2. Billing and budget (ledger == SQLite, 0 `PENDING`) | PASS | **PASS**: ledger == SQLite in every workspace, 0 `PENDING`; total 1.3808 USD of the 1.40 cap |
 | 3. Security and integrity (auth, tamper, leaks, frozen core, DAG) | PASS | **PASS offline** (`test_security`, `test_frozen_core`, `test_import_dag`, `test_layering`); the live tamper/auth matrix (T6) was not re-run in v1.5 |
 | 4. Packaging and exports (wheel, bundle round trip, parity) | PASS | **PASS**: wheel built and installed outside the tree, bundle 200 + restored audit 9/9; the 3-language export parity matrix was not re-run live |
-| 5. Yield and capability across unseen physics (T3, T5a, T5b) | FAIL (P1-B, P1-C) | **PARTIAL**: T5a (1e-12 m and 1e-13 m scales) and T5b certified; T3 certified 1 of 4 runs (R2) |
+| 5. Yield and capability across unseen physics (T3, T5a, T5b) | FAIL (P1-B, P1-C) | **PARTIAL**: T5a (1e-12 m and 1e-13 m scales) and T5b certified live; T3 certified 2 of 9 live runs (R2: 1 of 1 completed run on the new route, 1 of 8 otherwise) |
 
-Aggregate `PROPOSAL_UNTRANSLATABLE`: **16 of 70 cycles = 22.9 %** over every live run including the superseded ones (v1.4: 26.7 %),
-**11 of 59 = 18.6 %** excluding the two superseded pre-fix runs; **9 of 34 = 26.5 % on the final wheel only**, which is over the 25 %
-target and is driven by T3 (5 of 19) and T5b (4 of 9). Counted per run, the target is therefore met overall but not on the final wheel.
+Aggregate `PROPOSAL_UNTRANSLATABLE`: **22 of 92 cycles = 23.9 %** over every live run including the superseded ones (v1.4: 26.7 %),
+target <= 25 % met; **15 of 56 = 26.8 % over the runs on the post-`positive.py` wheels only** (the V-T3 runs that fell through to the reasoning route and the
+pinned V-T5b account for it), which is over the target. The new route runs at 0 of 6 cycles untranslatable.
 
 ## 2. Live Results (V-T1 - V-T5b)
 
@@ -58,11 +62,15 @@ Tokens are in / out. Brute force is an independent numpy grid (90^3 for the hull
 | V-T3 re-run 1 (final wheel) | CLI, STANDARD, same goal, cap 6 cycles | `BUDGET_EXHAUSTED_CHECKPOINTED` | 3 | 7 (2 / 1 / 0) | - | - | no certification; rejections `L1_UNBOUND_PINNED_PARAMETER`, `ORACLE_DIMENSION_MISMATCH`, `L3_CROSS_MODEL_CONTRADICTION` | 9/9 | 69,117 / 18,450 | 0.0751 |
 | V-T3 re-run 2 (final wheel) | same | `STALLED_CIRCUIT_BREAKER` | 4 | 6 (1 / 2 / 0) | - | - | no certification; `E_DIMENSIONAL_MISMATCH` (`equations:eq_balance_T_b`), `FALSUM_CYCLE_TOKEN_CAP` | 9/9 | 126,957 / 33,790 | 0.1542 |
 | V-T3 re-run 3 (final wheel) | same | `STALLED_CIRCUIT_BREAKER` | 4 | 6 (1 / 2 / 0) | - | - | no certification; `L2_DISJOINT_VALIDITY_DOMAIN`, `FORMAL_EVIDENCE_UNVERIFIED`, `E_DIMENSIONAL_MISMATCH` | 9/9 | 123,242 / 30,534 | 0.1430 |
+| V-T3 route run 1 (final-1 wheel) | CLI, STANDARD, same goal; deterministic implicit-balance binding fired at cycle 2 (`IMPLICIT_BALANCE_BINDING`) | `PARETO_CONVERGED_CERTIFIED` | 0 | 4 (2 / 0 / 0; 2 `UPPER_BOUND_NOT_COMPOSABLE`) | 100 % box, 100 % of feasible (1009/1009) | **32/32, max rel err 2.78e-15**, `DEUFLHARD_NEWTON_ANDERSON` | corner point w = 0.0289498 m at I = 600 A equals the independent analytic corner 0.02894983 m; reported margins match independent `363 - T_b` bisection to 2.4e-4 K over the 20 listed points (6-digit w rounding); `T_b(0.04, 450)` = 320.8097230059376 K (independent); worst listed point is 1.6 % below the analytic max-current frontier, full HV not re-measured | 9/9 | 13,945 / 5,562 | 0.0264 |
+| V-T3 route run 2 (final-1 wheel) | same; lock split the balance over 8 defining equations with a named exponent `n_conv` | `BUDGET_EXHAUSTED_CHECKPOINTED` | 3 | 4 (2 / 1 / 0) | - | - | route did not fire (single-equation builder); fell through to the reasoning route; this lock shape is what the final fix covers (verified offline against this exact locked spec) | 9/9 | 47,346 / 15,162 | 0.0539 |
+| V-T3 first route attempt (first wheel) | same, lock shape with a single balance equation | `STALLED_CIRCUIT_BREAKER` / `BUDGET_EXHAUSTED_CHECKPOINTED` | 4 / 3 | 6 / 6 | - | - | one lock left `rho_Tb` and `A_s` undefined (unsolvable, correctly not bound); the other fired the route but was refused `L1_UNBOUND_PINNED_PARAMETER` (two invented rescaling parameters; fixed: the form now pins only locked constants) | 9/9 | 183,777 / 48,835 | 0.2156 |
+| V-T3 route run 3 (final wheel) | same, cap 0.03 USD | `BUDGET_EXHAUSTED_CHECKPOINTED` | 3 | 2 (1 / 0 / 0) | - | - | route fired in cycle 1 and committed (L1 - L4 pass, differential 1.55e-15); the cap, not the verifier, stopped it | 9/9 | 4,638 / 2,850 | 0.0111 |
 | V-T4a re-run (final wheel) | CLI, narrow island | `PARETO_CONVERGED_CERTIFIED` | 0 | 2 | 100 % / 100 % (86/86) | - | settling cost 0.8060843159708238 (same as bisection to 1e-14) | 9/9 | 12,941 / 3,316 | 0.0153 |
 | V-T4b re-run (final wheel) | CLI, Betz ceiling | `DEFINITIVE_INFEASIBILITY_CERTIFIED` | 2 | 1 | - | - | sealed `0x17` certificate `9d39bf4c57b9158a` | 9/9 | 3,113 / 980 | 0.0047 |
 | aborted | Web, first attempt (crash N2) and a hull task with a degenerate front, both discarded | `FAILED` / paused | - | - | - | - | - | - | 49,922 / 19,287 | 0.0755 |
 
-**Cumulative live spend: 1.0738 USD of the 1.40 cap** (0.5609 USD on the first two wheels, 0.5129 USD on the final wheel; 893,320 tokens in, 233,201 out; planner not used). The superseded T5a / T5b runs (0.2013 USD) are included. No run exceeded its cap; ledger == SQLite and 0 `PENDING` in every workspace.
+**Cumulative live spend: 1.3808 USD of the 1.40 cap** (0.5609 USD on the first two wheels, 0.5129 USD on the final-wheel T3/T4/T5 runs, 0.3070 USD on the route runs; 1,143,026 tokens in, 305,610 out; planner not used). The superseded T5a / T5b runs (0.2013 USD) and the route runs that fell through are included. No run exceeded its cap; ledger == SQLite and 0 `PENDING` in every workspace.
 Live browser audit (V-T1 and V-T2): 0 console errors, 0 page errors, 0 CSP violations, 0 external requests, logo
 `naturalWidth` 1024, 26 `.katex`, 0 `.katex-error`.
 
@@ -81,7 +89,7 @@ only after a component re-certified the full widened `v` range (cycle 9, 100 %).
 | M4 `\text{unit}` groups | **CLOSED** | `artifax_agent/service/lock.py` | `test_v14_lock_text_unit_fidelity.py` |
 | P1-A coverage gate | **CLOSED** (live, V-T1/V-T2/V-T3) | new `artifax_agent/sim/coverage.py`; `consistency/pipeline.py` (`L2_CERTIFIED_COVERAGE_CONTRACTION`); `control/bottleneck.py` (global `B2`); `control/termination.py`, `control/fsm.py` (gate); `docs_writer/dossier.py`, `reporter.py` (disclosure); `web/log_projector.py` | `test_v15_certified_coverage_gate.py` (10 tests; reproduces T2-r2: 1.56 % box, `B2` fires with nearest gain <= 0.01, convergence blocked, dossier discloses) |
 | P1-B identifiability scale invariance | **CLOSED** (live: V-T5a at 1e-12 m and 1e-13 m, V-T5b2 at 1e-26 J; 0 `IDENTIFIABILITY_FAILED`, 0 `CLAIM_OBSERVABLE_INSENSITIVE_TO_INPUTS`) | `hypo_verify/research/default_verification.py` (`scale_invariant_sensitivity_rows`) and, under the owner's second single-file authorization ("Authorize positive.py"), `hypo_verify/research/positive.py:154-163` (`_require_sensitive`: the absolute `1e-12 * max(1.0, ...)` floor became `1e-12 * max(|margin|)`, relative to the margin's own magnitude); `tests/frozen_core_manifest.json` (both entries, dated v1.5 notes, previous upstream sha256 recorded) | `tests/test_identifiability_scale_invariance.py` (46 pass): true Landauer-scale bounds (4.6e-26, 4.7e-26) certify over a narrow and a 5 mK - 300 K range, a false bound is still falsified, flat margins are refused at every scale, and the dead-parameter traps (`1e-26 + 0*p`, `1e-26*(1+1e-15*p)`, `1.0 + 1e-16*p`) still fail closed |
-| P1-C fractional-exponent yield | **PARTIAL**: first live T3 certified (0 of 4 cycles untranslatable, 32/32 parity, Newton-Anderson), but 0 of 3 re-runs did (R2) | `artifax_agent/control/form_projection.py` (guidance rule, `dimensional_repair_hint`, `_fractional_base_hint`, `ORACLE_DIMENSION_MISMATCH` hint) | `test_v15_fractional_yield_and_optimizer.py` (corpus: `K^(5/4)`, `kg^(1/2)/m`, `K^(-5/4)`, `exp`+`T^4` implicit balance, `ln`/`exp` of a dimensional argument) |
+| P1-C fractional-exponent yield | **MITIGATED, not yet demonstrated at scale**: guidance and hints (first run certified 1 of 4 through the reasoning route) plus the deterministic implicit-balance binding (live 1 of 1 completed) | `artifax_agent/control/form_projection.py` (guidance rule, `dimensional_repair_hint`, `_fractional_base_hint`, `ORACLE_DIMENSION_MISMATCH` hint); new `artifax_agent/control/implicit_binding.py` and its call in `control/fsm.py` (`_try_deterministic_proposal`, route (C)) | `test_v15_fractional_yield_and_optimizer.py` (corpus: `K^(5/4)`, `kg^(1/2)/m`, `K^(-5/4)`, `exp`+`T^4` implicit balance, `ln`/`exp` of a dimensional argument); `test_v15_implicit_balance_binding.py` (13 tests, below) |
 | P2-1 frontier accuracy | **CLOSED** (live HV 99.36 % / 99.25 % / 99.94 %, was 95.9 %) | `crates/artifax_sim_runtime/src/optimizer.rs` (boundary seeding, feasible archive, Tchebycheff Nelder-Mead polish, farthest-point thinning to 96), `lib.rs` | Rust `moo_hv_matches_brute_force_on_smooth_3var_problem` (4 seeds >= 99 %; the unpolished optimizer was ~10 % low on 2 of 4 seeds) and the Python brute-force test through a real simulator |
 | T1 stuck-`DRAFT` | **HARDENED** (not reproduced in 5 live project creations) | `artifax_agent/static/app.js` (`startNewProject`: idempotency keys, bounded retry, rollback of an unstarted project, directive restore, in-flight guard) | `test_inspector_tab_race.py::test_failed_run_start_rolls_back...` |
 
@@ -94,16 +102,16 @@ is still unreproduced.
 
 ## 4. Offline Gates
 
-All gates were re-run after the last code change (the `positive.py` edit and its tests), with `PYTHONUTF8` unset.
+All Python gates were re-run after the last code change (`implicit_binding.py` and its tests), with `PYTHONUTF8` unset.
 
 | Gate | Result |
 |---|---|
-| `cargo test --workspace --release` | 20 + 75 passed, 0 failed (includes the new `moo_hv_matches_brute_force_on_smooth_3var_problem`) |
+| `cargo test --workspace --release` | 20 + 75 passed, 0 failed (includes the new `moo_hv_matches_brute_force_on_smooth_3var_problem`); not re-run after the last change, which is Python-only (the release wheel was rebuilt and compiled the Rust crate) |
 | `maturin develop --release` | OK |
 | `ruff check hypo_verify artifax_agent tests --select F821,PLW1514` | All checks passed |
-| `pytest -m "not live and not serial" -n 4` | **2164 passed, 1 skipped** (the strict R1 xfail was converted into five passing tests) |
+| `pytest -m "not live and not serial" -n 4` | **2176 passed, 2 skipped** (the strict R1 xfail became five passing tests; 13 new implicit-binding tests) |
 | `pytest -m "serial and not live" -n 0` | **144 passed** |
-| `pytest tests/test_import_dag.py tests/test_frozen_core.py tests/artifax/web/` | **145 passed** (frozen core 65, DAG, layering, two-stage LLM separation included in the suites above) |
+| `pytest tests/test_import_dag.py tests/test_frozen_core.py tests/artifax/web/ tests/artifax/test_two_stage_llm_separation.py` | **149 passed** (browser tests need `ARTIFAX_CHROMIUM`) |
 | `git diff --stat -- hypo_verify/ tests/frozen_core_manifest.json` | only `default_verification.py`, `positive.py` and `tests/frozen_core_manifest.json` |
 
 New permanent tests (all zero-token): `test_v14_lock_scientific_notation_fidelity.py`, `test_v14_lock_text_unit_fidelity.py`,
@@ -114,29 +122,40 @@ Every existing Falsum trap, capability and meaningfulness test passes unchanged,
 
 ## 5. Remaining Issues / Missing Pieces
 
-### R2 (P1, blocks `OPERATIONAL`): the implicit-balance busbar (V-T3) is not reliably certified
+### R2 (P1, blocks `OPERATIONAL`, mitigated): V-T3 implicit busbar certified 1 of 4 times through the reasoning route
 
-* Evidence: 1 of 4 live runs certified (the first, 4 cycles). The three re-runs on the final wheel ended `BUDGET_EXHAUSTED_CHECKPOINTED`
-  (6-cycle cap) and `STALLED_CIRCUIT_BREAKER` twice; 5 of 19 cycles were `PROPOSAL_UNTRANSLATABLE`, plus rejected and inconclusive ones. There is
-  no `IDENTIFIABILITY_FAILED` and no `CLAIM_OBSERVABLE_INSENSITIVE_TO_INPUTS` in any of them, and nothing was falsely certified, so this is a
-  yield failure, not an unsoundness and not a regression from the `positive.py` change.
-* Raw evidence (re-run 2, `events.jsonl`): `compile pass 'lowering' rejected the form: E_DIMENSIONAL_MISMATCH (equations:eq_balance_T_b):
-  Incompatible dimensions in add: (1,2,-3,0,-5/4,0,0) vs (1,2,-3,...)`, i.e. a watt term carrying a stray `K^(-5/4)` is added to a plain watt
-  term: the translator declared the `(T_b - T_a)^1.25` coefficient or base so that the exact rational unit does not cancel. The same run also
-  shows `DERIVED_DOMAIN_UNBOUNDED` on `(T_b - T_a)^1.25` before the model switched to a `dT` input, `E_UNSUPPORTED_SYNTAX` (indexing in a
-  non-recurrence), `E_SCHEMA` (duplicate names) and `TAUTOLOGICAL_TARGET`. Re-run 1 ended on `ORACLE_DIMENSION_MISMATCH` and
-  `L1_UNBOUND_PINNED_PARAMETER`; re-run 3 on `L2_DISJOINT_VALIDITY_DOMAIN`, `FORMAL_EVIDENCE_UNVERIFIED` (formal division by a non-proven
-  denominator) and the same `E_DIMENSIONAL_MISMATCH`.
-* Root cause: the verifier is right to reject these forms. The loss is in the reasoning model's choice of a fixed-point map (it repeatedly
-  proposes `T_b_next = T_a + (...)^(4/5)` or a `K_T * residual` gain, which needs an extra unlocked constant) and in the translator's unit
-  declarations for the fractional-power coefficient. The guidance and hints added in P1-C (`form_projection.py:35-50`, `:188-290`) are
-  correct but do not constrain the choice of formulation, so they raise the yield only partly (T3 untranslatable 0/4 in the one certified run,
-  5/19 in the re-runs).
-* Missing piece (Layers 2 - 4 only, no frozen-core change needed): a deterministic implicit-balance template in the projection layer, i.e. when
-  the `IMPLICIT_RESIDUAL` target is selected, render the residual `R(T_b) = sum of W terms` in the balance's own unit (watts), declare the
-  unknown's bracket and let Mode B certify the residual's sign change (Deuflhard-Newton-Anderson does the solve); never ask the model for a
-  contraction map. Plus an offline corpus of the three failing forms above (they are in the temp evidence, now deleted; reconstruct from
-  the error strings). Until then V-T3 is a coin flip at best and the yield pillar stays `PARTIAL`.
+* Evidence before the fix: the reasoning route certified the implicit busbar in its first live run and failed in all three re-runs on the
+  final wheel (`BUDGET_EXHAUSTED_CHECKPOINTED`, `STALLED_CIRCUIT_BREAKER` twice; 5 of 19 cycles `PROPOSAL_UNTRANSLATABLE`). No run was
+  falsely certified and none hit `IDENTIFIABILITY_FAILED` or `CLAIM_OBSERVABLE_INSENSITIVE_TO_INPUTS`: a yield failure, not an unsoundness
+  and not a `positive.py` regression.
+* Raw evidence (`events.jsonl`): `compile pass 'lowering' rejected the form: E_DIMENSIONAL_MISMATCH (equations:eq_balance_T_b):
+  Incompatible dimensions in add: (1,2,-3,0,-5/4,0,0) vs (1,2,-3,...)` (a watt term carrying a stray `K^(-5/4)` added to a plain watt term);
+  `DERIVED_DOMAIN_UNBOUNDED` on `(T_b - T_a)^1.25`; `E_UNSUPPORTED_SYNTAX`; `E_SCHEMA` (duplicate names); `TAUTOLOGICAL_TARGET`;
+  `ORACLE_DIMENSION_MISMATCH`; `L1_UNBOUND_PINNED_PARAMETER`; `L2_DISJOINT_VALIDITY_DOMAIN`; `FORMAL_EVIDENCE_UNVERIFIED` (division by a
+  non-proven denominator). The verifier was right each time; the reasoning model chose a fixed-point map or an unlocked gain constant and the
+  translator mis-declared the fractional-power coefficient.
+* What was built (Layers 2 - 4 only, no frozen-core change): `artifax_agent/control/implicit_binding.py`, called from
+  `control/fsm.py::_try_deterministic_proposal` as route (C) next to the existing direct-definition binding. A locked governing equation
+  (inlining `definition_expr` metrics and other equations of the form `symbol = expr`, and writing dimensionless named exponents such as
+  `n_conv` as literals) that determines a constrained state is encoded as the one `FIXED_POINT_STABILITY` form the verifier accepts:
+  `expr = 0.001 * U * N / D` with `U` a locked same-unit constant (so `expr` carries the unknown's exact unit), `N = lhs - rhs` oriented so
+  the net rate decreases through the root, and `D` the balance side at the fixed state `unknown := c * U` with subtrahends dropped (a
+  provably positive scale). No parameter is invented (Level 1 licence: only locked constants are pinned); bracket and bound come from a
+  numeric scan of the locked equation over the locked box (lowest root at each probe, exactly one root inside the bracket, one orientation,
+  bound strictly inside the bracket). Anything outside that class returns None and the reasoning route runs unchanged. The dry compile
+  and the real Falsum run still decide, so a false bound is falsified, never certified.
+* Verified: 13 zero-token tests, among them the K^(5/4) + `exp` + `T^4` busbar through the real Mode B fast path, the swapped-side
+  orientation, a falsified wrong bound, real-lock naming, and the chained-equation lock with a named exponent; the builder was also run
+  offline on the four real locks recorded in the live workspaces (three build and certify through the full fast path; the fourth
+  leaves `rho_Tb` and `A_s` undefined and is correctly refused). Live: certified V-T3 route run 1 (above). Each live iteration found a real
+  defect that was fixed before the next: two invented rescaling parameters (`L1_UNBOUND_PINNED_PARAMETER`), a denominator the prover
+  could not show nonzero, the single-equation limitation.
+* What is NOT shown: the budget (1.3808 of 1.40 USD) ran out before the final wheel could finish a full run on the chained-equation lock
+  shape, so the final code has one live cycle (route run 3, committed, differential 1.55e-15) and the full-run evidence is the first
+  route's single certified run. That is not a yield estimate. A second batch of three to five V-T3 runs on the release wheel (about
+  0.03 USD each when the route fires) is the missing evidence; it needs budget beyond the 1.40 USD cap.
+* Residual risk: a lock that leaves a symbol undefined, uses an unknown that is not above a same-unit reference constant, or whose
+  equation has several roots inside the bracket is not bound and falls back to the reasoning route, i.e. to the old 1-in-4 behaviour.
 
 ### L1 (P2, documented limitation): a pinned point law cannot be a Mode B claim
 
@@ -176,10 +195,11 @@ false bound are still refused at every scale (`test_identifiability_scale_invari
 
 ## 7. Release Gate Decision
 
-Not all release criteria passed (R2: V-T3 certified 1 of 4 live runs; the final-wheel untranslatable rate is 26.5 %), so per the gate: no
-`OPERATIONAL` claim, no README change and **no push to `origin main`**. The offline-tested patches and this report are committed on the
-development branch `claude/kind-bohr-w1pi2t` (draft PR #3) for review. Everything else on the checklist passed: 0 false certifications, V-T2 full
-box, V-T5a and V-T5b live, billing parity, all offline gates, the wheel build.
+Not all release criteria are demonstrated (R2: the new deterministic route certified the one V-T3 run that could finish, but the live
+budget ran out before a yield could be measured on the final wheel; the post-`positive.py` untranslatable rate is 26.8 %), so per the gate: no
+`OPERATIONAL` claim, no README change and **no push to `origin main`**. The patches, tests and this report are committed on the development
+branch `claude/kind-bohr-w1pi2t` (draft PR #3). Everything else on the checklist passed: 0 false certifications, V-T2 full box, V-T5a and
+V-T5b live, billing parity, all offline gates, the wheel build. The one missing piece is a second live V-T3 batch on the release wheel.
 
 ## 8. Cleanup
 

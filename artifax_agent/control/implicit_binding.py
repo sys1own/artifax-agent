@@ -6,15 +6,19 @@ algebraic balance. The reasoning model repeatedly mis-encodes such a balance (a 
 contraction map, a coefficient declared in the wrong unit), and every one of those encodings is correctly refused by the
 verifier. This module builds the one encoding that the verifier accepts directly from the LOCKED equation:
 
-    expr = bal_scale / bal_norm * N(unknown)         N = lhs - rhs, oriented so that dN/d unknown < 0 at the root
+    expr = 0.001 * U * N(unknown) / D          N = lhs - rhs, oriented so that dN/d unknown < 0 at the root; D = a side of
+                                               the balance evaluated at unknown := c * U (no unknown, strictly positive)
 
-* `bal_scale` is a parameter in the unknown's own unit (value 1) and `bal_norm` a parameter in the balance's unit (the
-  typical magnitude of a balance term at the roots): a positive affine rescaling, so the root set, the stability sign and
-  the exact SI unit of `expr` (the unknown's) are preserved and the float64 residual is O(1);
+* `U` is a LOCKED constant that has the unknown's own unit (an ambient temperature for a temperature unknown) and `D` the
+  side of the equation that is strictly positive over the whole bracket, so `expr` carries exactly the unknown's SI unit, has
+  the same root set and the same stability sign as the balance, and a float64 residual of O(0.001 U). No parameter is
+  invented: the Level 1 pinned-parameter licence (only locked constants may be pinned) is respected by construction;
 * the bracket and the claim bound come from a deterministic numeric scan of the locked equation over the locked design box
-  (the lowest root at every probe design, exactly one root inside the bracket, one orientation everywhere, the bound strictly inside the bracket);
+  (the lowest root at every probe design, exactly one root inside the bracket, one orientation everywhere, the bound strictly
+  inside the bracket);
 * nothing is assumed about the physics: when the scan cannot establish a unique, consistently oriented root above a
-  same-unit reference constant, the function returns None and the ordinary reasoning route runs unchanged.
+  same-unit reference constant, or no side of the equation stays positive, the function returns None and the ordinary
+  reasoning route runs unchanged.
 
 The result is only a PROPOSAL: the caller still runs the full zero-token dry compile (`preflight_form(deep=True)`) and the
 real Falsum verification, which independently certify or refuse it. A claim that is false somewhere in the box is falsified
@@ -56,12 +60,48 @@ def _inline(text: str, defs: dict[str, str], keep: set[str]) -> str | None:
     return None
 
 
-def _fresh(base: str, taken: set[str]) -> str:
-    name, i = base, 1
-    while name in taken:
-        i += 1
-        name = f"{base}{i}"
-    return name
+def _scale_ast(node: dict[str, Any], unknown: str, scale: str, c: int) -> dict[str, Any] | None:
+    """unknown := c * scale and `X - Y` := `X` over an invar.expr.v1 AST (None for a node kind that is not handled)."""
+    k = node.get("kind")
+    if k == "const":
+        return dict(node)
+    if k == "sym":
+        if node["name"] == unknown:
+            return {"kind": "binary", "op": "mul", "lhs": {"kind": "const", "num": str(c), "den": "1"},
+                    "rhs": {"kind": "sym", "name": scale}}
+        return dict(node)
+    if k == "unary":
+        arg = _scale_ast(node["arg"], unknown, scale, c)
+        return None if arg is None else {**node, "arg": arg}
+    if k == "binary":
+        lhs = _scale_ast(node["lhs"], unknown, scale, c)
+        rhs = _scale_ast(node["rhs"], unknown, scale, c)
+        if lhs is None or rhs is None:
+            return None
+        if node["op"] == "sub":
+            return lhs
+        return {**node, "lhs": lhs, "rhs": rhs}
+    if k == "call":
+        args = [_scale_ast(a, unknown, scale, c) for a in node.get("args") or ()]
+        return None if any(a is None for a in args) else {**node, "args": args}
+    return None
+
+
+_OPS = {"add": "+", "sub": "-", "mul": "*", "div": "/", "pow": "^"}
+
+
+def _infix(node: dict[str, Any]) -> str:
+    k = node["kind"]
+    if k == "const":
+        num, den = int(str(node["num"])), int(str(node.get("den", "1")))
+        return str(num) if den == 1 else f"{num / den:.12g}"
+    if k == "sym":
+        return str(node["name"])
+    if k == "unary":
+        return f"(-{_infix(node['arg'])})"
+    if k == "binary":
+        return f"({_infix(node['lhs'])} {_OPS[node['op']]} {_infix(node['rhs'])})"
+    return f"{node['fn']}({', '.join(_infix(a) for a in node.get('args') or ())})"
 
 
 def _fmt(x: float) -> str:
@@ -81,11 +121,41 @@ def build_implicit_balance_form(task: Any, unknown: str, unit: str) -> tuple[dic
     for k in task.constraints:
         if k.definition_expr and k.metric_port != unknown:
             defs[k.metric_port] = k.definition_expr
-    for eq in getattr(task, "governing_equations", ()) or ():
-        built = _from_equation(eq, unknown, unit, dvs, consts, defs)
+    eqs = list(getattr(task, "governing_equations", ()) or ())
+    for eq in eqs:
+        # a locked equation `symbol = expr` defines an intermediate quantity; the balance is read with every OTHER equation's
+        # definitions (and every locked definition_expr) inlined, so a chain heat = I^2 R, R = rho L / A, ... closes into one law
+        eq_defs = dict(defs)
+        for other in eqs:
+            if other is eq:
+                continue
+            sym = _bare_symbol(other.lhs_expr)
+            if sym and sym not in eq_defs and sym not in dvs and sym not in consts and sym != unknown:
+                eq_defs[sym] = other.rhs_expr
+            elif (sym := _bare_symbol(other.rhs_expr)) and sym not in eq_defs and sym not in dvs and sym not in consts \
+                    and sym != unknown:
+                eq_defs[sym] = other.lhs_expr
+        built = _from_equation(eq, unknown, unit, dvs, consts, eq_defs)
         if built is not None:
             return built, eq.equation_id
     return None
+
+
+_IDENT = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*$")
+
+
+def _bare_symbol(text: str) -> str | None:
+    m = _IDENT.match(text or "")
+    return m.group(1) if m else None
+
+
+def _literal_exponents(text: str, consts: dict[str, tuple[float, str]]) -> str:
+    """A dimensionless locked constant used as an exponent (`x^n_conv`) is written as its literal value: the verifier needs an
+    exact decimal exponent to give a dimensional base its exact rational unit."""
+    for name, (value, unit) in consts.items():
+        if unit.strip() == "1":
+            text = re.sub(rf"(\^\s*\(?\s*){re.escape(name)}(?![A-Za-z0-9_])", lambda m, v=value: f"{m.group(1)}{v:.12g}", text)
+    return text
 
 
 def _from_equation(eq: Any, unknown: str, unit: str, dvs: dict[str, Any], consts: dict[str, tuple[float, str]],
@@ -95,6 +165,7 @@ def _from_equation(eq: Any, unknown: str, unit: str, dvs: dict[str, Any], consts
     rhs_t = _inline(eq.rhs_expr, defs, keep)
     if lhs_t is None or rhs_t is None:
         return None
+    lhs_t, rhs_t = _literal_exponents(lhs_t, consts), _literal_exponents(rhs_t, consts)
     try:
         syms = rhs_symbols(lhs_t) | rhs_symbols(rhs_t)
         lhs_ast, rhs_ast_ = rhs_ast(lhs_t), rhs_ast(rhs_t)
@@ -106,10 +177,12 @@ def _from_equation(eq: Any, unknown: str, unit: str, dvs: dict[str, Any], consts
     used_consts = sorted(s for s in syms if s in consts)
     if not used_dvs:
         return None
-    anchors = [consts[n][0] for n in used_consts if consts[n][1].strip() == unit.strip() and consts[n][0] > 0.0]
+    anchor_names = [n for n in used_consts if consts[n][1].strip() == unit.strip() and consts[n][0] > 0.0]
+    anchors = [consts[n][0] for n in anchor_names]
     if not anchors:
         return None  # the scan needs a same-unit reference above which the unknown lives (e.g. an ambient temperature)
     ref = min(anchors)
+    scale_name = next(n for n in anchor_names if consts[n][0] == ref)
     base_env = {n: consts[n][0] for n in used_consts}
     axes = [[dvs[n].lo, 0.5 * (dvs[n].lo + dvs[n].hi), dvs[n].hi] for n in used_dvs]
     designs = [dict(zip(used_dvs, c)) for c in itertools.islice(itertools.product(*axes), _MAX_PROBES)]
@@ -173,27 +246,31 @@ def _from_equation(eq: Any, unknown: str, unit: str, dvs: dict[str, Any], consts
         bound_s = f"{bound * 1.0001:.6g}"
     if not float(bound_s) < hi_br:
         return None
-    mags = [abs(eval_rhs_ast(lhs_ast, {**base_env, **d, unknown: r})) + abs(eval_rhs_ast(rhs_ast_, {**base_env, **d, unknown: r}))
-            for d, r in zip(designs, roots)]
-    mags = [m for m in mags if math.isfinite(m) and m > 0.0]
-    if not mags:
+    def reference_side(side_ast: dict[str, Any]) -> str | None:
+        """A positive scale with the side's own unit: the side at the fixed state unknown := c * U with every subtrahend dropped
+        (`X - Y` -> `X`, same unit), so the verifier can prove the denominator nonzero. Only the conditioning depends on it;
+        the roots and the stability sign are those of the balance."""
+        for c in (2, 3, 5, 10):
+            node = _scale_ast(side_ast, unknown, scale_name, c)
+            if node is None:
+                return None
+            if all((lambda v: math.isfinite(v) and v > 0.0)(eval_rhs_ast(node, {**base_env, **d})) for d in designs):
+                return _infix(node)
         return None
-    norm = math.exp(sum(math.log(m) for m in mags) / len(mags))
 
-    taken = set(dvs) | set(consts) | {unknown}
-    scale_n, norm_n = _fresh("bal_scale", taken), _fresh("bal_norm", taken)
+    den_t = reference_side(rhs_ast_) or reference_side(lhs_ast)
+    if den_t is None:
+        return None
     net = f"({lhs_t}) - ({rhs_t})" if sign > 0 else f"({rhs_t}) - ({lhs_t})"  # N decreases through the root
     inputs = " and ".join(f"{n} in [{_fmt(dvs[n].lo)}, {_fmt(dvs[n].hi)}] {dvs[n].unit_expr}" for n in used_dvs)
     return {
         "schema_version": "invar.form.fixed_point.v1",
         "scientific_domain": "PHYSICS_THERMO",
         "problem_summary": f"Locked balance {eq.equation_id} determines {unknown}",
-        "parameters": ([{"name": n, "unit": consts[n][1], "value": _fmt(consts[n][0])} for n in used_consts]
-                       + [{"name": scale_n, "unit": unit, "value": "1"},
-                          {"name": norm_n, "unit": eq.unit_expr, "value": f"{norm:.6g}"}]),
+        "parameters": [{"name": n, "unit": consts[n][1], "value": _fmt(consts[n][0])} for n in used_consts],
         "searched": [{"name": n, "unit": dvs[n].unit_expr, "low": _fmt(dvs[n].lo), "high": _fmt(dvs[n].hi)} for n in used_dvs],
         "unknowns": [{"name": unknown, "unit": unit, "low": _fmt(lo_br), "high": _fmt(hi_br)}],
-        "balances": [{"unknown": unknown, "kind": "zero_balance", "expr": f"{scale_n}/{norm_n}*({net})"}],
+        "balances": [{"unknown": unknown, "kind": "zero_balance", "expr": f"0.001 * {scale_name} * (({net}) / ({den_t}))"}],
         "formulas": [],
         "conditions": [{"lhs": unknown, "op": "<=", "rhs": bound_s}],
         "claim_unit": unit,
