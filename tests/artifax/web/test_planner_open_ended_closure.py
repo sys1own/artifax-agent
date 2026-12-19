@@ -70,3 +70,35 @@ def test_loop_and_recovery_events_project_to_concise_user_friendly_milestones():
     assert rec[0].data["text"] == "Cycle 4 · switching approach to resolve a repeated issue"
     assert "another open bottleneck" in rot[0].data["text"]
     assert "SECRET_SENTINEL" not in json.dumps([f.data for f in loop + rec + rot])
+
+
+def test_a_draft_that_contradicts_itself_is_returned_to_the_planner_before_any_run_is_paid_for():
+    from artifax_agent.web.planner import self_infeasibility_errors
+    from tests.artifax.test_partial_closure_infeasibility import _carnot_task
+
+    assert self_infeasibility_errors(_carnot_task(0.30)) == []
+    errs = self_infeasibility_errors(_carnot_task(0.80))
+    assert len(errs) == 1 and errs[0].startswith("INFEASIBLE_AS_DRAFTED") and "eta_goal" in errs[0] and "carnot" in errs[0]
+    assert ">= 25% margin" in errs[0]
+
+
+def _metric_draft(obj_unit: str):
+    from artifax_agent.schemas.llm_io import TaskSpecDraft
+
+    return TaskSpecDraft(**{
+        "task_id": "metric_units", "physical_regime": "0D", "required_subsystems": ["cell"],
+        "global_constants": [{"name": "Q_c", "value": 12000.0, "unit_expr": "C"}, {"name": "V_n", "value": 3.7, "unit_expr": "V"}],
+        "design_variables": [{"name": "L", "unit_expr": "m", "lo": 0.05, "hi": 0.3}],
+        "objectives": [{"objective_id": "e_dens", "metric_port": "e_dens", "direction": "MAXIMIZE", "unit_expr": obj_unit,
+                        "hypervolume_ref": 0.0, "definition_expr": "(Q_c*V_n)/A_s"}],
+        "constraints": [{"constraint_id": "area_cap", "description": "area", "metric_port": "A_s", "comparator": "<=",
+                         "threshold": 0.2, "unit_expr": "m^2"}]})
+
+
+def test_a_definition_built_on_a_declared_metric_is_dimension_checked_at_lock_time_not_at_every_gate():
+    """The live battery draft defined an energy-per-area objective as (Q*V)/A with the wrong declared unit: every candidate
+    component was then refused at Level 1 forever. The metric A_s carries the unit the lock declared, so the lock sees it."""
+    with pytest.raises(ConfigError) as exc:
+        draft_to_task_spec(_metric_draft("J/m^3"), "energy per area")
+    assert exc.value.code == "L1_UNIT_DIMENSION_MISMATCH" and "e_dens" in str(exc.value)
+    assert draft_to_task_spec(_metric_draft("J/m^2"), "energy per area").objectives[0].definition_expr == "(Q_c*V_n)/A_s"

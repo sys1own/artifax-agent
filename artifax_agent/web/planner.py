@@ -134,7 +134,11 @@ RULES
    for any quantity that is ever a divisor, a ratio or a length/area/mass; never a range that touches zero or infinity.
    (c) Keep it compact: 2-3 objectives, 3-5 design variables, 1-3 physical sanity constraints (a conservation, safety or
    manufacturability limit that keeps the optimum finite), and no more subsystems than the physics needs. (d) Every number you
-   chose is listed in "assumptions" as "<name> = <value> <unit> (assumed)"; never claim it came from the user.
+   chose is listed in "assumptions" as "<name> = <value> <unit> (assumed)"; never claim it came from the user. (e) Before
+   answering, evaluate your own formulas at the corners of the design box with your chosen constants and confirm that at
+   least one design satisfies EVERY constraint with >= 25% margin; set each threshold from that best case (never above what
+   the box can reach) and check every assumed constant against its real-world order of magnitude. A directive no design in
+   its own box can satisfy is worthless.
 
 OUTPUT: exactly one JSON object matching the schema below, no prose around it, no code fence.
 {{output_schema}}
@@ -151,6 +155,26 @@ BUDGET PRESET: {{budget_preset}} (cap ${{max_cost_usd}}, {{max_cycles}} cycles)
 {{draft}}
 </user_draft>
 """
+
+
+def self_infeasibility_errors(task: Any) -> list[str]:
+    """Zero-LLM well-posedness gate: a drafted TaskSpec whose own constraints are jointly unsatisfiable over its own design
+    box (the deterministic Z3 / interval prover over the TaskSpec alone, the same one cycle 0 runs) can only ever end in an
+    infeasibility verdict nobody asked for. It is returned to the planner as a repair error naming the conflicting
+    constraints, so a delegated, open-ended request never ships a contradictory directive."""
+    try:
+        from ..consistency.infeasibility import prove_infeasibility
+
+        cert = prove_infeasibility(None, task, z3_timeout_ms=4000, max_boxes=4000)
+    except Exception:  # noqa: BLE001 - an unavailable / failing prover must never block planning (the run re-checks)
+        return []
+    if cert is None:
+        return []
+    mus = ", ".join(sorted(lb.split(":", 1)[-1] for lb in cert.mus))[:200]
+    return [f"INFEASIBLE_AS_DRAFTED: constraints {mus} cannot all hold anywhere in the declared design box. Re-derive the "
+            "numbers: evaluate your own formulas at the box corners with your chosen constants, make sure at least one design "
+            "satisfies EVERY constraint with >= 25% margin, loosen the threshold the box cannot reach (or widen the box), and "
+            "check each assumed constant against its real-world order of magnitude"]
 
 
 def open_ended_closure_lint(d: Any) -> list[str]:
@@ -745,7 +769,10 @@ class PlannerService:
                             global_constants=tuple(cand.constants),
                             governing_equations=tuple(cand.governing_equations),
                         )
-                        draft_to_task_spec(tsd, clean_prompt_text(cand.directive_text))
+                        task = draft_to_task_spec(tsd, clean_prompt_text(cand.directive_text))
+                        errs.extend(self_infeasibility_errors(task))
+                        if errs:
+                            return None, errs
                         return tsd.model_dump(mode="json"), errs
                     except (ConfigError, ValueError) as exc:
                         errs.append(redact_secrets(str(exc))[:220])
