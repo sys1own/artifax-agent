@@ -32,7 +32,8 @@ def _directive(**over):
 def test_prompt_contract_demands_closed_interior_compact_open_ended_directives():
     p = PLANNER_SYSTEM_PROMPT
     assert "OPEN-ENDED REQUESTS" in p
-    assert "locked_constant with a realistic numeric value and an SI unit" in p
+    assert 'declared in "constants" with a realistic numeric value and an SI unit' in p
+    assert "- constants: fixed physical or requirement values" in p and "- locked_constants:" not in p
     assert "STRICTLY INTERIOR" in p and "0 < lo < hi" in p
     assert "2-3 objectives, 3-5 design variables, 1-3 physical sanity constraints" in p
     assert "never claim it came from the user" in p
@@ -47,7 +48,8 @@ def test_lint_flags_oversized_unconstrained_and_zero_touching_drafts_and_passes_
     assert "large" in msgs and "No physical sanity constraint" in msgs and "strictly interior" in msgs and "v0" in msgs
 
 
-def test_delegated_draft_retries_bad_scope_bounds_and_units_before_it_is_runnable(tmp_path, monkeypatch):
+@pytest.mark.parametrize("constant_key", ["constants", "locked_constants"])
+def test_delegated_draft_retries_bad_scope_bounds_and_units_before_it_is_runnable(tmp_path, monkeypatch, constant_key):
     for provider_key in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
         monkeypatch.delenv(provider_key, raising=False)
 
@@ -66,8 +68,11 @@ def test_delegated_draft_retries_bad_scope_bounds_and_units_before_it_is_runnabl
     ).model_dump(mode="json")
     bad = {**good, "constraints": [], "design_variables": [
         {**good["design_variables"][0], "lo": 0, "unit_expr": "cm"}, *good["design_variables"][1:]]}
-    replies = [json.dumps({"kind": "directive", "message_md": "Draft", "questions": [], "directive": d})
-               for d in (bad, good)]
+    replies = []
+    for d in (bad, good):
+        payload = dict(d)
+        payload[constant_key] = payload.pop("constants")
+        replies.append(json.dumps({"kind": "directive", "message_md": "Draft", "questions": [], "directive": payload}))
     clients = []
 
     def factory(**kw):

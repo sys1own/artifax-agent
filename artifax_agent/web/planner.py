@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from hypo_verify.config import Tier
 from hypo_verify.ir.units import UnitError, parse_unit
@@ -94,7 +94,7 @@ WHAT ARTIFAX NEEDS (all of it, in SI units):
   have exactly the constraint's own unit), and optionally definition_expr when explicitly defined. Never give both threshold and rhs_expr.
 - governing_equations: optional list of explicit user-stated physical equalities (lhs_expr = rhs_expr with unit_expr)
   that must hold identically (for example radiative-convective wall equilibrium).
-- locked_constants: fixed physical or requirement values (name, value, unit). Every dimensional literal used inside an
+- constants: fixed physical or requirement values (name, value, unit_expr). Every dimensional literal used inside an
   rhs_expr, definition_expr, or governing equation (for example the 0.005 m in 0.005 m + 0.002 m*x) must be declared
   here and referenced by name; bare numbers are dimensionless. Copy every number of the user's text exactly. Identifiers
   must differ by more than letter case (W and w collide; use W_base and w_ch). Exact rational SI unit exponents
@@ -130,7 +130,7 @@ RULES
 9. OPEN-ENDED REQUESTS (the user asks you to fill in missing details, says there are no additional constraints, or names
    only a goal): do not ask questions; deliver a physically CLOSED, self-contained, SOLVABLE directive. (a) Every governing
    quantity the design uses (a material property, density, efficiency, voltage, packing or safety factor, thermal limit, ...)
-   must be a locked_constant with a realistic numeric value and an SI unit, referenced BY NAME in the equations; a symbol
+   must be declared in "constants" with a realistic numeric value and an SI unit, referenced BY NAME in the equations; a symbol
    that is neither a design variable, a locked constant nor defined by a governing equation can never be verified. Never
    leave a physical property implicit. (b) Every design variable gets realistic, STRICTLY INTERIOR SI bounds: 0 < lo < hi
    for any quantity that is ever a divisor, a ratio or a length/area/mass; never a range that touches zero or infinity.
@@ -249,7 +249,7 @@ class PlannerDirectiveLLM(BaseModel):
     objectives: list[ObjectiveDraft] = Field(..., min_length=1)
     design_variables: list[DesignVariableDraft] = Field(..., min_length=1)
     constraints: list[ConstraintDraft] = Field(default_factory=list)
-    constants: list[ConstantDraft] = Field(default_factory=list)
+    constants: list[ConstantDraft] = Field(default_factory=list, validation_alias=AliasChoices("constants", "locked_constants"))
     governing_equations: list[GoverningEquationDraft] = Field(default_factory=list)
     recommended_physics_profile: Literal["standard", "shbt", "auto-frontier"] = "standard"
     profile_rationale: str = Field("", max_length=300)
