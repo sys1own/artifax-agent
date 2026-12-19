@@ -35,6 +35,7 @@ class DossierData:
     epistemic_scope: str = "STANDARD_PHYSICS"
     shbt_pack_blake3: str | None = None
     standard_infeasibility_cert: str | None = None
+    coverage: Mapping[str, Any] | None = None  # sim.coverage.CoverageReport.to_dict() of the ACTIVE snapshot, else None
 
 
 def _f(v: Any) -> str:
@@ -92,6 +93,39 @@ def _ast_to_infix(node: Mapping[str, Any]) -> str:
         return render_expr(expr_of(node))
     except Exception:
         return ""
+
+
+def _coverage_section(cov: Mapping[str, Any] | None, has_front: bool) -> list[str]:
+    """v1.5 P1-A: what part of the declared design box the certified front speaks for (never silently omitted)."""
+    out = ["", "### Certified Design-Space Coverage", ""]
+    if not cov:
+        out.append("Not measured for the active model snapshot (no closed certified model, or coverage unavailable)."
+                   if not has_front else "Not measured for the active model snapshot.")
+        return out
+    if cov.get("error"):
+        out.append(f"NOT MEASURED: the coverage probe failed ({cov['error']}). The front above must not be read as covering "
+                   "the declared design box.")
+        return out
+    out += ["| Design variable | Declared box | Certified hull | Axis coverage | Uncovered intervals |",
+            "| --- | --- | --- | --- | --- |"]
+    for a in cov.get("axes") or ():
+        hull = f"[{_f(a['cert_lo'])}, {_f(a['cert_hi'])}]" if a.get("cert_lo") is not None else "none"
+        unc = "; ".join(f"[{_f(lo)}, {_f(hi)}]" for lo, hi in a.get("uncovered") or ()) or "none"
+        out.append(f"| {a['name']} | [{_f(a['task_lo'])}, {_f(a['task_hi'])}] | {hull} | {a['ratio']:.1%} | {unc} |")
+    out += ["",
+            f"- Certified box fraction: {cov['box_fraction']:.1%} of {cov['samples']} stratified probes "
+            f"(every component inside its certified box)",
+            f"- Constraint-feasible designs inside the certified region: {cov['feasible_fraction']:.1%} "
+            f"({cov['feasible_certified']} of {cov['feasible']} feasible probes)",
+            f"- Coverage gate: {'PASSED' if cov.get('ok') else 'FAILED'} (at most {cov.get('tolerance', 0.02):.0%} of the "
+            "constraint-feasible probes may lie outside the certified region)",
+            "- Measured by deterministic probing of the compiled simulator, not proved: resolution is 1/"
+            f"{cov['samples']} of each axis."]
+    for b in cov.get("breaches") or ():
+        out.append(f"- Gap: `{b['component_id']}.{b['port_name']}` is certified on "
+                   f"[{_f(b['certified_lo'])}, {_f(b['certified_hi'])}]; uncovered feasible designs need "
+                   f"[{_f(b['needed_lo'])}, {_f(b['needed_hi'])}]")
+    return out
 
 
 def render_dossier(d: DossierData) -> str:
@@ -196,6 +230,8 @@ def render_dossier(d: DossierData) -> str:
             out.append(f"\nFalsum-certified bound on {oid}: {_f(b)}")
     else:
         out.append("No certified feasible design yet.")
+    if d.ir is not None and d.ir.components:
+        out += _coverage_section(d.coverage, bool(d.front))
     out += ["", "## 5. Superseded Model Lineage and Bias Corrections", ""]
     if d.ir is not None and d.ir.superseded_lineage:
         for old, new, cyc in d.ir.superseded_lineage:
@@ -226,7 +262,10 @@ def render_dossier(d: DossierData) -> str:
         for b in d.bottlenecks:
             out.append(f"- {b.get('bottleneck_id')} (tier {b.get('tier')}): {b.get('summary')}")
     elif not d.infeasibility and not (d.certified_bounds and certified):
-        out.append("None.")
+        out.append("None." if not d.coverage or d.coverage.get("ok", True) else
+                   "Certified coverage of the declared design box is incomplete (see section 4).")
+    if certified and d.coverage and not d.coverage.get("error") and not d.coverage.get("ok", True):
+        out.append("WARNING: this verdict was recorded with certified coverage below the gate (see section 4).")
     return "\n".join(out) + "\n"
 
 

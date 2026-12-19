@@ -213,6 +213,10 @@ async def stream_project_events(
         kind, state = obj.get("kind"), obj.get("state")
         if kind == "WEB_RUN_ENDED" or (kind == "STATE" and (state == "FINALIZE_DOSSIER" or state in TERMINAL_STATES)):
             return _flush_closed(int(ev_cycle) if isinstance(ev_cycle, int) else ctx.last_cycle, ev_ts)
+        if kind == "STATE" and state == "DIAGNOSE_SIM_BOTTLENECK" and isinstance(ev_cycle, int) and ev_cycle >= 1:
+            # this STATE is persisted after cycle `ev_cycle` closed and before the next cycle's counter advances: `Cycle N
+            # done` must precede `Cycle N+1 · diagnosing`
+            return _flush_closed(ev_cycle, ev_ts)
         if isinstance(ev_cycle, int) and ev_cycle > 1:
             return _flush_closed(ev_cycle - 1, ev_ts)
         return []
@@ -225,6 +229,10 @@ async def stream_project_events(
                 key = (fr.data.get("cycle"), fr.data.get("text"))
                 if key == ctx.last_log_key:
                     continue
+                if fr.data.get("phase") == "finalize":      # v1.6: STATE terminal + WEB_RUN_ENDED both project the verdict line
+                    if fr.data.get("text") in ctx.finalize_logged:
+                        continue
+                    ctx.finalize_logged.add(str(fr.data.get("text")))
                 ctx.last_log_key = key
             kept.append(fr)
         return kept

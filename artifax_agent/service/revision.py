@@ -53,8 +53,37 @@ def _merge(old: tuple[Any, ...], key: str, removes: tuple[str, ...], sets: tuple
     return tuple(out)
 
 
-def apply_delta(parent: TaskSpecDraft, delta: TaskSpecDelta) -> TaskSpecDraft:
-    """Parent draft + delta -> child draft. Pure; unmentioned entries are the parent's own objects, unchanged."""
+def _inherit_identity(old: tuple[Any, ...], key: str, sets: tuple[Any, ...], directive: str | None) -> tuple[Any, ...]:
+    """A `set_*` entry that re-states an existing id keeps that entry's identity unless the directive says otherwise.
+
+    The model tends to emit a whole replacement entry for a one-field change (for example a new threshold). Two identity
+    fields are easy to lose that way: `definition_expr` (omitted -> the locked formula silently disappears) and
+    `metric_port` (rewritten to a different port -> the child optimizes another quantity). An omitted `definition_expr` is
+    inherited from the parent entry with the same id while the metric port is unchanged; a metric port that differs from
+    the parent's reverts to the parent's unless the directive text names the new port explicitly."""
+    by_id = {getattr(x, key): x for x in old}
+    text = directive or ""
+    out = []
+    for new in sets:
+        prev = by_id.get(getattr(new, key))
+        if prev is None or not hasattr(new, "metric_port"):
+            out.append(new)
+            continue
+        upd: dict[str, Any] = {}
+        if new.metric_port != prev.metric_port and (directive is None or new.metric_port not in text):
+            upd["metric_port"] = prev.metric_port
+        port = upd.get("metric_port", new.metric_port)
+        if getattr(new, "definition_expr", None) is None and port == prev.metric_port and \
+                getattr(prev, "definition_expr", None) is not None:
+            upd["definition_expr"] = prev.definition_expr
+        out.append(new.model_copy(update=upd) if upd else new)
+    return tuple(out)
+
+
+def apply_delta(parent: TaskSpecDraft, delta: TaskSpecDelta, directive: str | None = None) -> TaskSpecDraft:
+    """Parent draft + delta -> child draft. Pure; unmentioned entries are the parent's own objects, unchanged.
+
+    `directive` (the user's revision text) lets a re-stated entry keep its parent identity (`_inherit_identity`)."""
     subsystems = tuple(dict.fromkeys(list(parent.required_subsystems) + list(delta.add_required_subsystems)))
     return TaskSpecDraft(
         task_id=parent.task_id,
@@ -62,8 +91,11 @@ def apply_delta(parent: TaskSpecDraft, delta: TaskSpecDelta) -> TaskSpecDraft:
         required_subsystems=subsystems,
         design_variables=_merge(parent.design_variables, "name", delta.remove_design_variables,
                                 delta.set_design_variables, "design variable"),
-        objectives=_merge(parent.objectives, "objective_id", delta.remove_objectives, delta.set_objectives, "objective"),
-        constraints=_merge(parent.constraints, "constraint_id", delta.remove_constraints, delta.set_constraints,
+        objectives=_merge(parent.objectives, "objective_id", delta.remove_objectives,
+                          _inherit_identity(parent.objectives, "objective_id", delta.set_objectives, directive),
+                          "objective"),
+        constraints=_merge(parent.constraints, "constraint_id", delta.remove_constraints,
+                           _inherit_identity(parent.constraints, "constraint_id", delta.set_constraints, directive),
                            "constraint"),
         global_constants=_merge(parent.global_constants, "name", delta.remove_constants, delta.set_constants,
                                 "constant"),

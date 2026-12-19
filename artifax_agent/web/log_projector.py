@@ -107,6 +107,7 @@ class ProjectorContext:
     objective_units: dict[str, str] = field(default_factory=dict)
     flushed_through: int = 0
     last_log_key: tuple[Any, Any] | None = None
+    finalize_logged: set[str] = field(default_factory=set)   # v1.6: the terminal verdict line is shown once per stream
 
 
 def _friendly_code(code: Any) -> str:
@@ -353,9 +354,12 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         state = str(line_obj.get("state") or "")
         phase = phase_for_state(state)
         frames: list[ProjectedFrame] = []
+        # the INIT / DIAGNOSE_SIM_BOTTLENECK STATE event is persisted BEFORE the cycle counter advances, so its `cycle` is the
+        # cycle that just closed (0 at the start): the line announces the NEXT cycle
+        nxt = cycle + 1
         state_msgs = {
-            "INIT": (f"Cycle {cycle} · diagnosing the biggest bottleneck", "info"),
-            "DIAGNOSE_SIM_BOTTLENECK": (f"Cycle {cycle} · diagnosing the biggest bottleneck", "info"),
+            "INIT": (f"Cycle {nxt} · diagnosing the biggest bottleneck", "info"),
+            "DIAGNOSE_SIM_BOTTLENECK": (f"Cycle {nxt} · diagnosing the biggest bottleneck", "info"),
             "PROPOSE_HYPOTHESIS": (f"Cycle {cycle} · reasoning about a design change (Pro model)", "info"),
             "RUN_FALSUM": (f"Cycle {cycle} · verifying the idea (formal + numerical checks)", "info"),
             "UPDATE_REFUTATION_LEDGER": (f"Cycle {cycle} · recording what was learned", "info"),
@@ -367,7 +371,8 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         }
         if state in state_msgs:
             msg, lvl = state_msgs[state]
-            frames.append(_log_frame(ts, msg, level=lvl, phase=phase, cycle=cycle, tag=f"state:{state}:{cycle}"))
+            log_cycle = nxt if state in ("INIT", "DIAGNOSE_SIM_BOTTLENECK") else cycle
+            frames.append(_log_frame(ts, msg, level=lvl, phase=phase, cycle=log_cycle, tag=f"state:{state}:{cycle}"))
         elif state in TERMINAL_STATES:
             term_map = {
                 "GOAL_ACHIEVED_CERTIFIED": ("Goal achieved and certified ✓", "ok"),
@@ -444,10 +449,18 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         return [_log_frame(ts, "Verification target prepared", level="info", phase="verify", cycle=cycle)]
 
     if kind in ("TARGET_FORM_PREFLIGHT_REJECTED", "BOUND_FORM_PREFLIGHT_REJECTED"):
+        # v1.6: "; retrying" is a promise of another attempt, so it is omitted on the rejection that ends the attempts
+        # (attempt == max_attempts, an explicit `final`, or a bound form, which is composed once and never retried)
+        try:
+            attempt, max_attempts = int(line_obj.get("attempt") or 0), int(line_obj.get("max_attempts") or 0)
+        except (TypeError, ValueError):
+            attempt, max_attempts = 0, 0
+        final = (kind == "BOUND_FORM_PREFLIGHT_REJECTED" or bool(line_obj.get("final"))
+                 or (max_attempts > 0 and attempt >= max_attempts))
         return [
             _log_frame(
                 ts,
-                "Verification target rejected locally (no cost); retrying",
+                "Verification target rejected locally (no cost)" + ("" if final else "; retrying"),
                 level="warn",
                 phase="verify",
                 cycle=cycle,
@@ -532,6 +545,17 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
 
     if kind == "AUTO_FRONTIER_ESCALATION":
         return [_log_frame(ts, "Escalating to the frontier physics profile", level="warn", phase="evaluate", cycle=cycle)]
+
+    if kind == "CERTIFIED_COVERAGE" and not line_obj.get("error"):
+        try:
+            frac = float(line_obj.get("box_fraction"))
+            feas = float(line_obj.get("feasible_fraction"))
+        except (TypeError, ValueError):
+            return []
+        ok = bool(line_obj.get("ok"))
+        msg = (f"Certified coverage: {frac * 100:.1f}% of the design box, {feas * 100:.1f}% of its feasible designs"
+               + ("" if ok else "; extending the validity domain"))
+        return [_log_frame(ts, msg, level="info" if ok else "warn", phase="evaluate", cycle=cycle)]
 
     # Unknown diagnostic kinds are dropped (whitelist, never echoed).
     return []

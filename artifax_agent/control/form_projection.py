@@ -33,17 +33,20 @@ __all__ = ["target_schema", "expected_schema_version", "form_guidance", "preflig
 MODE_B_TARGETS = tuple(t for t in TargetId.__args__ if t in FORM_BY_TARGET)  # type: ignore[attr-defined]
 
 _COMMON = (
-    "Encode ONLY what the engineer concluded; never add physics, numbers or names. ASCII infix expressions over declared "
+    "Encode ONLY what the engineer concluded; add no physics, numbers or names. ASCII infix expressions over declared "
     "names; operators + - * / ^ (fractional exponents such as (M_0 - 1)^1.35 are fine); functions: {funcs}. "
     "Units are SI labels such as 'K', 'W', 'm', 'm^2', 'W/(m^2*K)', 'Pa', or '1' for dimensionless, and every formula's "
     "`unit` must be the unit its expression really has. Numeric fields are plain decimal strings in the stated unit "
-    "(never '1e5' prose, never '10,000'). `source_quote` is ONE self-contained sentence that restates the claim with its "
-    "numeric bound and every searched range; `claim_unit` is the unit of the claim's numeric bound. Every `searched` input "
+    "(never '1e5' or '10,000'). `source_quote` is ONE self-contained sentence that restates the claim with its "
+    "numeric bound and every searched range; `claim_unit` is the claim bound's unit. Every `searched` input "
     "MUST feed a formula that the claim depends on (an unused searched input fails identifiability), and the quote states "
-    "the single numeric bound only, never a value range of an output (no 'a <= pi <= b' regime phrasing). A claim is a "
-    "bound that is TRUE on the whole box, so evaluate the formulas at the box corners and state the tightest true bound; "
-    "all comparisons use one unit. Write a fractional exponent as a literal decimal inside the expression (x^1.35), never "
-    "as a named parameter, and keep the base of a fractional power dimensionless (e.g. (M_0 - 1)).")
+    "the single numeric bound only, never a value range of an output (no 'a <= pi <= b'). A claim is a "
+    "bound TRUE on the whole box: evaluate the formulas at the box corners and state the tightest true bound, in one unit. Write a fractional exponent as a literal decimal (x^1.35), never "
+    "a named parameter. A dimensional base to a rational power keeps an exact rational unit ((T_b - T_a)^1.25 is "
+    "K^(5/4), coefficient 'W/(m^2*K^(5/4))'); keep such a base positive (dT_lo > 0). exp()/ln() take a dimensionless "
+    "argument (alpha*dT, alpha in 'K^-1').")
+_DIM_ARG_RE = re.compile(r"Function\s+(ln|log|exp|sin|cos|tan|tanh|sinh|cosh|log10|log2)\(\)\s+requires dimensionless argument",
+                         re.IGNORECASE)
 _PER_FORM = {
     "invar.form.sweep.v1": (
         "SweepClaimForm: `parameters` = fixed known constants {name, unit, value}; `searched` = every input swept over a "
@@ -169,6 +172,44 @@ def form_guidance(target_id: str) -> str:
             + _PER_FORM.get(version, "") + (f" STRUCTURE EXAMPLE (shape only): {example}" if example else ""))
 
 
+_FRAC_POW_RE = re.compile(r"\^\s*\(?\s*[+-]?\d*\.\d+|\^\s*\(\s*[+-]?\d+\s*/\s*\d+\s*\)")
+
+
+def _form_exprs(form: Any) -> list[str]:
+    out: list[str] = []
+    if isinstance(form, dict):
+        for key in ("formulas", "balances"):
+            for item in form.get(key) or []:
+                if isinstance(item, dict) and isinstance(item.get("expr"), str):
+                    out.append(item["expr"])
+    return out
+
+
+def _fractional_base_hint(form: Any) -> str:
+    """Extra DERIVED_DOMAIN_UNBOUNDED guidance when a formula raises a difference to a fractional power."""
+    if any(_FRAC_POW_RE.search(e) and "-" in e for e in _form_exprs(form)):
+        return (". A base that can cancel to 0 under a fractional power is unbounded: name the difference "
+                "(dT = T_b - T_a) as a `searched` input or formula whose box has a finite POSITIVE lower bound "
+                "(dT_lo > 0) and raise that to the power; the exact rational SI unit (K^(5/4)) is preserved")
+    return ""
+
+
+def dimensional_repair_hint(diagnostic: str, form: Any = None) -> str:
+    """Deterministic, zero-token repair hint for a dimensional-analysis rejection (appended to the diagnostic)."""
+    m = _DIM_ARG_RE.search(diagnostic or "")
+    if m:
+        fn = m.group(1).lower()
+        return (f" Hint: {fn}() takes a DIMENSIONLESS argument. Divide the argument by a reference constant of the same "
+                f"unit declared in `parameters` (e.g. {fn}(dT/dT_ref)), or multiply by a coefficient whose unit is the "
+                "inverse of the argument's unit (alpha*(T_b - T_a) with alpha in 'K^-1'), and recompute the formula's "
+                "declared `unit` accordingly.")
+    if "E_DIMENSIONAL_MISMATCH" in (diagnostic or "") and any(_FRAC_POW_RE.search(e) for e in _form_exprs(form)):
+        return (" Hint: a fractional power of a dimensional base has an exact rational unit: (T_b - T_a)^1.25 is "
+                "K^(5/4), so the coefficient must be declared in the matching unit (e.g. 'W/(m^2*K^(5/4))'); do not "
+                "round the exponent into the unit or drop it.")
+    return ""
+
+
 def _planning_detail(raw: dict[str, Any]) -> str:
     """The compiler's own refusal text from a planning record (the envelope only carries the coarse code)."""
     vault = raw.get("vault_dir")
@@ -210,10 +251,19 @@ def _fastpath_dry_run(form: dict[str, Any], *, refutation_ok: bool = False) -> s
         if "DERIVED_DOMAIN_UNBOUNDED" in combined:
             return ("the verifier could not bound an intermediate formula (DERIVED_DOMAIN_UNBOUNDED): keep every "
                     "denominator strictly positive on the searched box (avoid subtracting quantities that can cancel to 0), "
-                    "keep expressions simple over the searched inputs, and verify every searched box bound is finite and positive")
+                    "keep expressions simple over the searched inputs, and verify every searched box bound is finite and positive"
+                    + _fractional_base_hint(form))
         if "E_DIMENSIONAL_MISMATCH" in combined:
             return (f"dimensional mismatch ({detail or why}): check that every formula's declared `unit` matches the "
-                    "exact SI dimension of its expression and that added/subtracted/compared terms share the same unit")
+                    "exact SI dimension of its expression and that added/subtracted/compared terms share the same unit"
+                    + dimensional_repair_hint(combined, form))
+        if "ORACLE_DIMENSION_MISMATCH" in combined:
+            return ("the verifier could not build a dimensionally consistent oracle (ORACLE_DIMENSION_MISMATCH): in a "
+                    "fixed-point/implicit balance every term of `expr` must carry exactly the unknown's own unit. Divide "
+                    "a power or flux balance by the conductance/coefficient that converts it to the unknown's unit, keep "
+                    "T^4 radiation and exp() terms dimensionless-consistent (exp takes a dimensionless argument), and "
+                    "declare each parameter in the SI unit its role needs (e.g. 'W/(m^2*K^(5/4))' for a (T_b - T_a)^1.25 "
+                    "coefficient)")
         if "NEWTON_CENTER_NOT_CONVERGED" in combined:
             return ("the fixed-point Newton solver hit the float64 residual floor (NEWTON_CENTER_NOT_CONVERGED): multiply "
                     "the zero_balance expression by a small dimensionless factor (for example 0.001 * (...)) so the "
@@ -221,7 +271,9 @@ def _fastpath_dry_run(form: dict[str, Any], *, refutation_ok: bool = False) -> s
         if "exact rational exponent" in combined:
             return ("the verifier could not certify this form (dimensional power requires an exact rational exponent): "
                     "write the exponent as a literal decimal number inside the expression (x^1.35), not a named parameter "
-                    "or an expression, and make sure the base of the power is dimensionless unit '1'")
+                    "or an expression; a dimensional base is allowed (its unit becomes the exact rational power, e.g. "
+                    "(T_b - T_a)^1.25 is K^(5/4)), so declare the coefficient in the matching unit and keep the base "
+                    "strictly positive")
         return f"the verifier could not certify this form ({why}){': ' + detail if detail else ''}"
     except Exception as exc:  # noqa: BLE001 - a dry run must never raise into the control loop
         return f"{type(exc).__name__}: {str(exc)[:300]}"
@@ -252,7 +304,7 @@ def preflight_form(form: Any, *, target_id: str | None = None, deep: bool = Fals
         diags = "; ".join(f"{d.error_code} ({d.offending_collection}:{d.offending_id}): {d.math_explanation}"[:260]
                           for d in cand.compile.diagnostics[:4])
         if diags:
-            return f"compile pass '{cand.compile.failed_pass}' rejected the form: {diags}"
+            return f"compile pass '{cand.compile.failed_pass}' rejected the form: {diags}" + dimensional_repair_hint(diags, form)
     if cand.compile is not None and cand.compile.early_verdict:
         return f"the form was classified {cand.compile.early_verdict}; it must be a formalised claim (verdict FORMALISED)"
     return structured_error_digest([cand])

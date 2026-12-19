@@ -156,7 +156,7 @@ def test_cycle_done_precedes_the_next_cycles_events_and_repeated_log_lines_are_d
     ws = seed_workspace(cfg.projects_dir / pid)
     lines = [{"kind": "STATE", "state": "EVALUATE_TERMINATION", "cycle": 1, "ts": "2026-12-18T10:00:01Z"},
              {"kind": "STATE", "state": "EVALUATE_TERMINATION", "cycle": 1, "ts": "2026-12-18T10:00:02Z"},   # duplicate
-             {"kind": "STATE", "state": "DIAGNOSE_SIM_BOTTLENECK", "cycle": 2, "ts": "2026-12-18T10:00:03Z"},
+             {"kind": "STATE", "state": "DIAGNOSE_SIM_BOTTLENECK", "cycle": 1, "ts": "2026-12-18T10:00:03Z"},
              {"kind": "STATE", "state": "EVALUATE_TERMINATION", "cycle": 2, "ts": "2026-12-18T10:00:04Z"}]
     (ws / ART / "events.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
     app = create_app(cfg)

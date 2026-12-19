@@ -28,19 +28,23 @@ from ..governance.refutation_ledger import RefutationLedger, claim_family, propo
 from ..schemas.errors import ConsistencyGateError, IntegrityError, ToolchainError, VaultAdmissionError
 from ..schemas.falsum_envelope import BudgetExceededAbort, FalsumOutcomeEnvelope, FalsumVerdict
 from ..schemas.llm_io import (
-    AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, WiringIntent,
+    AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, WiringIntent, normalize_slug,
 )
 from ..schemas.system_ir import (
     CONSTRAINT, DESIGN_VAR, GLOBAL_CONST, OBJECTIVE, CertifiedComponent, FidelityTier, PortWire, SystemModelIR,
 )
 from ..schemas.task_spec import TaskSpec
 from ..sim.cargo_driver import build_simulator, run_simulator
+from ..sim.coverage import compute_coverage
 from ..storage.sealing import canonical_json
 from ..storage.state_db import StateDB, utc_now
 from .bottleneck import Bottleneck, certified_front, phase_for, rank_bottlenecks
 from .bound_claim import build_bound_form
 from .cycle_brief import build_brief
 from .form_projection import preflight_form
+from .direct_definition import build_definition_sweep_form, definition_component_id
+from .widened_recert import widen_form_to_child_box
+from .implicit_binding import build_implicit_balance_form, implicit_component_id
 from .llm_agent import TranslationFailed
 from .termination import TerminationState, evaluate_termination
 
@@ -120,7 +124,7 @@ class ArtifaxFSM:
         self.ctx.setdefault("cycle_id", int(row["current_cycle"] or 0))
         for k, v in (("hv_history", []), ("fingerprints", []), ("duplicate_cycles", []), ("certified_bounds", {}),
                      ("examined_upgrades", []), ("empty_streak", 0), ("no_progress", 0), ("contradictions", 0),
-                     ("last_opt", None), ("last_sens", []), ("vault_runs", []), ("l3_notes", []),
+                     ("last_opt", None), ("last_sens", []), ("last_cov", None), ("vault_runs", []), ("l3_notes", []),
                      ("recent_inconclusive", []),
                      ("terminal_reason", ""), ("shbt_frontier_active", False),
                      ("epistemic_scope", task.epistemic_scope), ("shbt_pack_blake3", task.shbt_pack_blake3),
@@ -255,11 +259,26 @@ class ArtifaxFSM:
         return self.state
 
     # ------------------------------------------------------------------------------------------- DIAGNOSE
+    def _coverage(self, ir: SystemModelIR | None, binary: Path | None = None) -> dict[str, Any] | None:
+        """v1.5 P1-A: certified design-space coverage of the active closed model, measured once per snapshot digest."""
+        if ir is None or self.ctx["last_opt"] is None or open_metrics(ir, self.task):
+            return None
+        cov = self.ctx.get("last_cov")
+        if not cov or cov.get("model_blake3") != ir.model_blake3:
+            cov = compute_coverage(ir, binary or self._active_binary(ir), task=self.task,
+                                   front=certified_front(self.ctx["last_opt"])).to_dict()
+            self.ctx["last_cov"] = cov
+            self.diagnostic("CERTIFIED_COVERAGE", {k: cov[k] for k in (
+                "model_blake3", "samples", "box_fraction", "min_axis_ratio", "feasible", "feasible_certified",
+                "feasible_fraction", "ok", "error")})
+        return cov
+
     def _bottlenecks(self, ir: SystemModelIR | None) -> list[Bottleneck]:
         return rank_bottlenecks(self.task, ir, opt=self.ctx["last_opt"], sensitivities=self.ctx["last_sens"],
                                 empty_feasible_streak=self.ctx["empty_streak"],
                                 examined_upgrades=self.ctx["examined_upgrades"],
-                                resolved_bounds=set(self.ctx["certified_bounds"]) | set(self.ctx["bound_attempts"]))
+                                resolved_bounds=set(self.ctx["certified_bounds"]) | set(self.ctx["bound_attempts"]),
+                                coverage=self._coverage(ir))
 
     def _diagnose(self) -> str:
         nxt = self.cycle_id + 1
@@ -318,12 +337,23 @@ class ArtifaxFSM:
             dvs = {d.name: d for d in self.task.design_variables}
             consts = self.task.global_constants
             active_outputs = {p.name for c in (ir.components if ir else ()) for p in c.ports if is_producing_port(p.role)}
+            widened_pending = list(self.ctx.get("recert_widened_pending") or [])
             for item in reusable:
                 cid = str(item.get("component_id") or "")
-                if not cid or cid in tried or cid in active_ids:
+                if not cid or cid in active_ids:
                     continue
-                tried.append(cid)
-                self.ctx["recertified_parents"] = tried
+                fall_back = False
+                if cid in tried:
+                    # v1.6 N3: the widened-box attempt of this component did not commit (Falsum falsified or a gate refused the
+                    # claim on the wider box): certify the parent's own form on the parent box (PARTIAL_OVERLAP; B2 extends it)
+                    if cid not in widened_pending:
+                        continue
+                    widened_pending.remove(cid)
+                    self.ctx["recert_widened_pending"] = widened_pending
+                    fall_back = True
+                else:
+                    tried.append(cid)
+                    self.ctx["recertified_parents"] = tried
                 raw_form = item.get("structured_target_form")
                 target_id = str(item.get("falsum_target_id") or "PARAM_SWEEP_UNIVERSAL")
                 if not isinstance(raw_form, dict):
@@ -353,13 +383,26 @@ class ArtifaxFSM:
                 if not compatible:
                     continue
                 form = json.loads(json.dumps(raw_form))
+                widened = False
+                if not fall_back:
+                    wide = widen_form_to_child_box(form, dvs)
+                    if wide is not None:
+                        wide_problem = preflight_form(wide, target_id=target_id, deep=True)
+                        if wide_problem is None:
+                            form, widened = wide, True
+                            widened_pending.append(cid)
+                            self.ctx["recert_widened_pending"] = widened_pending
+                        else:
+                            self.diagnostic("PARENT_WIDENED_RECERTIFICATION_REFUSED", {
+                                "component_id": cid, "reason": str(wide_problem)[:300]})
                 if preflight_form(form, target_id=target_id, deep=True) is None:
                     self.diagnostic("PARENT_COMPONENT_RECERTIFICATION", {
                         "component_id": cid, "target_id": target_id,
                         "subsystem": item.get("subsystem_tag", "inherited"),
+                        "box": "CHILD_WIDENED" if widened else "PARENT",
                     })
                     return HypothesisProposal(
-                        target_subsystem=str(item.get("subsystem_tag") or (self.task.required_subsystems[0] if self.task.required_subsystems else "core")),
+                        target_subsystem=normalize_slug(str(item.get("subsystem_tag") or (self.task.required_subsystems[0] if self.task.required_subsystems else "core"))),
                         candidate_component_id=cid,
                         hypothesis_intent="NEW_SUBSYSTEM_MODEL",
                         falsum_mode="MODE_B_STRUCTURED",
@@ -367,7 +410,8 @@ class ArtifaxFSM:
                         fidelity_tier=int(item.get("fidelity_tier") or 2),
                         structured_target_form=form,
                         addresses_bottleneck_id=bns[0].bottleneck_id,
-                        engineering_rationale=f"Deterministic zero-LLM re-certification of compatible parent component {cid} in child workspace (Invariant I6).",
+                        engineering_rationale=(f"Deterministic zero-LLM re-certification of compatible parent component {cid} in child workspace "
+                                               f"(Invariant I6) over the {'child widened' if widened else 'parent'} design box."),
                     )
         # (B) Zero-LLM direct-formula binding for locked definition_expr over locked design vars & global constants
         direct_tried = list(self.ctx.get("direct_def_attempted") or [])
@@ -386,11 +430,32 @@ class ArtifaxFSM:
                 continue
             from ..composition.rhs_expr import eval_rhs_ast, rhs_ast, rhs_symbols
             syms = rhs_symbols(spec.definition_expr)
-            if not syms or not all(s in dvs or s in consts for s in syms):
+            if not syms or not all(s in dvs or s in consts for s in syms) or not any(s in dvs for s in syms):
+                # v1.6: a definition that is CHAINED (`R = E_batt / P_tot * v` with `E_batt`, `P_tot` defined by their own locked
+                # equations) or uses the builtin `pi` is inlined down to design variables and constants by the same builder
+                built = build_definition_sweep_form(self.task, str(spec.metric_port))
+                cid_chain = f"def_{mid}"[:48]
+                if built is None or cid_chain in active_ids:
+                    continue
+                direct_tried.append(mid)
+                self.ctx["direct_def_attempted"] = direct_tried
+                if preflight_form(built[0], target_id="PARAM_SWEEP_UNIVERSAL", deep=True) is None:
+                    self.diagnostic("DIRECT_DEFINITION_BINDING", {
+                        "metric_id": mid, "component_id": cid_chain, "definition_expr": spec.definition_expr, "chained": True,
+                    })
+                    return HypothesisProposal(
+                        target_subsystem=normalize_slug(self.task.required_subsystems[0] if self.task.required_subsystems else "core"),
+                        candidate_component_id=cid_chain,
+                        hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+                        falsum_mode="MODE_B_STRUCTURED",
+                        falsum_target_id="PARAM_SWEEP_UNIVERSAL",
+                        fidelity_tier=2,
+                        structured_target_form=built[0],
+                        addresses_bottleneck_id=b.bottleneck_id,
+                        engineering_rationale=f"Zero-LLM deterministic certification of locked metric definition {spec.metric_port} (chained definitions inlined).",
+                    )
                 continue
             searched_names = sorted(s for s in syms if s in dvs)
-            if not searched_names:
-                continue
             direct_tried.append(mid)
             self.ctx["direct_def_attempted"] = direct_tried
             ast = rhs_ast(spec.definition_expr)
@@ -435,7 +500,7 @@ class ArtifaxFSM:
                     "metric_id": mid, "component_id": cid, "definition_expr": spec.definition_expr,
                 })
                 return HypothesisProposal(
-                    target_subsystem=(self.task.required_subsystems[0] if self.task.required_subsystems else "core"),
+                    target_subsystem=normalize_slug(self.task.required_subsystems[0] if self.task.required_subsystems else "core"),
                     candidate_component_id=cid,
                     hypothesis_intent="NEW_SUBSYSTEM_MODEL",
                     falsum_mode="MODE_B_STRUCTURED",
@@ -445,6 +510,77 @@ class ArtifaxFSM:
                     addresses_bottleneck_id=b.bottleneck_id,
                     engineering_rationale=f"Zero-LLM deterministic certification of locked metric definition {spec.metric_port} := {spec.definition_expr}.",
                 )
+        # (D) v1.6 L1: zero-LLM binding of a DEFINED dependency (`P_vis = f_bit * k_B * T_b * ln2`) that the locked definition of a
+        # metric is built on. The bottleneck ranker puts that law first; the swept law certifies deterministically, and the
+        # infeasibility prover composes it with the locked definition (a pinned point law can never be a sweep claim itself).
+        dep_tried = list(self.ctx.get("definition_dependency_attempted") or [])
+        for b in bns:
+            dep = (getattr(b, "detail", None) or {}).get("definition_dependency") if b.bottleneck_id.startswith("B1:") else None
+            if not dep or dep in dep_tried:
+                continue
+            dep_tried.append(dep)
+            self.ctx["definition_dependency_attempted"] = dep_tried
+            built_def = build_definition_sweep_form(self.task, str(dep))
+            cid = definition_component_id(str(dep))
+            if built_def is None or cid in active_ids:
+                continue
+            dform, src_id = built_def
+            problem = preflight_form(dform, target_id="PARAM_SWEEP_UNIVERSAL", deep=True)
+            if problem is not None:
+                self.diagnostic("DEFINITION_DEPENDENCY_BINDING_REFUSED", {"symbol": dep, "source": src_id, "reason": str(problem)[:300]})
+                continue
+            self.diagnostic("DEFINITION_DEPENDENCY_BINDING", {"symbol": dep, "component_id": cid, "source": src_id})
+            return HypothesisProposal(
+                target_subsystem=normalize_slug(src_id),
+                candidate_component_id=cid,
+                hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+                falsum_mode="MODE_B_STRUCTURED",
+                falsum_target_id="PARAM_SWEEP_UNIVERSAL",
+                fidelity_tier=2,
+                structured_target_form=dform,
+                addresses_bottleneck_id=b.bottleneck_id,
+                engineering_rationale=f"Zero-LLM deterministic certification of the locked definition of {dep} ({src_id}), the "
+                                      f"quantity the definition of {b.detail.get('dependent_metric')} is built on.",
+            )
+        # (C) Zero-LLM implicit-balance binding: a locked governing equation that determines a constrained/optimised state
+        # (e.g. a steady-state temperature) is encoded as the one FIXED_POINT_STABILITY form the verifier accepts, built from
+        # the locked equation itself. The dry compile + real Falsum run still decide; a refusal falls through to the LLM route.
+        implicit_tried = list(self.ctx.get("implicit_balance_attempted") or [])
+        for b in bns:
+            if not b.bottleneck_id.startswith("B1:"):
+                continue
+            mid = b.bottleneck_id.split(":", 1)[1]
+            if mid in implicit_tried:
+                continue
+            spec = next((k for k in self.task.constraints if k.constraint_id == mid), None) or \
+                next((o for o in self.task.objectives if o.objective_id == mid), None)
+            if spec is None or spec.definition_expr or not getattr(self.task, "governing_equations", None):
+                continue
+            implicit_tried.append(mid)
+            self.ctx["implicit_balance_attempted"] = implicit_tried
+            built = build_implicit_balance_form(self.task, spec.metric_port, spec.unit_expr)
+            if built is None:
+                continue
+            form, eq_id = built
+            cid = implicit_component_id(spec.metric_port)
+            if cid in active_ids:
+                continue
+            problem = preflight_form(form, target_id="FIXED_POINT_STABILITY", deep=True)
+            if problem is not None:
+                self.diagnostic("IMPLICIT_BALANCE_BINDING_REFUSED", {"metric_id": mid, "equation_id": eq_id, "reason": str(problem)[:300]})
+                continue
+            self.diagnostic("IMPLICIT_BALANCE_BINDING", {"metric_id": mid, "component_id": cid, "equation_id": eq_id})
+            return HypothesisProposal(
+                target_subsystem=normalize_slug(eq_id),
+                candidate_component_id=cid,
+                hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+                falsum_mode="MODE_B_STRUCTURED",
+                falsum_target_id="FIXED_POINT_STABILITY",
+                fidelity_tier=2,
+                structured_target_form=form,
+                addresses_bottleneck_id=b.bottleneck_id,
+                engineering_rationale=f"Zero-LLM deterministic encoding of locked implicit balance {eq_id} for {spec.metric_port}.",
+            )
         return None
 
     def _feasibility_assessment(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> str:
@@ -1045,6 +1181,8 @@ class ArtifaxFSM:
             knee = front[len(front) // 2]
             sens = run_simulator(binary, {"cmd": "sensitivities", "point": knee["design"]}).get("sensitivities") or []
         self.ctx["last_sens"] = sens
+        self.ctx["last_cov"] = None  # re-measured for this snapshot by _coverage() (needs last_opt, set above)
+        self._coverage(cir, binary)
         with self.db.begin_immediate() as cur:
             cur.execute("DELETE FROM pareto_frontier WHERE run_id=? AND model_blake3=?", (self.run_id, digest))
             for i, pt in enumerate(front):
@@ -1103,6 +1241,7 @@ class ArtifaxFSM:
         elif not converging:  # a closed, feasible model with nothing left to improve is converging, not stalled
             self.ctx["no_progress"] += 1
         bns = self._bottlenecks(ir)
+        cov = self._coverage(ir)
         dominating = sum(1 for b in bns if b.tier == 2)
         st = TerminationState(task=self.task, closure_complete=closure, front=front, dominating_alerts=dominating,
                               unresolved_contradictions=self.ctx["contradictions"],
@@ -1111,11 +1250,15 @@ class ArtifaxFSM:
                               hv_history=[h for h in self.ctx["hv_history"] if h is not None],
                               infeasibility_certificate=self.ctx.get("infeasibility_cert"),
                               no_progress_streak=self.ctx["no_progress"], duplicate_cycles=self.ctx["duplicate_cycles"],
-                              current_cycle=self.cycle_id)
+                              current_cycle=self.cycle_id, coverage_ok=True if cov is None or cov.get("error") else bool(cov["ok"]))
         if self._shbt_active():
             self.record.epistemic_scope = "CONDITIONAL_SHBT_MODEL"
             self.record.shbt_pack_blake3 = self.ctx.get("shbt_pack_blake3")
         verdict, reason = evaluate_termination(st)
+        if verdict == "PARETO_CONVERGED_CERTIFIED" and cov is not None and not cov.get("error"):
+            reason += (f"; certified region covers {cov['box_fraction']:.1%} of the declared design box and "
+                       f"{cov['feasible_fraction']:.1%} of its constraint-feasible designs "
+                       f"({cov['feasible_certified']}/{cov['feasible']} probes)")
         if (
             verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED"
             and self.task.physics_profile == "AUTO_FRONTIER"

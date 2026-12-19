@@ -82,4 +82,5 @@ def test_cycle_done_is_projected_before_the_next_cycle_and_stamped_with_its_own_
     assert idx["Cycle 2 done"] < idx["Writing the design dossier"] < idx["Goal achieved"]  # also before the terminal frames
     stamps = [ts for _, ts in log]
     assert stamps == sorted(stamps), log  # the visible timeline never goes backwards
-    assert dict(log)[texts[idx["Cycle 1 done"]]] == "2026-12-18T10:00:02Z"
+    # v1.6: the DIAGNOSE_SIM_BOTTLENECK state announces cycle 2, so cycle 1's own last event is the one before it
+    assert dict(log)[texts[idx["Cycle 1 done"]]] == "2026-12-18T10:00:01Z"

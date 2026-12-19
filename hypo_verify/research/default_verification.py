@@ -946,6 +946,39 @@ class _Kernel:
         return audit
 
 
+def scale_invariant_sensitivity_rows(parameters, omega, evaluate, base_values, fractions=(0.25, 0.5, 0.75)):
+    """Dimensionless identifiability rows (v1.5, P1-B): S[i][j] = (df_i/dp_j) * p_scale_j / y_scale_i per anchor.
+
+    `evaluate(overrides)` returns the functional values at the kernel run with those parameter overrides and `base_values`
+    are the functionals at the executed witness point. p_scale_j is the magnitude of parameter j's own domain and y_scale_i
+    the largest |f_i| seen over every evaluation, so a law of order 1e-26 or 1e+30 yields O(1) elasticities exactly like an
+    order-one law. The former floors max(1,|p|) and max(1,|f|) divided a 1e-14 functional by 1 while its parameter factor
+    reached 1e9, pushing every column under the SVD dead threshold and rejecting genuinely active laws. A parameter that does
+    nothing still has df/dp = 0 (or floating-point noise ~eps/step ~ 1e-11), so it stays below the dead threshold at every
+    magnitude and the gate still fails closed. y_scale falls back to 1.0 only when a functional is identically zero."""
+    tiny = 1e-300
+    p_scale = {p: max(abs(omega[p][0]), abs(omega[p][1]), tiny) for p in parameters}
+    y_seen = [[abs(v)] if math.isfinite(v) else [] for v in base_values]
+    blocks = []
+    for fraction in fractions:
+        anchor = {p: omega[p][0] + fraction * (omega[p][1] - omega[p][0]) for p in parameters}
+        block = []
+        for parameter in parameters:
+            lo, hi = omega[parameter]
+            step = min(sys.float_info.epsilon ** (1 / 3) * p_scale[parameter], (hi - lo) / 8)
+            if step <= 0:
+                raise UnsupportedVerification("DEGENERATE_MECHANISM_DOMAIN")
+            plus = evaluate({**anchor, parameter: anchor[parameter] + step})
+            minus = evaluate({**anchor, parameter: anchor[parameter] - step})
+            for k, (fp, fm) in enumerate(zip(plus, minus)):
+                y_seen[k].extend(abs(v) for v in (fp, fm) if math.isfinite(v))
+            block.append([(fp - fm) / (2 * step) for fp, fm in zip(plus, minus)])
+        blocks.append(block)
+    y_scale = [max(tiny, max(v) if v and max(v) > 0 else 1.0) for v in y_seen]
+    return [[block[j][k] * p_scale[parameters[j]] / y_scale[k] for j in range(len(parameters))]
+            for block in blocks for k in range(len(y_scale))]
+
+
 class DefaultVerificationRunner:
     def __init__(self, machine): self.machine = machine
 
@@ -1084,20 +1117,11 @@ class DefaultVerificationRunner:
                 excluded_certified_invariants=kernel.invariants,
             )
         else:
-            rows = []
-            for fraction in (0.25,0.5,0.75):
-                anchor = {p:graph.omega[p][0]+fraction*(graph.omega[p][1]-graph.omega[p][0]) for p in parameters}
-                columns = []
-                for parameter in parameters:
-                    lo,hi = graph.omega[parameter]
-                    step = min(sys.float_info.epsilon**(1/3)*max(1,abs(anchor[parameter])),(hi-lo)/8)
-                    if step <= 0: raise UnsupportedVerification("DEGENERATE_MECHANISM_DOMAIN")
-                    plus,_ = kernel.run({**anchor,parameter:anchor[parameter]+step})
-                    minus,_ = kernel.run({**anchor,parameter:anchor[parameter]-step})
-                    columns.append([(_point_value(f,{**plus,**kernel.formal["functional_controls"]})-
-                        _point_value(f,{**minus,**kernel.formal["functional_controls"]}))/(2*step)*
-                        max(1,abs(anchor[parameter]))/max(1,abs(_point_value(f,point))) for f in functionals])
-                rows.extend([list(row) for row in zip(*columns)])
+            def _evaluate_functionals(overrides):
+                run_point,_ = kernel.run(overrides)
+                return [_point_value(f,{**run_point,**kernel.formal["functional_controls"]}) for f in functionals]
+            rows = scale_invariant_sensitivity_rows(parameters,graph.omega,_evaluate_functionals,
+                [_point_value(f,point) for f in functionals])
             if not rows: raise UnsupportedVerification("MECHANISM_NOT_DECLARED")
             svd = json.loads(_native.py_compute_sensitivity_svd(rows))
             dead = tuple(parameters[i] for i in svd["dead_parameters"])

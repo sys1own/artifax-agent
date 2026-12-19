@@ -145,6 +145,19 @@ pub fn nsga2<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
     generations: usize,
     seed: u64,
 ) -> Vec<Evaluated> {
+    nsga2_seeded(eval, lo, hi, pop_size, generations, seed, &[])
+}
+
+/// NSGA-II whose initial population starts with `seeds` (clamped into the box) and is completed by a Latin hypercube.
+pub fn nsga2_seeded<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
+    eval: &mut F,
+    lo: &[f64],
+    hi: &[f64],
+    pop_size: usize,
+    generations: usize,
+    seed: u64,
+    seeds: &[Vec<f64>],
+) -> Vec<Evaluated> {
     let d = lo.len();
     let n = (pop_size.max(4) + 1) / 2 * 2;
     let mut rng = SplitMix64(seed);
@@ -153,7 +166,14 @@ pub fn nsga2<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
         let cv = if f.iter().any(|v| !v.is_finite()) || cv.is_nan() { f64::INFINITY } else { cv };
         Evaluated { x, f, cv, rank: 0, crowd: 0.0 }
     };
-    let mut pop: Vec<Evaluated> = latin_hypercube(&mut rng, lo, hi, n).into_iter().map(|x| mk(x, eval)).collect();
+    let mut init: Vec<Vec<f64>> = seeds
+        .iter()
+        .take(n / 2)
+        .map(|s| s.iter().enumerate().map(|(j, v)| v.clamp(lo[j], hi[j])).collect())
+        .collect();
+    let rest = n - init.len();
+    init.extend(latin_hypercube(&mut rng, lo, hi, rest));
+    let mut pop: Vec<Evaluated> = init.into_iter().map(|x| mk(x, eval)).collect();
     for front in non_dominated_sort(&mut pop) {
         crowding(&mut pop, &front);
     }
@@ -221,6 +241,168 @@ pub fn nsga2<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
         }
     }
     pop
+}
+
+/// Box centre, the all-low / all-high corners and (for up to 4 variables) every other corner: the extremes of a
+/// smooth monotone trade-off sit on the box boundary, where an unseeded random population rarely lands.
+pub fn boundary_seeds(lo: &[f64], hi: &[f64]) -> Vec<Vec<f64>> {
+    let d = lo.len();
+    let mut out: Vec<Vec<f64>> = vec![lo.iter().zip(hi).map(|(l, h)| 0.5 * (l + h)).collect()];
+    if d == 0 {
+        return out;
+    }
+    if d <= 4 {
+        for mask in 0..(1usize << d) {
+            out.push((0..d).map(|j| if mask >> j & 1 == 1 { hi[j] } else { lo[j] }).collect());
+        }
+    } else {
+        out.push(lo.to_vec());
+        out.push(hi.to_vec());
+        for j in 0..d {
+            let mut a: Vec<f64> = lo.iter().zip(hi).map(|(l, h)| 0.5 * (l + h)).collect();
+            let mut b = a.clone();
+            a[j] = lo[j];
+            b[j] = hi[j];
+            out.push(a);
+            out.push(b);
+        }
+    }
+    out
+}
+
+/// Multi-objective optimiser used by the simulator: boundary-seeded NSGA-II, an archive of every feasible point it
+/// evaluates, and a deterministic Tchebycheff scalarised Nelder-Mead polish of the archive's non-dominated set. The polish
+/// closes the gap a fixed-size population leaves along an active constraint boundary. Single-objective problems skip it
+/// (the caller refines those directly).
+pub fn nsga2_polished<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
+    eval: &mut F,
+    lo: &[f64],
+    hi: &[f64],
+    pop_size: usize,
+    generations: usize,
+    seed: u64,
+) -> Vec<Evaluated> {
+    let archive: std::cell::RefCell<Vec<Evaluated>> = std::cell::RefCell::new(Vec::new());
+    let mut rec = |x: &[f64]| {
+        let (f, cv) = eval(x);
+        if cv == 0.0 && f.iter().all(|v| v.is_finite()) {
+            let mut a = archive.borrow_mut();
+            a.push(Evaluated { x: x.to_vec(), f: f.clone(), cv, rank: 0, crowd: 0.0 });
+            if a.len() > 4096 {
+                let kept = pareto_front(&a);
+                *a = kept;
+            }
+        }
+        (f, cv)
+    };
+    let seeds = boundary_seeds(lo, hi);
+    let mut pop = nsga2_seeded(&mut rec, lo, hi, pop_size, generations, seed, &seeds);
+    let m = pop.first().map(|e| e.f.len()).unwrap_or(0);
+    if m >= 2 && generations > 0 {
+        let weights = tchebycheff_weights(m);
+        for _round in 0..2 {
+            let front = pareto_front(&archive.borrow());
+            if front.len() < 2 {
+                break;
+            }
+            let ideal: Vec<f64> = (0..m).map(|k| front.iter().map(|e| e.f[k]).fold(f64::INFINITY, f64::min)).collect();
+            let nadir: Vec<f64> = (0..m).map(|k| front.iter().map(|e| e.f[k]).fold(f64::NEG_INFINITY, f64::max)).collect();
+            let span: Vec<f64> = (0..m).map(|k| (nadir[k] - ideal[k]).abs().max(1e-300)).collect();
+            for w in &weights {
+                let scal = |f: &[f64]| -> f64 {
+                    let mut worst = f64::NEG_INFINITY;
+                    let mut sum = 0.0;
+                    for k in 0..m {
+                        let t = (f[k] - ideal[k]) / span[k];
+                        worst = worst.max(w[k] * t);
+                        sum += t;
+                    }
+                    worst + 1e-3 * sum
+                };
+                let start = front
+                    .iter()
+                    .min_by(|a, b| scal(&a.f).partial_cmp(&scal(&b.f)).unwrap_or(std::cmp::Ordering::Equal))
+                    .cloned();
+                if let Some(s0) = start {
+                    let mut obj = |x: &[f64]| {
+                        let (f, cv) = rec(x);
+                        if cv > 0.0 || f.iter().any(|v| !v.is_finite()) { f64::INFINITY } else { scal(&f) }
+                    };
+                    let _ = nelder_mead(&mut obj, &s0.x, lo, hi, 160);
+                }
+            }
+        }
+    }
+    let front = pareto_front(&archive.into_inner());
+    pop.extend(thin_front(front, FRONT_CAP));
+    pop
+}
+
+/// Maximum number of archive points returned alongside the final population.
+pub const FRONT_CAP: usize = 96;
+
+/// Deterministic farthest-point thinning in normalised objective space: keeps each objective's extreme and spreads the
+/// rest evenly, so a dense archive front collapses to `cap` points with a negligible hypervolume loss.
+pub fn thin_front(front: Vec<Evaluated>, cap: usize) -> Vec<Evaluated> {
+    if front.len() <= cap || front.is_empty() {
+        return front;
+    }
+    let m = front[0].f.len();
+    let lo: Vec<f64> = (0..m).map(|k| front.iter().map(|e| e.f[k]).fold(f64::INFINITY, f64::min)).collect();
+    let hi: Vec<f64> = (0..m).map(|k| front.iter().map(|e| e.f[k]).fold(f64::NEG_INFINITY, f64::max)).collect();
+    let norm = |e: &Evaluated, k: usize| (e.f[k] - lo[k]) / (hi[k] - lo[k]).abs().max(1e-300);
+    let dist = |a: usize, b: usize| -> f64 { (0..m).map(|k| (norm(&front[a], k) - norm(&front[b], k)).powi(2)).sum::<f64>() };
+    let mut chosen: Vec<usize> = Vec::with_capacity(cap);
+    for k in 0..m {
+        let i = (0..front.len())
+            .min_by(|&a, &b| front[a].f[k].partial_cmp(&front[b].f[k]).unwrap_or(std::cmp::Ordering::Equal))
+            .unwrap_or(0);
+        if !chosen.contains(&i) {
+            chosen.push(i);
+        }
+    }
+    let mut nearest: Vec<f64> = (0..front.len()).map(|i| chosen.iter().map(|&c| dist(i, c)).fold(f64::INFINITY, f64::min)).collect();
+    while chosen.len() < cap {
+        let (mut best, mut bd) = (0usize, -1.0f64);
+        for (i, d) in nearest.iter().enumerate() {
+            if *d > bd {
+                bd = *d;
+                best = i;
+            }
+        }
+        if bd <= 0.0 {
+            break;
+        }
+        chosen.push(best);
+        for i in 0..front.len() {
+            nearest[i] = nearest[i].min(dist(i, best));
+        }
+    }
+    chosen.sort_unstable();
+    chosen.into_iter().map(|i| front[i].clone()).collect()
+}
+
+/// Evenly spread positive weight vectors on the simplex (the extreme-objective corners included).
+fn tchebycheff_weights(m: usize) -> Vec<Vec<f64>> {
+    let mut out: Vec<Vec<f64>> = Vec::new();
+    if m == 2 {
+        for i in 0..=10 {
+            let a = i as f64 / 10.0;
+            out.push(vec![(a).max(0.02), (1.0 - a).max(0.02)]);
+        }
+    } else {
+        let steps = 4usize;
+        for i in 0..=steps {
+            for j in 0..=(steps - i) {
+                let mut w = vec![0.02f64; m];
+                w[0] = (i as f64 / steps as f64).max(0.02);
+                w[1] = (j as f64 / steps as f64).max(0.02);
+                w[2] = ((steps - i - j) as f64 / steps as f64).max(0.02);
+                out.push(w);
+            }
+        }
+    }
+    out
 }
 
 /// Non-dominated feasible subset, sorted lexicographically by objective vector.
@@ -497,5 +679,43 @@ mod tests {
         assert!(v < 1e-8 && (x[0] - 1.0).abs() < 1e-3);
         let (x2, v2) = lbfgs_box(&mut rosen, &[-1.2, 1.0], &[-2.0, -2.0], &[2.0, 2.0], 500);
         assert!(v2 < 1e-6 && (x2[1] - 1.0).abs() < 1e-2, "{v2} {x2:?}");
+    }
+
+    /// A smooth 3-variable, 2-objective, constrained problem of the complexity of a vehicle-hull sweep
+    /// (minimise mass, maximise range, power budget): the production settings must reach >= 99 % of the
+    /// brute-force hypervolume.
+    fn hull_like(x: &[f64]) -> (Vec<f64>, f64) {
+        let (v, d, l) = (x[0], x[1], x[2]);
+        let mass = 8.0 + 3.2 * l * d * d + 1.4 * v * v + 0.9 * l;
+        let power = 18.0 * v * v * v * (0.4 + 0.8 * d * d / l.sqrt()) + 12.0 * v;
+        let range = 4.0e5 * (0.6 * d * l.sqrt()) / (power / 100.0 + 0.3 * v) * (1.0 - 0.08 * mass / 40.0);
+        (vec![mass, -range], (power - 90.0).max(0.0))
+    }
+
+    #[test]
+    fn moo_hv_matches_brute_force_on_smooth_3var_problem() {
+        let (lo, hi) = ([1.2, 0.15, 1.0], [4.5, 0.45, 3.0]);
+        let reference = [60.0, 0.0];
+        // brute force over a fine grid
+        let n = 60usize;
+        let mut cloud: Vec<Vec<f64>> = Vec::new();
+        for i in 0..n { for j in 0..n { for k in 0..n {
+            let x = [lo[0] + (hi[0] - lo[0]) * i as f64 / (n - 1) as f64,
+                     lo[1] + (hi[1] - lo[1]) * j as f64 / (n - 1) as f64,
+                     lo[2] + (hi[2] - lo[2]) * k as f64 / (n - 1) as f64];
+            let (f, cv) = hull_like(&x);
+            if cv == 0.0 { cloud.push(f); }
+        }}}
+        let brute = hypervolume(&cloud, &reference).unwrap();
+        // every seed, not one lucky one: the polish must make the result seed-robust
+        for seed in [1u64, 2, 3, 20260101] {
+            let mut f = hull_like;
+            let pop = nsga2_polished(&mut f, &lo, &hi, 32, 25, seed);
+            let front: Vec<Vec<f64>> = pareto_front(&pop).iter().map(|e| e.f.clone()).collect();
+            let ratio = hypervolume(&front, &reference).unwrap() / brute;
+            assert!(ratio >= 0.99, "seed {seed}: hv ratio {ratio}");
+            assert!(ratio <= 1.01, "seed {seed}: cannot beat the brute-force grid by more than its resolution: {ratio}");
+            assert!(front.len() <= 2 * FRONT_CAP, "seed {seed}: front stays bounded ({})", front.len());
+        }
     }
 }

@@ -169,7 +169,7 @@ def _revise_lock(ws: Path, db: Any, run_id: str, agent: Any, goal: str, parent_s
 
     def _check(delta: TaskSpecDelta) -> str | None:
         try:
-            child = apply_delta(parent, delta)
+            child = apply_delta(parent, delta, directive)
             draft_to_task_spec(child, directive, physics_profile=profile, epistemic_scope=epistemic_scope,
                                shbt_pack_blake3=shbt_pack_digest)
         except ConfigError as exc:
@@ -189,7 +189,7 @@ def _revise_lock(ws: Path, db: Any, run_id: str, agent: Any, goal: str, parent_s
                                               "objectives": [o.objective_id for o in parent.objectives],
                                               "constraints": [c.constraint_id for c in parent.constraints]}},
                               validate=_check)
-    child = apply_delta(parent, delta)
+    child = apply_delta(parent, delta, directive)
     changes = changes_vs_parent(parent, child)
     web = ws / ART / "web"
     web.mkdir(parents=True, exist_ok=True)

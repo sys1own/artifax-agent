@@ -106,8 +106,40 @@ def _z3_proof(ir: SystemModelIR | None, task: TaskSpec, timeout_ms: int) -> Infe
             reals[name] = z3.Real(name)
         return reals[name]
 
+    side_bounds: list[Any] = []  # interval facts of constant-argument calls, conjoined into the assertion that uses them
+
+    def const_call(n: dict) -> Any | None:
+        """`ln(2)`, `exp(1)`, `sqrt(2)`: a call whose arguments are all constants has one real value that QF_NRA cannot state
+        exactly. It is over-approximated by a fresh real confined to a 1e-12 relative interval around the float64 value
+        (sound: a proof of UNSAT for the larger set is a proof for the exact one)."""
+        from ..composition.rhs_expr import RhsError, eval_rhs_ast
+
+        def only_consts(m: dict) -> bool:
+            kk = m.get("kind")
+            return kk == "const" or (kk == "call" and all(only_consts(a) for a in m.get("args") or ())) or \
+                (kk == "unary" and only_consts(m["arg"])) or \
+                (kk == "binary" and only_consts(m["lhs"]) and only_consts(m["rhs"]))
+
+        if not only_consts(n):
+            return None
+        try:
+            v = float(eval_rhs_ast(n, {}))
+        except (RhsError, ValueError, ZeroDivisionError, OverflowError, KeyError):
+            return None
+        if not math.isfinite(v):
+            return None
+        x = z3.Real(f"kconst_{len(side_bounds)}")
+        slack = 1e-12 * max(abs(v), 1e-300)
+        side_bounds.append(z3.And(x >= z3.RealVal(repr(v - slack)), x <= z3.RealVal(repr(v + slack))))
+        return x
+
     def tr(n: dict, env: dict[str, Any]):
         k = n.get("kind")
+        if k == "call":
+            c = const_call(n)
+            if c is not None:
+                return c
+            raise _NotBoundable("call")
         if k == "const":
             return z3.RealVal(f"{n['num']}/{n.get('den', '1')}")
         if k == "sym":
@@ -170,12 +202,13 @@ def _z3_proof(ir: SystemModelIR | None, task: TaskSpec, timeout_ms: int) -> Infe
         for e in outs:
             env[e["target"]] = var(f"{c.component_id}.{e['target']}")
         for e in outs:
+            side_bounds.clear()
             try:
                 rhs = tr(e["expr"], env)
             except (_NotBoundable, KeyError, ZeroDivisionError):
                 continue  # this law has no QF_NRA encoding: its output stays free (sound)
             label = f"law:{c.component_id}.{e['target']}"
-            tracked.append((label, var(f"{c.component_id}.{e['target']}") == rhs,
+            tracked.append((label, z3.And(var(f"{c.component_id}.{e['target']}") == rhs, *side_bounds),
                             f"{c.component_id}.{e['target']} = {render_expr(expr_of(e['expr']))}"))
             law_runs[label] = c.provenance.vault_run_id
         for p in c.ports:  # certified validity box of every bounded input is part of the law
@@ -216,10 +249,46 @@ def _z3_proof(ir: SystemModelIR | None, task: TaskSpec, timeout_ms: int) -> Infe
                 if len(cands) != 1:
                     return None
                 env[sym] = var(f"{cands[0][0]}.{cands[0][1]}")
+        side_bounds.clear()
         try:
-            return tr(rhs_ast(k.rhs_expr), env)
+            term = tr(rhs_ast(k.rhs_expr), env)
         except (_NotBoundable, ZeroDivisionError, RhsError):
             return None
+        return None if side_bounds else term  # a constant-call interval fact is not carried by the comparison: omit (sound)
+
+    # --- v1.6 L1: a locked `definition_expr` of a metric no component produces (`E_reset = P_vis / f_bit`) is a fact of the sealed
+    # TaskSpec. It is asserted over the symbols that DO resolve (design variables, locked constants, the output of exactly one
+    # admitted component); a symbol that is unresolved or sits behind a non-algebraic law omits the definition (sound: fewer
+    # assertions can only lose a proof). A proof that rests on it still needs the admitted law that defines the dependency
+    # (`law:` label), so the certificate stays CERTIFIED_LAWS with a non-empty `law_vault_runs`.
+    from ..composition.rhs_expr import rhs_symbols as _rhs_symbols
+
+    produced_ports = {p.name for c in comps for p in c.ports}
+    metric_used = {f"metric.{k.metric_port}" for k in task.constraints if k.constraint_id not in srcs}
+    defined: set[str] = set()
+    for spec in (*task.constraints, *task.objectives):
+        expr = getattr(spec, "definition_expr", None)
+        port = str(spec.metric_port)
+        if not expr or port in defined or port in produced_ports or f"metric.{port}" not in metric_used:
+            continue
+        env_d: dict[str, Any] = {}
+        side_bounds.clear()
+        try:
+            for sym in _rhs_symbols(expr):
+                if sym in dv_names:
+                    env_d[sym] = var(f"design.{sym}")
+                elif sym in task.global_constants:
+                    env_d[sym] = z3.RealVal(repr(float(task.global_constants[sym][0])))
+                else:
+                    cands = _metric_sources(sym, comps, None)
+                    if len(cands) != 1:
+                        raise _NotBoundable(sym)
+                    env_d[sym] = var(f"{cands[0][0]}.{cands[0][1]}")
+            rhs_d = tr(rhs_ast(expr), env_d)
+        except (_NotBoundable, ZeroDivisionError, RhsError, KeyError):
+            continue
+        defined.add(port)
+        tracked.append((f"definition:{port}", z3.And(var(f"metric.{port}") == rhs_d, *side_bounds), f"{port} = {expr}"))
 
     cons: list[tuple[str, Any, str]] = []
     for k in task.constraints:

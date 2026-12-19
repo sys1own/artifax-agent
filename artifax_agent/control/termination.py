@@ -10,7 +10,9 @@ itself the moment any pre-flight reservation or cycle/wall-clock check is denied
                                       (a) a Falsum-certified bound closes the relative optimality gap <= tol, or
                                       (b) over W complete-closure cycles the relative hypervolume gain stays below eps
                                       with no unexamined Tier-4 upgrade left; both require every locked objective to
-                                      carry a value on the certified front (full objective coverage)
+                                      carry a value on the certified front (full objective coverage) and (v1.5) that the
+                                      certified region covers the constraint-feasible part of the declared design box:
+                                      a front certified over a sliver of the box is not a converged Pareto set
   STALLED_CIRCUIT_BREAKER             5 consecutive zero-progress cycles, or 3 duplicate fingerprints in 6 cycles
 """
 from __future__ import annotations
@@ -43,6 +45,8 @@ class TerminationState:
     no_progress_streak: int = 0
     duplicate_cycles: Sequence[int] = ()  # cycle ids that produced a duplicate fingerprint
     current_cycle: int = 0
+    coverage_ok: bool = True  # v1.5: nothing constraint-feasible lies outside the certified region (sim.coverage)
+    coverage_note: str = ""
 
 
 def _best(front: Sequence[Mapping[str, Any]], objective_id: str, direction: str) -> float | None:
@@ -85,7 +89,7 @@ def evaluate_termination(s: TerminationState) -> tuple[str | None, str]:
         # P1-5: convergence needs every locked objective bound to a certified output with a value on the front; a model
         # whose front carries `Objectives: {}` (or a subset) is incomplete, never "converged"
         covered = all(_best(s.front, o.objective_id, o.direction) is not None for o in objs)
-        if s.dominating_alerts == 0 and covered:
+        if s.dominating_alerts == 0 and covered and s.coverage_ok:
             gaps = []
             for o in objs:
                 b, u = _best(s.front, o.objective_id, o.direction), s.certified_bounds.get(o.objective_id)

@@ -66,7 +66,7 @@ fn optimize(sys: &System, req: &Value) -> Value {
         }
         (f, cv)
     };
-    let mut final_pop = optimizer::nsga2(&mut eval, &lo, &hi, pop, gens, seed);
+    let mut final_pop = optimizer::nsga2_polished(&mut eval, &lo, &hi, pop, gens, seed);
     // single-objective local refinement (Nelder-Mead then projected L-BFGS) from the best certified point
     if sys.spec.objectives.len() == 1 {
         if let Some(best) = optimizer::pareto_front(&final_pop).first().cloned() {

@@ -352,6 +352,8 @@
     pendingDraft: null,
     inspectorId: null,
     inspectorTab: 'dossier',
+    inspectorLoadSeq: 0,
+    startInFlight: false,
     inspectorOpener: null,
     activeStreams: {},
     seenEids: {},
@@ -1237,7 +1239,53 @@
     scrollFeed();
   }
 
+  // v1.4 P2: a new project is two requests (create, then run). Failing between them used to leave an orphaned DRAFT
+  // project, lose the user's directive and (double click / Enter) create a second one. The create and run calls carry
+  // Idempotency-Keys so a retry is safe, a transient network or rate-limit failure is retried, and a project whose run could
+  // not start is rolled back (soft-deleted) instead of lingering as "Not started".
+  function newIdemKey() {
+    var a = new Uint8Array(12);
+    (window.crypto || window.msCrypto).getRandomValues(a);
+    return 'ui-' + Array.prototype.map.call(a, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+
+  async function startNewProject(displayName, physicsProfile, runBody) {
+    var proj = await api('/api/v1/projects', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': newIdemKey() },
+      body: { display_name: displayName, physics_profile: physicsProfile }
+    });
+    var runKey = newIdemKey();
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await api('/api/v1/projects/' + encodeURIComponent(proj.project_id) + '/run', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': runKey },
+          body: runBody
+        });
+        return proj;
+      } catch (err) {
+        var transient = !err.status || err.status === 429 || err.status === 502 || err.status === 503;
+        if (transient && attempt < 2) {
+          await new Promise(function (r) { setTimeout(r, 600 * (attempt + 1)); });
+          continue;
+        }
+        try {
+          await api('/api/v1/projects/' + encodeURIComponent(proj.project_id) + '?confirm=' + encodeURIComponent(proj.project_id),
+            { method: 'DELETE' });
+          err.rolledBackProject = proj.project_id;
+        } catch (_e) { /* a run that did start cannot be deleted (409 PROJECT_BUSY): keep it */ }
+        throw err;
+      }
+    }
+  }
+
   async function runFromProposal(prop) {
+    if (state.startInFlight) {
+      showToast('A run is already being started.', 'warn');
+      return;
+    }
+    state.startInFlight = true;
     var mode = prop.task_spec_draft ? 'task_spec_draft' : 'goal';
     var payload = {
       directive: prop.directive_text,
@@ -1259,21 +1307,16 @@
         ensureRunCard(rev.child_project_id);
         startStream(rev.child_project_id);
       } else {
-        var proj = await api('/api/v1/projects', {
-          method: 'POST',
-          body: { display_name: prop.summary.task_id_hint, physics_profile: payload.physics_profile }
-        });
-        await api('/api/v1/projects/' + encodeURIComponent(proj.project_id) + '/run', {
-          method: 'POST',
-          body: payload
-        });
+        var proj = await startNewProject(prop.summary.task_id_hint, payload.physics_profile, payload);
         await refreshProjects();
         setTag(proj.project_id);
         ensureRunCard(proj.project_id);
         startStream(proj.project_id);
       }
     } catch (err) {
-      addMessage('error', err.message);
+      addMessage('error', err.message + (err.rolledBackProject ? ' (the unstarted project was removed; nothing was run)' : ''));
+    } finally {
+      state.startInFlight = false;
     }
   }
 
@@ -1420,6 +1463,11 @@
       return;
     }
 
+    if (state.startInFlight) {
+      showToast('A run is already being started.', 'warn');
+      return;
+    }
+    state.startInFlight = true;
     var mode = state.pendingDraft ? 'task_spec_draft' : 'goal';
     var draftToSend = state.pendingDraft;
     state.pendingDraft = null;
@@ -1449,21 +1497,21 @@
         startStream(rev.child_project_id);
       } else {
         var displayName = text.slice(0, 60);
-        var proj = await api('/api/v1/projects', {
-          method: 'POST',
-          body: { display_name: displayName, physics_profile: state.physicsProfile }
-        });
-        await api('/api/v1/projects/' + encodeURIComponent(proj.project_id) + '/run', {
-          method: 'POST',
-          body: body
-        });
+        var proj = await startNewProject(displayName, state.physicsProfile, body);
         await refreshProjects();
         setTag(proj.project_id);
         ensureRunCard(proj.project_id);
         startStream(proj.project_id);
       }
     } catch (err) {
-      addMessage('error', err.message);
+      addMessage('error', err.message + (err.rolledBackProject ? ' (the unstarted project was removed; nothing was run)' : ''));
+      if (err.rolledBackProject || !err.status) {  // keep the user's work: put the directive and draft back
+        if (!$('directive').value) $('directive').value = text;
+        if (draftToSend && !state.pendingDraft) state.pendingDraft = draftToSend;
+        updateComposerState();
+      }
+    } finally {
+      state.startInFlight = false;
     }
   }
 
@@ -1522,10 +1570,15 @@
 
   async function loadInspectorTab(projectId, tab) {
     var body = $('insp-body');
+    // v1.4 M1: responses can arrive out of order (Audit is slower than Pareto). Every load takes a monotonic token and a
+    // response that is no longer the latest request never touches the body, so the selected tab and its body agree.
+    var seq = state.inspectorLoadSeq = (state.inspectorLoadSeq || 0) + 1;
+    var stale = function () { return seq !== state.inspectorLoadSeq; };
     body.textContent = 'Loading…';
     try {
       if (tab === 'dossier') {
         var doc = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/dossier');
+        if (stale()) return;
         body.innerHTML = '';
         var wrap = document.createElement('div');
         wrap.className = 'md';
@@ -1534,9 +1587,11 @@
         body.appendChild(wrap);
       } else if (tab === 'spec') {
         var sp = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/spec');
+        if (stale()) return;
         renderSpecTab(body, projectId, sp);
       } else if (tab === 'progress') {
         var pl = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/progress-log');
+        if (stale()) return;
         body.innerHTML = '';
         var pwrap = document.createElement('div');
         pwrap.className = 'md';
@@ -1545,13 +1600,17 @@
         body.appendChild(pwrap);
       } else if (tab === 'pareto') {
         var par = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/pareto');
+        if (stale()) return;
         renderParetoTab(body, projectId, par);
       } else if (tab === 'audit') {
         var au = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/audit');
+        if (stale()) return;
         var det = await api('/api/v1/projects/' + encodeURIComponent(projectId));
+        if (stale()) return;
         renderAuditTab(body, projectId, au, det);
       }
     } catch (err) {
+      if (stale()) return;
       body.textContent = 'Error: ' + err.message;
     }
   }

@@ -8,7 +8,7 @@ from typing import Any, Iterable
 from ..schemas.errors import ConfigError
 
 __all__ = ["q7", "draft_to_task_spec", "validate_symbolic_constraints", "case_collisions", "check_numeric_fidelity",
-           "FRACTIONAL_DIMENSION_HINT"]
+           "check_variable_bound_fidelity", "undefined_symbols", "check_symbol_completeness", "FRACTIONAL_DIMENSION_HINT"]
 
 FRACTIONAL_DIMENSION_HINT = (
     "exact rational SI exponents (for example kg^(1/2)*m^(-1)) are supported; write fractional powers in unit labels "
@@ -38,6 +38,71 @@ def validate_symbolic_constraints(task: Any) -> None:
         raise ConfigError(exc.code, exc.message) from exc
 
 
+# ------------------------------------------------------------------------- v1.6 R2: symbol-completeness gate at INIT_LOCK
+_BARE_SYMBOL_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*$")
+
+
+def undefined_symbols(task: Any) -> dict[str, list[str]]:
+    """`{where: [symbols]}` of every symbol a locked governing equation or `definition_expr` uses that nothing in the lock
+    declares: not a design variable, a locked constant, a built-in constant, the `metric_port` of an objective or constraint,
+    nor the bare left- or right-hand symbol of a governing equation (`R_s = rho * L / A` defines `R_s`).
+
+    A balance that leaves `rho_Tb` or `A_s` undefined can never be encoded: the reasoning model has no value to bind, the
+    deterministic implicit-balance route has an undefined symbol, and every attempt burns a cycle (v1.5 R2: one of five V-T3
+    locks). The lock is the only place it can be repaired, because only the lock may invent or declare a locked quantity.
+    `rhs_expr` is deliberately outside this gate: its symbols may legitimately be outputs of components that do not exist yet
+    (they stay open B1 metrics until a component produces them)."""
+    from hypo_verify.ir.function_registry import BUILTIN_CONSTANTS
+    from ..composition.rhs_expr import RhsError, rhs_symbols
+
+    declared: set[str] = set(BUILTIN_CONSTANTS)
+    declared |= {d.name for d in task.design_variables}
+    declared |= set(task.global_constants)
+    for item in (*task.objectives, *task.constraints):
+        port = str(item.metric_port)
+        declared.add(port)
+        declared.add(port.rsplit(".", 1)[-1])
+    eqs = list(getattr(task, "governing_equations", ()) or ())
+    for eq in eqs:
+        for side in (eq.lhs_expr, eq.rhs_expr):
+            m = _BARE_SYMBOL_RE.match(side or "")
+            if m:
+                declared.add(m.group(1))
+    out: dict[str, list[str]] = {}
+
+    def scan(where: str, text: str | None) -> None:
+        if not text:
+            return
+        try:
+            missing = sorted(s for s in rhs_symbols(text) if s not in declared)
+        except RhsError:
+            return  # a parse defect is reported by validate_symbolic_constraints
+        if missing:
+            out[where] = missing
+
+    for eq in eqs:
+        scan(f"governing equation {eq.equation_id}", f"({eq.lhs_expr}) - ({eq.rhs_expr})")
+    for o in task.objectives:
+        scan(f"objective {o.objective_id} definition_expr", getattr(o, "definition_expr", None))
+    for k in task.constraints:
+        scan(f"constraint {k.constraint_id} definition_expr", getattr(k, "definition_expr", None))
+    return out
+
+
+def check_symbol_completeness(task: Any) -> None:
+    """Raise `TASK_UNDEFINED_SYMBOL` naming every undeclared symbol (see `undefined_symbols`)."""
+    missing = undefined_symbols(task)
+    if not missing:
+        return
+    detail = "; ".join(f"{where}: {', '.join(syms)}" for where, syms in list(missing.items())[:6])
+    names = sorted({s for syms in missing.values() for s in syms})
+    raise ConfigError(
+        "TASK_UNDEFINED_SYMBOL",
+        f"symbols with no definition in the lock ({detail}). Declare each of {', '.join(names[:8])} as a design variable, a "
+        "global constant (with its value and unit), or define it by its own governing equation `symbol = expression` over "
+        "declared symbols; never leave a physical property or geometry symbol undefined")
+
+
 def case_collisions(names: Iterable[str]) -> list[tuple[str, str]]:
     """Pairs of distinct identifiers that differ only by letter case (the verifier's alias-collision rule: `W`/`w`)."""
     seen: dict[str, str] = {}
@@ -49,6 +114,21 @@ def case_collisions(names: Iterable[str]) -> list[tuple[str, str]]:
         else:
             seen.setdefault(k, n)
     return out
+
+
+_FALSUM_SYMBOL_MAX = 32  # `LockedConstantAnnotation.symbol` pattern `^[A-Za-z][A-Za-z0-9_]{0,31}$` (schemas/falsum_envelope.py)
+
+
+def _check_symbol_length(draft: Any) -> None:
+    """Reject a constant / design-variable name the verifier envelope cannot carry (> 32 characters) at INIT_LOCK, where Call 2
+    can still shorten it, instead of letting every later cycle die with `FALSUM_INPUT_REJECTED`."""
+    names = [d.name for d in draft.design_variables] + [c.name for c in draft.global_constants]
+    long = sorted({n for n in names if len(n) > _FALSUM_SYMBOL_MAX})
+    if long:
+        raise ConfigError("TASK_SYMBOL_TOO_LONG",
+                          f"identifiers longer than {_FALSUM_SYMBOL_MAX} characters cannot be passed to the verifier "
+                          f"({', '.join(long[:4])}); rename them to at most {_FALSUM_SYMBOL_MAX} characters "
+                          "(for example beta_R instead of resistance_temperature_coefficient)")
 
 
 def _check_case_uniqueness(draft: Any) -> None:
@@ -67,13 +147,37 @@ _NUM = r"(?<![A-Za-z_0-9.])(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
 _FRACTION_RE = re.compile(_NUM + r"\s*/\s*(\d+(?:\.\d+)?)(?![A-Za-z_0-9(])")
 _NUMBER_RE = re.compile(_NUM + r"(?:\s*([A-Za-z\u00b0%][A-Za-z0-9_/^*.\-]{0,14}))?")
 _TIME_AND_ANGLE = (60.0, 3600.0, 86400.0, math.pi / 180.0, 180.0 / math.pi)
+# a LaTeX-style scientific literal states ONE number: `2.5 \\times 10^{-7}`, `2.5\\cdot10^{-7}`, `2.5 x 10^-7`, `2.5 * 10^{-7}`
+_SCI_RE = re.compile(r"(?<![A-Za-z_0-9.])(\d+(?:\.\d+)?)\s*(?:\\times|\\cdot|\u00d7|\u22c5|\*|x)\s*10\s*\^\s*\{?\s*([+-]?\d+)\s*\}?")
+# a unit typeset as a LaTeX text group right after a number: `0.25\\ \\text{mW}`, `0.39\\,\\mathrm{pm}`
+_TEXT_UNIT_RE = re.compile(r"(?<![A-Za-z_0-9.])(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(?:\\[ ,;:!]|~|\s)*"
+                           r"\\(?:text|mathrm|textrm|rm)\s*\{\s*([A-Za-z\u00b0%\u00b5\u03bc][A-Za-z0-9_/^*.\-]{0,14})\s*\}")
+# an exponent such as `K^{5/4}`, `K^(-5/4)` or `s^-1/2` is a power of a unit, never a value stated by the goal
+_EXPONENT_CONTEXT_RE = re.compile(r"\^\s*[({]?\s*[+-]?\s*$")
+
+
+def _normalize_scientific_notation(text: str) -> str:
+    """Collapse `a x 10^b` literals to the single number `aeb` so the scan sees one value instead of `2.5` and `10`."""
+    return _SCI_RE.sub(lambda m: f"{m.group(1)}e{int(m.group(2))}", text)
+
+
+def _normalize_text_units(text: str) -> str:
+    """Flatten `number \\text{unit}` to `number unit` so the unit-scale rule applies to the figure."""
+    return _TEXT_UNIT_RE.sub(lambda m: f"{m.group(1)} {m.group(2)}", text)
 
 
 def _draft_numbers(draft: Any) -> list[float]:
     vals: list[float] = []
     for d in draft.design_variables:
         vals += [d.lo, d.hi]
+        sc = _unit_factor(getattr(d, "unit_expr", None))  # v1.6: a bound locked in `mm` also states its SI value (a goal written in `m`)
+        if sc not in (None, 0.0, 1.0):
+            vals += [d.lo * sc, d.hi * sc]
     vals += [c.value for c in draft.global_constants]
+    for c in draft.global_constants:
+        sc = _unit_factor(getattr(c, "unit_expr", None))
+        if sc not in (None, 0.0, 1.0):
+            vals.append(c.value * sc)
     for o in draft.objectives:
         vals += [v for v in (o.target_value, o.hypervolume_ref) if v is not None]
         for m in re.finditer(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", getattr(o, "definition_expr", None) or ""):
@@ -114,6 +218,7 @@ def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
     # a figure the lock keeps in its own sealed regime text ("... at 20 km") is stated, not dropped
     have += [abs(float(x)) for x in re.findall(r"\d+(?:\.\d+)?", getattr(draft, "physical_regime", "") or "")]
     text = "\n".join(re.sub(r"^\s*\(?\d+[.)]\s", "", ln) for ln in goal_text.splitlines())
+    text = _normalize_text_units(_normalize_scientific_notation(text))
 
     def preserved(g: float, unit: str | None) -> bool:
         if g == 0.0:
@@ -130,8 +235,7 @@ def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
     problems: list[str] = []
     consumed: list[tuple[int, int]] = []
     for m in _FRACTION_RE.finditer(text):
-        prefix = text[max(0, m.start() - 3):m.start()]
-        if "^(" in prefix or "^" in prefix[-1:]:
+        if _EXPONENT_CONTEXT_RE.search(text[max(0, m.start() - 6):m.start()]):
             consumed.append(m.span())
             continue
         a, b = float(m.group(1)), float(m.group(2))
@@ -139,7 +243,7 @@ def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
         if b != 0 and not preserved(a / b, None):
             problems.append(f"{m.group(0).strip()} (= {a / b:.6g})")
     for m in _NUMBER_RE.finditer(text):
-        if any(s <= m.start() < e for s, e in consumed):
+        if any(s <= m.start() < e for s, e in consumed) or _EXPONENT_CONTEXT_RE.search(text[max(0, m.start() - 6):m.start()]):
             continue
         raw, unit = m.group(1), (m.group(2) or "").rstrip(".,;:-/^*") or None
         g = float(raw)
@@ -149,7 +253,96 @@ def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
         if not preserved(g, unit):
             problems.append(raw + (f" {unit}" if unit and _unit_factor(unit) is not None else ""))
     uniq = list(dict.fromkeys(problems))
-    return uniq[:6]
+    return (uniq + check_variable_bound_fidelity(draft, goal_text))[:6]
+
+
+# ---------------------------------------------------------------------------------- v1.6 N1: binding-aware bound fidelity
+_B_NUM = r"([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+_B_UNIT = r"(?:[ \t]*([A-Za-z\u00b0%\u00b5\u03bc][A-Za-z0-9_/^*.\-]{0,14}))?"
+_B_SYM = r"(?<![A-Za-z0-9_.])([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*)"
+_B_OPEN, _B_CLOSE = r"[\[(]", r"[\])]"
+_BOUND_INTERVAL_RE = re.compile(
+    _B_SYM + r"\s+in\s+" + _B_OPEN + r"\s*" + _B_NUM + _B_UNIT + r"\s*[,;]\s*" + _B_NUM + _B_UNIT + r"\s*" + _B_CLOSE + _B_UNIT)
+_BOUND_BETWEEN_RE = re.compile(
+    _B_SYM + r"\s+(?:between|from)\s+" + _B_NUM + _B_UNIT + r"\s+(?:and|to)\s+" + _B_NUM + _B_UNIT)
+_BOUND_CHAIN_RE = re.compile(
+    _B_NUM + _B_UNIT + r"\s*<=?\s*" + _B_SYM + r"\s*<=?\s*" + _B_NUM + _B_UNIT)
+_LATEX_REL = (("\\leqslant", "<="), ("\\leq", "<="), ("\\le", "<="), ("\u2264", "<="),
+              ("\\in", " in "), ("\u2208", " in "), ("\\left", ""), ("\\right", ""))
+
+
+def _normalize_bound_text(text: str) -> str:
+    """Flatten LaTeX/Unicode relation syntax and `L_{ch}` subscripts so the bound scan sees plain `L_ch in [a, b] m`."""
+    text = _normalize_text_units(_normalize_scientific_notation(text))
+    for src, dst in _LATEX_REL:
+        text = re.sub(re.escape(src) + r"(?![A-Za-z])", dst, text)
+    text = re.sub(r"_\{([A-Za-z0-9_,]+)\}", lambda m: "_" + m.group(1).replace(",", "_"), text)
+    text = re.sub(r"\\(?:text|mathrm|textrm|rm)\s*\{\s*([^{}]*?)\s*\}", r" \1 ", text)
+    text = re.sub(r"\\[ ,;:!]|~|\$", " ", text)
+    return text
+
+
+def _canon(name: str) -> str:
+    return re.sub(r"[_\s]", "", name).lower()
+
+
+def _bound_equal(goal_val: float, goal_unit: str | None, dv_val: float, dv_unit: str) -> bool:
+    """A stated endpoint equals the locked endpoint: in the variable's own unit, or after SI conversion of the stated unit."""
+    def close(a: float, b: float) -> bool:
+        return abs(a - b) <= 2e-3 * max(abs(a), abs(b), 1e-300) or abs(a - b) <= 1e-12
+
+    dv_scale = _unit_factor(dv_unit) or 1.0
+    g_scale = _unit_factor(goal_unit) if goal_unit else None
+    if g_scale not in (None, 0.0):
+        return close(goal_val * g_scale, dv_val * dv_scale)
+    return close(goal_val, dv_val) or close(goal_val, dv_val * dv_scale)
+
+
+def check_variable_bound_fidelity(draft: Any, goal_text: str) -> list[str]:
+    """N1 (v1.6): an interval the goal states for a design variable must be the interval the lock binds to THAT variable.
+
+    `check_numeric_fidelity` only proves every goal number survives somewhere in the draft, so `L in [1.0, 3.0] m` could be
+    locked as `L in [0.6, 2.8]` while 1.0 and 3.0 survive as other constants. Explicit clauses (`X in [a, b]`, `X \\in [a, b]`,
+    `X between a and b`, `a <= X <= b`, with unit suffixes written after the numbers or the closing bracket) whose symbol is a
+    locked design variable (exact name, else a unique case/underscore-insensitive name) are compared endpoint by endpoint after
+    SI conversion. Clauses about any other symbol are not this gate's business."""
+    dvs = list(getattr(draft, "design_variables", ()) or ())
+    if not dvs:
+        return []
+    exact = {d.name: d for d in dvs}
+    by_canon: dict[str, list[Any]] = {}
+    for d in dvs:
+        by_canon.setdefault(_canon(d.name), []).append(d)
+
+    def resolve(sym: str) -> Any | None:
+        if sym in exact:
+            return exact[sym]
+        cands = by_canon.get(_canon(sym), [])
+        return cands[0] if len(cands) == 1 else None
+
+    text = "\n".join(re.sub(r"^\s*\(?\d+[.)]\s", "", ln) for ln in goal_text.splitlines())
+    text = _normalize_bound_text(text)
+    clauses: list[tuple[str, float, str | None, float, str | None]] = []
+    for m in _BOUND_INTERVAL_RE.finditer(text):
+        sym, a, ua, b, ub, uc = m.groups()
+        clauses.append((sym, float(a), ua or uc, float(b), ub or uc))
+    for m in _BOUND_BETWEEN_RE.finditer(text):
+        sym, a, ua, b, ub = m.groups()
+        clauses.append((sym, float(a), ua or ub, float(b), ub or ua))
+    for m in _BOUND_CHAIN_RE.finditer(text):
+        a, ua, sym, b, ub = m.groups()
+        clauses.append((sym, float(a), ua or ub, float(b), ub or ua))
+    problems: list[str] = []
+    for sym, a, ua, b, ub in clauses:
+        d = resolve(sym)
+        if d is None:
+            continue
+        lo_goal, hi_goal = (a, b) if a <= b else (b, a)
+        lo_unit, hi_unit = (ua, ub) if a <= b else (ub, ua)
+        if not (_bound_equal(lo_goal, lo_unit, float(d.lo), d.unit_expr) and _bound_equal(hi_goal, hi_unit, float(d.hi), d.unit_expr)):
+            unit_txt = f" {ub or ua}" if (ub or ua) and _unit_factor(ub or ua) is not None else ""
+            problems.append(f"{d.name} in [{a:g}, {b:g}]{unit_txt} (the lock binds {d.name} in [{d.lo:g}, {d.hi:g}] {d.unit_expr})")
+    return list(dict.fromkeys(problems))
 
 
 def draft_to_task_spec(
@@ -165,6 +358,7 @@ def draft_to_task_spec(
     from ..schemas.task_spec import DesignVariableSpec, GoverningEquationSpec, ObjectiveSpec, SystemConstraintSpec
 
     _check_case_uniqueness(draft)
+    _check_symbol_length(draft)
     for dv in draft.design_variables:
         if not (math.isfinite(dv.lo) and math.isfinite(dv.hi) and dv.lo < dv.hi):
             raise ConfigError("TASK_DESIGN_BOX_INVALID", dv.name)
@@ -222,4 +416,5 @@ def draft_to_task_spec(
         shbt_pack_blake3=shbt_pack_blake3,
     )
     validate_symbolic_constraints(task)
+    check_symbol_completeness(task)
     return task
