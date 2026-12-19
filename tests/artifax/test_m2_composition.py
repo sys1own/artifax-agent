@@ -5,16 +5,17 @@ import pytest
 
 from artifax_agent.composition.graph_solver import kahn_layers, resolve_execution_plan, tarjan_scc
 from artifax_agent.composition.system_ir import (
-    WiringAmbiguity, auto_wire, build_system_ir, lock_task_spec, seal_component, verify_system_ir_seal,
+    WiringAmbiguity, auto_wire, build_system_ir, lift_component, lock_task_spec, seal_component, verify_system_ir_seal,
     verify_task_lock,
 )
 from artifax_agent.composition.tx_store import SnapshotRejected, TxStore
 from artifax_agent.composition.vault_admission import (
     AdmittedComponent, AdmittedRefutation, admit_bundle, override_status,
 )
+from artifax_agent.consistency.gate_l1_static import check_l1
 from artifax_agent.schemas.errors import ConsistencyGateError, IntegrityError, VaultAdmissionError
 from artifax_agent.schemas.system_ir import (
-    ComponentProvenance, FidelityTier, PortSpec, PortWire, ProgramKind, SlotRole,
+    CertifiedComponent, ComponentProvenance, FidelityTier, PortSpec, PortWire, ProgramKind, SlotRole,
 )
 from artifax_agent.schemas.task_spec import DesignVariableSpec, ObjectiveSpec, SystemConstraintSpec
 from artifax_agent.storage.state_db import StateDB, utc_now
@@ -61,6 +62,30 @@ def test_falsification_is_isolated_as_negative_constraint_only(vault_bundles):
     assert not hasattr(neg, "component")  # never lifted into executable physics
     assert neg.witness is not None and neg.witness["M0"] == pytest.approx(4.0)
     assert neg.manifest_digest == envs["inlet_false"].vault_manifest_blake3
+
+
+def test_lowered_dimensional_offset_is_lifted_but_must_still_be_licensed():
+    offset = "_dim_offset_0"
+    kelvin = {"unit_label": "K", "exponents": [[n, 1] for n in K7]}
+    sciir = {
+        "symbols": [
+            {"name": offset, "role": "CONSTANT", "dimension": kelvin, "initial_or_default": 50},
+            {"name": "y", "role": "DERIVED_OBSERVABLE", "dimension": kelvin},
+        ],
+        "observables": [{"target": "y", "expr": {"kind": "sym", "name": offset}}],
+    }
+    provenance = ComponentProvenance(
+        vault_run_id="test", vault_manifest_blake3="0" * 64, sciir_digest="1" * 64,
+        verdict="VERIFIED_DISCOVERY", proof_mode="test", admitted_cycle=1,
+    )
+    c = lift_component(sciir, component_id="test_offset", subsystem_tag="inlet",
+                       fidelity_tier=FidelityTier.CONSTANT_PROPERTY_0D, provenance=provenance)
+    assert c.port(offset).role == SlotRole.READ_ONLY_PARAMETER
+    assert c.constants[offset] == (50.0, "K")
+    assert c.equations[0]["expr"]["name"] == offset
+    assert CertifiedComponent.model_validate_json(c.model_dump_json()) == c
+    ir = build_system_ir(_task(), [c], [], snapshot_seq=0, parent_digest=None)
+    assert check_l1(ir, c.component_id).code == "L1_UNBOUND_PINNED_PARAMETER"
 
 
 def test_envelope_binding_mismatch_fails_closed(vault_bundles):

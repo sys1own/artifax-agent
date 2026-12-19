@@ -4,7 +4,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .task_spec import Q7, DesignVariableSpec, ObjectiveSpec, SystemConstraintSpec, normalize_q7
 
@@ -43,13 +43,19 @@ class FidelityTier(int, Enum):
 
 class PortSpec(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    name: str = Field(..., pattern=r"^[A-Za-z][A-Za-z0-9_]{0,47}$")
+    name: str = Field(..., pattern=r"^([A-Za-z][A-Za-z0-9_]{0,47}|_dim_offset_[0-9]{1,36})$")
     role: SlotRole
     unit_expr: str
     si_dim_q7: Q7  # [M, L, T, I, Theta, N, J]
     domain_lo: float | None = None
     domain_hi: float | None = None
     default_value: float | None = None
+
+    @model_validator(mode="after")
+    def _offset_is_read_only(self) -> "PortSpec":
+        if self.name.startswith("_dim_offset_") and self.role != SlotRole.READ_ONLY_PARAMETER:
+            raise ValueError("generated dimensional offsets must be read-only parameters")
+        return self
 
     @field_validator("si_dim_q7", mode="before")
     @classmethod
