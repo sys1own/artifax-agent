@@ -229,6 +229,10 @@ async def stream_project_events(
                 key = (fr.data.get("cycle"), fr.data.get("text"))
                 if key == ctx.last_log_key:
                     continue
+                if fr.data.get("phase") == "finalize":      # v1.6: STATE terminal + WEB_RUN_ENDED both project the verdict line
+                    if fr.data.get("text") in ctx.finalize_logged:
+                        continue
+                    ctx.finalize_logged.add(str(fr.data.get("text")))
                 ctx.last_log_key = key
             kept.append(fr)
         return kept

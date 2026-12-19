@@ -158,3 +158,18 @@ def test_terminal_verdict_line_follows_the_dossier_line_and_cycle_done_precedes_
     assert texts.count(line) == 1                                           # exactly once, never duplicated
     kinds = [f["type"] for f in frames]
     assert kinds.index("run_terminal") > max(i for i, f in enumerate(frames) if f["type"] == "log" and f["data"].get("text") == line)
+
+
+def test_terminal_verdict_line_is_not_repeated_after_the_tech_spec_lines(tmp_path) -> None:
+    """Live C2 finding: the STATE terminal and WEB_RUN_ENDED both projected the verdict; the tech-spec lines between broke adjacency."""
+    v = "PARETO_CONVERGED_CERTIFIED"
+    line = "Pareto front converged and certified ✓"
+    lines = [{"kind": "STATE", "state": "EVALUATE_TERMINATION", "cycle": 1, "ts": "2026-12-19T10:00:01Z"},
+             {"kind": "STATE", "state": "FINALIZE_DOSSIER", "cycle": 1, "ts": "2026-12-19T10:00:02Z"},
+             {"kind": "STATE", "state": v, "cycle": 1, "ts": "2026-12-19T10:00:03Z"},
+             {"kind": "TECH_SPEC_PROGRESS", "phase": "start", "text": "Writing technology specification…", "ts": "2026-12-19T10:00:04Z"},
+             {"kind": "TECH_SPEC_PROGRESS", "phase": "ready", "text": "Technology specification ready", "ts": "2026-12-19T10:00:05Z"},
+             {"kind": "WEB_RUN_ENDED", "exit": "finished", "verdict": v, "cycles": 1, "spent_usd": 0.01, "ts": "2026-12-19T10:00:06Z"}]
+    texts, _ = _stream_log(tmp_path, lines)
+    assert texts.count(line) == 1
+    assert texts.index("Writing the design dossier…") < texts.index(line)

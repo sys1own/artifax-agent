@@ -107,6 +107,7 @@ class ProjectorContext:
     objective_units: dict[str, str] = field(default_factory=dict)
     flushed_through: int = 0
     last_log_key: tuple[Any, Any] | None = None
+    finalize_logged: set[str] = field(default_factory=set)   # v1.6: the terminal verdict line is shown once per stream
 
 
 def _friendly_code(code: Any) -> str:
