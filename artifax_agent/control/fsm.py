@@ -404,8 +404,7 @@ class ArtifaxFSM:
         """Zero-LLM deterministic Mode B proposals: (A) parent-component re-certification on Linked Revisions (I6),
         and (B) direct-formula binding for locked objective/constraint `definition_expr` over design vars/constants."""
         active_ids = {c.component_id for c in (ir.components if ir else ())}
-        b6 = next((b for b in bns if b.intent == "CERTIFY_TARGET_ATTAINABILITY"), None) if bns and \
-            bns[0].intent == "CERTIFY_TARGET_ATTAINABILITY" else None
+        b6 = bns[0] if bns and getattr(bns[0], "intent", None) == "CERTIFY_TARGET_ATTAINABILITY" else None
         if b6 is not None and ir is not None:
             return self._attainability_proposal(ir, b6)
         # (A) Zero-LLM parent-component re-certification on Linked Revisions (child re-proves via own Vault Manifest v2)
@@ -739,13 +738,15 @@ class ArtifaxFSM:
         # structured failure memory read by the loop controller (exact gate code + offending symbols of THIS cycle)
         self.ctx["last_failure"] = {"cycle": self.cycle_id, "code": code, "symbols": syms,
                                     "detail": " ".join(detail.split())[:160]}
-        self._note_hint(fh.from_outcome_code(code, detail, cycle_id=self.cycle_id, bottleneck_id=self._current_bottleneck(),
-                                             offenders=syms))
+        note = getattr(self, "_note_hint", None)
+        if callable(note):   # advisory: never part of the rejection memory contract
+            note(fh.from_outcome_code(code, detail, cycle_id=self.cycle_id, bottleneck_id=self._current_bottleneck(),
+                                      offenders=syms))
 
     def _current_bottleneck(self) -> str:
-        rec = self.record
-        prop = (rec.proposal or {}) if rec is not None else {}
-        return str(prop.get("bottleneck") or (rec.top_bottleneck if rec is not None else None) or "-")
+        rec = getattr(self, "record", None)
+        prop = (getattr(rec, "proposal", None) or {}) if rec is not None else {}
+        return str(prop.get("bottleneck") or (getattr(rec, "top_bottleneck", None) if rec is not None else None) or "-")
 
     def _note_hint(self, hint: Any) -> None:
         """Fold one structured failure hint into the problem-space map and mirror it into the diagnostics table."""
