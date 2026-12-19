@@ -266,9 +266,10 @@ class PlannerLLMOut(BaseModel):
 
 
 class _SchemaRepair(Exception):
-    def __init__(self, summary: str) -> None:
+    def __init__(self, summary: str, *, reason: str = "schema validation") -> None:
         super().__init__(summary)
         self.summary = summary
+        self.reason = reason
 
 
 def _validation_summary(exc: ValidationError) -> str:
@@ -735,6 +736,13 @@ class PlannerService:
 
             def _call(msgs: list[dict[str, str]]) -> PlannerLLMOut:
                 nonlocal total_in, total_out
+                malformed_json = False
+
+                def reject_malformed_json(raw: str, _schema: dict[str, Any] | None) -> Any:
+                    nonlocal malformed_json
+                    malformed_json = True
+                    return json.loads(raw), ()
+
                 client = self._make_client(prov, fast_model, hook)
                 res = call_structured_llm(
                     stage=PLANNER_STAGE,
@@ -745,11 +753,15 @@ class PlannerService:
                     api_key="",
                     tier_overrides={"fast": fast_model},
                     injected_client=client,
+                    recover_json_fn=reject_malformed_json,
                 )
                 total_in += int(res.input_tokens or 0)
                 total_out += int(res.output_tokens or 0)
                 if not res.ok or res.parsed is None:
-                    raise ConfigError("PLANNER_BAD_OUTPUT", redact_secrets(res.error or "invalid planner JSON")[:200])
+                    detail = redact_secrets(res.error or "invalid planner JSON")[:200]
+                    if malformed_json:
+                        raise _SchemaRepair(detail, reason="JSON parsing")
+                    raise ConfigError("PLANNER_BAD_OUTPUT", detail)
                 try:
                     return PlannerLLMOut.model_validate(res.parsed)
                 except ValidationError as exc:
@@ -758,15 +770,14 @@ class PlannerService:
                     raise ConfigError("PLANNER_BAD_OUTPUT", redact_secrets(str(exc))[:200]) from exc
 
             def _call_repairing(msgs: list[dict[str, str]]) -> PlannerLLMOut:
-                """P2-2: one bounded schema-repair re-ask with the field errors, never raw pydantic text as a 422."""
                 try:
                     return _call(msgs)
                 except _SchemaRepair as bad:
                     try:
-                        return _call(msgs + [{"role": "user", "content": "Your previous JSON failed schema validation:\n"
+                        return _call(msgs + [{"role": "user", "content": f"Your previous JSON failed {bad.reason}:\n"
                                               + bad.summary + "\nReturn the corrected JSON object only."}])
                     except _SchemaRepair as bad2:
-                        raise ConfigError("PLANNER_BAD_OUTPUT", "planner output failed schema validation: "
+                        raise ConfigError("PLANNER_BAD_OUTPUT", f"planner output failed {bad2.reason}: "
                                           + bad2.summary[:160]) from bad2
 
             out = _call_repairing(messages)

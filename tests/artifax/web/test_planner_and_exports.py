@@ -54,6 +54,32 @@ class _FakePlannerClient:
         return text
 
 
+@pytest.mark.parametrize("repaired", [True, False])
+def test_planner_retries_malformed_json_once(tmp_path: Path, monkeypatch, repaired: bool) -> None:
+    for key in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    bad = '{"kind":"answer" "message_md":"invalid"}'
+    good = json.dumps({"kind": "answer", "message_md": "Repaired"})
+    replies = [bad, good if repaired else bad]
+    clients = []
+
+    def factory(*, provider: str, model: str, tier: Tier, budget_hook: Any):
+        clients.append(_FakePlannerClient(replies, model=model, tier=tier, budget_hook=budget_hook))
+        return clients[-1]
+
+    cfg = WebConfig(projects_dir=tmp_path / "projects", provider="test", reasoning_model="fake-pro",
+                    fast_model="fake-flash", pricing=PRICING_FIXTURE, runner="thread")
+    with TestClient(create_app(cfg, planner_client_factory=factory), base_url="http://127.0.0.1:8000") as client:
+        response = client.post("/api/v1/planner/plan", json={"draft": "Explain the directive."})
+    assert len(clients) == 2
+    feedback = clients[1].seen_messages[0][-1]["content"]
+    assert "JSON parsing" in feedback and "Expecting ',' delimiter" in feedback and bad not in feedback
+    if repaired:
+        assert response.status_code == 200 and response.json()["message_md"] == "Repaired"
+    else:
+        assert response.status_code == 422 and response.json()["detail"]["code"] == "PLANNER_BAD_OUTPUT"
+
+
 def test_planner_uses_fast_tier_clarify_directive_and_own_ledger(tmp_path: Path) -> None:
     seen_tiers: list[Tier] = []
     draft = sample_task_draft()
@@ -283,4 +309,3 @@ def test_task_spec_draft_with_directive_text_locks_cleanly(tmp_path: Path) -> No
         assembler=_stub_asm,
     )
     assert out.verdict == "GOAL_ACHIEVED_CERTIFIED"
-
