@@ -430,11 +430,32 @@ class ArtifaxFSM:
                 continue
             from ..composition.rhs_expr import eval_rhs_ast, rhs_ast, rhs_symbols
             syms = rhs_symbols(spec.definition_expr)
-            if not syms or not all(s in dvs or s in consts for s in syms):
+            if not syms or not all(s in dvs or s in consts for s in syms) or not any(s in dvs for s in syms):
+                # v1.6: a definition that is CHAINED (`R = E_batt / P_tot * v` with `E_batt`, `P_tot` defined by their own locked
+                # equations) or uses the builtin `pi` is inlined down to design variables and constants by the same builder
+                built = build_definition_sweep_form(self.task, str(spec.metric_port))
+                cid_chain = f"def_{mid}"[:48]
+                if built is None or cid_chain in active_ids:
+                    continue
+                direct_tried.append(mid)
+                self.ctx["direct_def_attempted"] = direct_tried
+                if preflight_form(built[0], target_id="PARAM_SWEEP_UNIVERSAL", deep=True) is None:
+                    self.diagnostic("DIRECT_DEFINITION_BINDING", {
+                        "metric_id": mid, "component_id": cid_chain, "definition_expr": spec.definition_expr, "chained": True,
+                    })
+                    return HypothesisProposal(
+                        target_subsystem=normalize_slug(self.task.required_subsystems[0] if self.task.required_subsystems else "core"),
+                        candidate_component_id=cid_chain,
+                        hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+                        falsum_mode="MODE_B_STRUCTURED",
+                        falsum_target_id="PARAM_SWEEP_UNIVERSAL",
+                        fidelity_tier=2,
+                        structured_target_form=built[0],
+                        addresses_bottleneck_id=b.bottleneck_id,
+                        engineering_rationale=f"Zero-LLM deterministic certification of locked metric definition {spec.metric_port} (chained definitions inlined).",
+                    )
                 continue
             searched_names = sorted(s for s in syms if s in dvs)
-            if not searched_names:
-                continue
             direct_tried.append(mid)
             self.ctx["direct_def_attempted"] = direct_tried
             ast = rhs_ast(spec.definition_expr)

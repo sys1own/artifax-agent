@@ -327,3 +327,48 @@ def test_a_formula_using_the_builtin_pi_still_gets_a_rederived_envelope_bound() 
     peak = 0.5 * 1000 * 0.3 * (3.141592653589793 * 0.35 ** 2 / 4) * 4.5 ** 3 / 0.5 + 15
     assert float(wide["conditions"][0]["rhs"]) >= peak > 300.0
     assert "[1.2, 4.5]" in wide["source_quote"]
+
+
+# ------------------------------------------------------------------------- live finding: chained definitions and builtin pi
+def _hull_task():
+    from artifax_agent.schemas.llm_io import GoverningEquationDraft
+    consts = (("t_wall", 0.004, "m"), ("rho_hull", 2700.0, "kg/m^3"), ("rho_w", 1000.0, "kg/m^3"), ("C_d", 0.3, "1"),
+              ("eta_p", 0.5, "1"), ("P_hotel", 15.0, "W"), ("e_batt", 5e8, "J/m^3"), ("f_batt", 0.5, "1"), ("M_max", 30.0, "kg"))
+    eqs = (("A_f", "pi * D^2 / 4", "m^2"), ("P_tot", "0.5 * rho_w * C_d * A_f * v^3 / eta_p + P_hotel", "W"),
+           ("E_batt", "e_batt * f_batt * A_f * L", "J"), ("R", "E_batt / P_tot * v", "m"))
+    draft = TaskSpecDraft(
+        task_id="hull", physical_regime="cruising hull", required_subsystems=("hull",),
+        design_variables=(DesignVariableDraft(name="L", unit_expr="m", lo=1.0, hi=3.0),
+                          DesignVariableDraft(name="D", unit_expr="m", lo=0.15, hi=0.35),
+                          DesignVariableDraft(name="v", unit_expr="m/s", lo=1.2, hi=2.0)),
+        objectives=(ObjectiveDraft(objective_id="min_mass", metric_port="M_hull", direction="MINIMIZE", unit_expr="kg",
+                                   hypervolume_ref=40.0, definition_expr="rho_hull * pi * D * L * t_wall"),
+                    ObjectiveDraft(objective_id="max_range", metric_port="R", direction="MAXIMIZE", unit_expr="m",
+                                   hypervolume_ref=1.0, definition_expr="E_batt / P_tot * v")),
+        constraints=(ConstraintDraft(constraint_id="mass_cap", description="hull mass cap", metric_port="M_hull",
+                                     comparator="<=", threshold=30.0, unit_expr="kg"),),
+        global_constants=tuple(ConstantDraft(name=n, value=v, unit_expr=u) for n, v, u in consts),
+        governing_equations=tuple(GoverningEquationDraft(equation_id=f"eq_{s.lower()}", lhs_expr=s, rhs_expr=e, unit_expr=u)
+                                  for s, e, u in eqs))
+    return draft_to_task_spec(draft, "hull range and mass")
+
+
+def test_chained_definitions_and_the_builtin_pi_are_certified_by_the_deterministic_route(tmp_path: Path, sim_target_dir: Path) -> None:
+    """Live C2: `M_hull = rho_hull * pi * D * L * t_wall` (builtin pi) and `R = E_batt / P_tot * v` (a chain over three locked
+    equations) were never bound deterministically, so every run spent reasoning cycles on them (and one stalled)."""
+    from artifax_agent.control.direct_definition import build_definition_sweep_form
+    task = _hull_task()
+    for sym, needle in (("M_hull", "pi"), ("R", "P_hotel")):
+        built = build_definition_sweep_form(task, sym)
+        assert built is not None and needle in built[0]["formulas"][0]["expr"]
+    ws = tmp_path / "hull"
+    limits = BudgetLimits(max_cycles=6, max_cost_usd=1.0)
+    db, _, gov = _init_ws(ws, task, "run_hull", limits)
+    fsm = ArtifaxFSM(ws, db=db, governor=gov, task=task, run_id="run_hull", agent=_NoCallAgent(),
+                     falsum=FalsumSeam(ws / ".artifax" / "falsum", budget_hook=gov), cargo_target_dir=sim_target_dir)
+    bns = fsm._bottlenecks(None)
+    prop = fsm._try_deterministic_proposal(None, bns)
+    assert prop is not None and prop.candidate_component_id.startswith("def_")
+    assert prop.structured_target_form["formulas"][0]["name"] in ("M_hull", "R")
+    assert gov.usage().total_cost == 0.0
+    db.close()

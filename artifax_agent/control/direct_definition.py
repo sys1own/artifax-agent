@@ -14,6 +14,7 @@ The result is only a PROPOSAL: the caller still runs the zero-token dry compile 
 from __future__ import annotations
 
 import itertools
+import math
 import re
 from typing import Any
 
@@ -25,6 +26,7 @@ __all__ = ["build_definition_sweep_form", "definition_component_id", "definition
 _BARE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*$")
 
 
+_BUILTINS = {"pi": math.pi}   # `pi` may appear in a definition; the verifier formula grammar accepts it, so it is not a parameter
 _LONG_LITERAL = re.compile(r"(?<![A-Za-z0-9_.])\d*\.?\d+(?:[eE][+-]?\d+)?")
 
 
@@ -84,12 +86,13 @@ def build_definition_sweep_form(task: Any, symbol: str) -> tuple[dict[str, Any],
         ast = rhs_ast(text)
     except RhsError:
         return None
-    if not syms <= keep:
+    if not (syms - set(_BUILTINS)) <= keep:
         return None
+    syms = syms - set(_BUILTINS)
     searched = sorted(s for s in syms if s in dvs)
     if not searched:
         return None  # a point law (every input pinned) has no swept input: nothing for a universal sweep claim to quantify
-    base_env = {n: consts[n][0] for n in syms if n in consts}
+    base_env = {**_BUILTINS, **{n: consts[n][0] for n in syms if n in consts}}
     axes = [[dvs[n].lo, 0.5 * (dvs[n].lo + dvs[n].hi), dvs[n].hi] for n in searched]
     vals: list[float] = []
     for combo in itertools.islice(itertools.product(*axes), 729):
