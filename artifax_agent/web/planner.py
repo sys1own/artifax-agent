@@ -781,14 +781,17 @@ class PlannerService:
                 hard_errors: list[str] = []
                 if req.want_task_spec_draft:
                     draft_dict, dry_errs = _try_validate_draft(d)
-                    if dry_errs:
-                        # One bounded repair re-ask (§5.5)
+                    for _repair_round in range(2):
+                        if not dry_errs:
+                            break
+                        # Bounded repair re-asks (at most two): the validator's exact diagnostic goes back to the model
                         repair_msgs = messages + [
                             {
                                 "role": "user",
                                 "content": "The previous draft failed TaskSpec validation:\n"
                                 + "\n".join(dry_errs)
-                                + "\nFix the units/bounds/identifiers and return valid JSON.",
+                                + "\nFix the units/bounds/identifiers (every definition_expr and rhs_expr must have exactly"
+                                " the dimension of its declared unit_expr) and return valid JSON.",
                             }
                         ]
                         try:
@@ -798,7 +801,8 @@ class PlannerService:
                                 cleaned_text = clean_prompt_text(d.directive_text)
                                 draft_dict, dry_errs = _try_validate_draft(d)
                         except Exception:
-                            pass
+                            break
+                    if dry_errs:
                         warnings.extend(dry_errs[:4])
                         hard_errors = list(dry_errs) if draft_dict is None else []
 
