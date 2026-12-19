@@ -166,6 +166,14 @@ is test-validated against the same checks the real lock uses. You can then choos
 the text yourself, or **Run Directive** to start straight away. The planner has its own small daily cap (0.50 USD per UTC
 day by default, shown in the top bar), separate from any run's budget.
 
+The planner and the engine share one contract (the supported functions, units, reserved symbols, limits and unsupported
+problem classes) and one preflight. A directive is marked ready only after the same checks that `INIT_LOCK` runs have passed,
+and a ready directive carries a structured hand-off that the engine re-validates on start. If something cannot be repaired
+without changing what you asked for, the planner asks a targeted question instead of returning a draft that would be rejected.
+
+During a run the engine keeps a problem-space map: refuted regions, formulation friction (a notation problem, not a physics
+verdict) and proven physical limits. A limit stays closed unless a later fidelity upgrade supersedes a law it was proved from.
+
 ### Budget presets and live controls
 
 Click the **Budget** button beside the text box to choose how much a run may spend:
@@ -257,6 +265,7 @@ How a run can end:
 |---|---|---|
 | `GOAL_ACHIEVED_CERTIFIED` | A design meeting every requirement was found and certified. | 0 |
 | `PARETO_CONVERGED_CERTIFIED` | The best trade-offs are certified and further search no longer improves them. | 0 |
+| `FRONTIER_EXHAUSTED_CERTIFIED` | At least one locked target is proven physically unattainable under the certified laws (a certified limit, listed in section 8 of the dossier with its proof mode and vault run), and every other bottleneck is resolved. | 0 |
 | `DEFINITIVE_INFEASIBILITY_CERTIFIED` | Proved that no design can meet all the requirements; the conflicting core is reported. | 2 |
 | `BUDGET_EXHAUSTED_CHECKPOINTED` | The spending, cycle, or time cap was reached. Everything is saved and you can resume with more budget. | 3 |
 | `STALLED_CIRCUIT_BREAKER` | Several cycles in a row made no progress, so the run stopped instead of burning money. | 4 |
