@@ -273,8 +273,10 @@ def test_l3_definition_mismatch_names_an_exact_power_of_ten_unit_prefix_error() 
 
 
 def test_lock_validation_refuses_an_unsupported_operator_before_any_falsum_cycle() -> None:
-    from artifax_agent.service import lifecycle  # noqa: F401  (import wiring)
-    assert "blocking_findings" in vars(lifecycle) and "ranked_hints" in vars(lifecycle)
+    from artifax_agent.service import engine_preflight, lifecycle  # noqa: F401  (import wiring)
+    # lock validation is the shared engine preflight, whose S3 stage runs `blocking_findings` over every locked expression
+    assert "run_engine_preflight" in vars(lifecycle)
+    assert "blocking_findings" in vars(engine_preflight) and "ranked_hints" in vars(engine_preflight)
 
 
 # ----------------------------------------------------------------------------------------------- diagnostics card

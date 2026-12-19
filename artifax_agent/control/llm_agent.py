@@ -81,7 +81,7 @@ DEFAULT_PROJECTION_ATTEMPT_TOKENS = 7000  # planning estimate of one Flash proje
 PROJECTION_MEMORY_PER_KEY = 3  # failure fingerprints of earlier cycles shown to the next projection (bounded)
 
 REASONING_SYSTEM = (
-    "You are the senior propulsion and thermal-systems engineer of a closed-loop design agent. Every physical law you "
+    "You are the senior systems engineer of a closed-loop design agent (any engineering domain). Every physical law you "
     "suggest is independently certified or refuted by a formal verifier before it is used, so reason carefully and "
     "conservatively. Think in plain Markdown prose: analyze the physics, the ranked bottlenecks, the refuted dead "
     "ends, dimensional consistency and the single best next engineering move. Do NOT write JSON, code, or any "

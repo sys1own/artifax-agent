@@ -105,9 +105,10 @@ def test_case_colliding_planner_symbols_yield_no_executable_draft_and_hard_error
     with TestClient(_app(tmp_path, [_reply(d), _reply(d)], []), base_url="http://127.0.0.1:8000") as c:
         r = c.post("/api/v1/planner/plan", json={"mode": "draft", "draft": "cryogenic wall"})
     assert r.status_code == 200
-    prop = r.json()["proposal"]
-    assert prop["task_spec_draft"] is None
-    assert prop["draft_errors"] and "TASK_SYMBOL_CASE_COLLISION" in prop["draft_errors"][0]
+    body = r.json()
+    # the unified engine preflight never hands over an executable-looking draft the lock would refuse: it asks instead
+    assert body["kind"] == "clarify" and body["proposal"] is None
+    assert "TASK_SYMBOL_CASE_COLLISION" in body["questions"][0]["question"]
 
 
 def test_run_directive_is_disabled_in_the_ui_when_the_draft_is_null_with_hard_errors():

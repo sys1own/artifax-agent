@@ -11,10 +11,10 @@ from typing import Any, Callable, Mapping
 from ..schemas.budget import BudgetLimits, ModelPricingRate
 from ..schemas.errors import TERMINAL_VERDICT_EXIT, ConfigError, ExitCode, IntegrityError
 from . import ART, DB_NAME, LEDGER_NAME
-from ..control.capability_preflight import blocking_findings, ranked_hints
 from .assemble import assemble_fsm
-from .lock import check_numeric_fidelity, draft_to_task_spec, placeholder_constants
-from .lock_domain import check_domain_wellposedness, domain_diagnostic, rename_reserved_symbols, repair_auxiliary_bounds
+from .engine_preflight import run_engine_preflight
+from .lock import draft_to_task_spec
+from .lock_domain import check_domain_wellposedness, rename_reserved_symbols, repair_auxiliary_bounds
 from .locking import RunLock
 from .readonly import latest_run, open_db
 
@@ -180,16 +180,15 @@ def _revise_lock(ws: Path, db: Any, run_id: str, agent: Any, goal: str, parent_s
     def _check(delta: TaskSpecDelta) -> str | None:
         try:
             child = apply_delta(parent, delta, directive)
-            draft_to_task_spec(child, directive, physics_profile=profile, epistemic_scope=epistemic_scope,
-                               shbt_pack_blake3=shbt_pack_digest)
         except ConfigError as exc:
             return f"{exc.code}: {exc.message}"
-        except ValueError as exc:
-            return str(exc)[:300]
-        lost = check_numeric_fidelity(child, directive)
-        if lost:
-            return ("LOCK_NUMERIC_FIDELITY: these numbers from the directive are missing or changed: "
-                    + "; ".join(lost) + ". Copy every number of the directive exactly.")
+        # the same preflight pipeline as a fresh lock (S0-S3, S5, S9, S10): operator allow-list, domain well-posedness and
+        # numeric fidelity of the child against the revision directive (inherited constants are not "placeholders")
+        run = run_engine_preflight(child, directive, profile=profile, epistemic_scope=epistemic_scope,
+                                   shbt_pack_blake3=shbt_pack_digest, auto_repair=False, placeholders=False)
+        if run.blocks:
+            f = run.blocks[0]
+            return f.detail + (" Copy every number of the directive exactly." if f.code == "LOCK_NUMERIC_FIDELITY" else "")
         return None
 
     delta = agent.revise_lock(parent.model_dump_json(), directive,
@@ -272,9 +271,17 @@ def start_run(
                         raise IntegrityError("TASK_LOCK_SEAL_MISMATCH", "the supplied TaskSpec seal does not verify")
                 else:
                     raw_goal = str(raw.pop("raw_goal_text", "") or "")
+                    seed = TaskSpecDraft.model_validate(raw)
+                    seed_goal = raw_goal or json.dumps(raw, sort_keys=True)
+                    # a structured hand-off is never trusted: the same preflight as the prose path re-runs before 0x10 is sealed
+                    pre = run_engine_preflight(seed, seed_goal, profile=profile, epistemic_scope=epistemic_scope,
+                                               shbt_pack_blake3=shbt_pack_digest, auto_repair=True)
+                    if pre.blocks:
+                        raise ConfigError(pre.blocks[0].code, pre.blocks[0].detail[:600])
+                    seed = pre.draft
                     task = draft_to_task_spec(
-                        TaskSpecDraft.model_validate(raw),
-                        raw_goal or json.dumps(raw, sort_keys=True),
+                        seed,
+                        seed_goal,
                         physics_profile=profile,
                         epistemic_scope=epistemic_scope,
                         shbt_pack_blake3=shbt_pack_digest,
@@ -311,44 +318,21 @@ def start_run(
                 domain_state = {"flagged": False}
 
                 def _validate_draft(d: Any) -> str | None:
-                    try:
-                        draft_to_task_spec(
-                            d,
-                            goal,
-                            physics_profile=profile,
-                            epistemic_scope=epistemic_scope,
-                            shbt_pack_blake3=shbt_pack_digest,
-                        )
-                    except ConfigError as exc:
-                        return f"{exc.code}: {exc.message}"
-                    except ValueError as exc:
-                        return str(exc)[:300]
-                    # zero-token capability preflight: an operator outside the live registry (or an indexed sum) in a locked formula
-                    # is refused HERE with ranked guidance instead of burning Falsum cycles on a law that cannot certify
-                    found = [f for x in (*d.objectives, *d.constraints) for f in blocking_findings(x.definition_expr or "")]
-                    found += [f for g in d.governing_equations for f in (*blocking_findings(g.lhs_expr), *blocking_findings(g.rhs_expr))]
-                    if found:
-                        return "LOCK_UNSUPPORTED_OPERATOR: " + " | ".join(ranked_hints(found))
-                    lost = check_numeric_fidelity(d, goal)
-                    if lost:
-                        return ("LOCK_NUMERIC_FIDELITY: these numbers from the goal are missing or changed in the lock: "
-                                + "; ".join(lost) + ". Copy every number of the goal exactly (convert only by the unit's "
-                                "scale); do not round, rewrite fractions or invent values.")
-                    ph = placeholder_constants(d, goal)
-                    if ph:
-                        return ("LOCK_PLACEHOLDER_CONSTANT: these constants were locked as the placeholder 1 but the goal states "
-                                "no such value: " + "; ".join(ph) + ". Use the numeric value the goal states for each constant; "
-                                "never invent a value or default to 1.")
-                    # Fix 1: a closed box for an auxiliary variable the goal does not bound must not contain a pole or a
-                    # strict-boundary collision (zero-LLM probe of the locked definitions over the box corners/midpoints)
-                    report = check_domain_wellposedness(d, goal)
-                    if report.issues:
+                    # one pipeline for the lock and the Planner (engine_preflight S0-S10): unit/box/symbol closure, the zero-token
+                    # operator allow-list, numeric + bound fidelity, placeholder constants and the closed-box well-posedness probe
+                    run = run_engine_preflight(d, goal, profile=profile, epistemic_scope=epistemic_scope,
+                                               shbt_pack_blake3=shbt_pack_digest, auto_repair=False)
+                    if not run.blocks:
+                        return None
+                    first = run.blocks[0]
+                    if first.code == "LOCK_DOMAIN_PREFLIGHT":
+                        # a draft is first flagged here and its exact diagnostic goes back to the translator
                         domain_state["flagged"] = True
+                        report = check_domain_wellposedness(d, goal)
                         init_diag(ws, db, run_id, "LOCK_DOMAIN_PREFLIGHT", {
                             "issues": [{"kind": i.kind, "where": i.where, "detail": i.detail[:200]} for i in report.issues[:6]],
                             "action": "llm_repair_requested"})
-                        return domain_diagnostic(d, goal, report)
-                    return None
+                    return first.detail
 
                 def _repair_domain(d: Any) -> Any:
                     """A draft is first flagged by `_validate_draft`, and its exact diagnostic goes back to the translator (one

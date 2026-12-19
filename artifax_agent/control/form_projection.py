@@ -30,6 +30,7 @@ from hypo_verify.nl.target_schemas import FORM_BY_TARGET, form_wire_schema, is_t
 
 from ..consistency.pinned_params import unlicensed_form_parameters
 from ..composition.rhs_expr import RhsError, eval_rhs_ast, rhs_ast
+from ..schemas.engine_contract import RESERVED_SYMBOLS
 from ..schemas.llm_io import TargetId
 from ..sim.lowering import INTRINSICS
 from .capability_preflight import divisor_floor_findings
@@ -148,7 +149,7 @@ def render_repair_feedback(problem: Any, *, limit: int = 8000) -> str:
     return (body + ("\n" if body else "") + "VERIFIER DIAGNOSTIC: " + text)[:limit]
 
 
-_RESERVED_FORM_SYMBOLS = frozenset({"t", "pi"})  # mirrors service.lock_domain.RESERVED_SYMBOLS (layer 4 cannot import layer 5)
+_RESERVED_FORM_SYMBOLS = RESERVED_SYMBOLS  # the one definition lives in schemas.engine_contract (shared with the lock)
 _NO_RENAME_KEYS = frozenset({"schema_version", "unit", "claim_unit", "scientific_domain", "quantifier", "op", "kind"})
 
 

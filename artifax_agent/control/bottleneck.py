@@ -180,7 +180,21 @@ def _definition_dependency(task: TaskSpec, ir: SystemModelIR | None, spec: Any, 
 def rank_bottlenecks(task: TaskSpec, ir: SystemModelIR | None, *, opt: Mapping[str, Any] | None = None,
                      sensitivities: Iterable[Mapping[str, Any]] = (), empty_feasible_streak: int = 0,
                      examined_upgrades: Iterable[str] = (), upper_bound_certified: bool = False,
-                     resolved_bounds: Iterable[str] = (), coverage: Mapping[str, Any] | None = None) -> list[Bottleneck]:
+                     resolved_bounds: Iterable[str] = (), coverage: Mapping[str, Any] | None = None,
+                     problem_space: Any = None, attainability_attempted: Iterable[str] = ()) -> list[Bottleneck]:
+    """`problem_space` (a `control.problem_space.ProblemSpace`) filters the raw ranking: certified limits and resolved ids drop
+    out, BLOCKED_FORMULATION ids are demoted, PARTIALLY_BOUNDED ids carry their refuted regions. `None` keeps the raw ranking."""
+    raw = _rank_raw(task, ir, opt=opt, sensitivities=sensitivities, empty_feasible_streak=empty_feasible_streak,
+                    examined_upgrades=examined_upgrades, upper_bound_certified=upper_bound_certified,
+                    resolved_bounds=resolved_bounds, coverage=coverage, problem_space=problem_space,
+                    attainability_attempted=attainability_attempted)
+    return raw if problem_space is None else problem_space.filter_ranked(raw)
+
+
+def _rank_raw(task: TaskSpec, ir: SystemModelIR | None, *, opt: Mapping[str, Any] | None, sensitivities: Iterable[Mapping[str, Any]],
+              empty_feasible_streak: int, examined_upgrades: Iterable[str], upper_bound_certified: bool,
+              resolved_bounds: Iterable[str], coverage: Mapping[str, Any] | None, problem_space: Any,
+              attainability_attempted: Iterable[str]) -> list[Bottleneck]:
     out: list[Bottleneck] = []
     open_ids = open_metrics(ir, task)
     metric_of = {o.objective_id: o.metric_port for o in task.objectives}
@@ -294,6 +308,27 @@ def rank_bottlenecks(task: TaskSpec, ir: SystemModelIR | None, *, opt: Mapping[s
             out.append(Bottleneck(f"B5:{o.objective_id}", 5, 20.0, "CERTIFY_PHYSICAL_UPPER_BOUND",
                                   f"certify the physical ceiling of {o.objective_id} (best certified {best})",
                                   {"objective_id": o.objective_id, "best": best, "direction": o.direction}))
+    # B6 (PL-2): a locked target the closed model cannot meet. Due once (per model digest, `attainability_attempted`) when the
+    # certified front exists but misses the target, or earlier on escalation evidence (>= 2 mechanism limits / >= 3 refuted regions).
+    attempted = set(attainability_attempted)
+    if front and not seen_ports and all(int(c.fidelity_tier) >= 2 for c in ir.components):
+        for o in task.objectives:
+            if o.target_value is None or o.objective_id in attempted:
+                continue
+            vals = [_finite((p.get("objectives") or {}).get(o.objective_id)) for p in front]
+            vals = [v for v in vals if v is not None]
+            if not vals:
+                continue
+            best = max(vals) if o.direction == "MAXIMIZE" else min(vals)
+            unmet = best < o.target_value if o.direction == "MAXIMIZE" else best > o.target_value
+            escalated = problem_space is not None and problem_space.escalation_evidence(o.objective_id)
+            if not unmet:
+                continue
+            out.append(Bottleneck(f"B6:{o.objective_id}", 5, 22.0, "CERTIFY_TARGET_ATTAINABILITY",
+                                  f"certify whether the locked target {o.target_value:g} of {o.objective_id} is attainable "
+                                  f"(best certified {best:g})",
+                                  {"objective_id": o.objective_id, "best": best, "target": o.target_value,
+                                   "direction": o.direction, "escalated": bool(escalated)}))
     return sorted(out, key=lambda b: (-b.score, b.bottleneck_id))
 
 

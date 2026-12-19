@@ -84,6 +84,11 @@ class HypothesisProposal(BaseModel):
                           "critical value of ONE swept parameter where a requirement flips (rarely needed). ODE_*: "
                           "time-dependent claims."))
     fidelity_tier: Literal[1, 2, 3, 4] = 2
+    #: optional probing metadata (defaults keep every existing client and persisted proposal valid)
+    claim_role: Literal["ENVELOPE", "ATTAINMENT"] = Field(
+        default="ENVELOPE", description="ENVELOPE: a law/bound claim; ATTAINMENT: a claim that the locked target is reachable")
+    information_goal: Literal["COMMIT", "NARROW_REGION", "FIX_FORMULATION"] | None = Field(
+        default=None, description="what this cycle should teach even if the claim is refuted")
     nl_hypothesis_brief: str | None = Field(
         default=None, max_length=1500,
         description="self-contained one-inequality claim: required for MODE_A_NL, optional fallback otherwise")

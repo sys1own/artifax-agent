@@ -377,6 +377,7 @@
     plannerOn: localStorage.getItem('artifax.planner') === '1',
     plannerMessages: [],
     pendingDraft: null,
+    pendingDraftText: null,
     inspectorId: null,
     inspectorTab: 'dossier',
     inspectorLoadSeq: 0,
@@ -1293,6 +1294,7 @@
       applyBtn.addEventListener('click', function () {
         $('directive').value = prop.directive_text;
         state.pendingDraft = prop.task_spec_draft || null;
+        state.pendingDraftText = state.pendingDraft ? prop.directive_text : null;
         $('planner-toggle').checked = false;
         state.plannerOn = false;
         localStorage.setItem('artifax.planner', '0');
@@ -1364,6 +1366,19 @@
       }
     }
   }
+
+  // A structured seed is only valid for the exact directive text it was validated against: any edit drops it, so the engine
+  // falls back to the prose path (and a re-run planner validation) and a mismatched text/draft pair can never be submitted.
+  (function bindDraftInvalidation() {
+    var el = $('directive');
+    if (!el) return;
+    el.addEventListener('input', function () {
+      if (state.pendingDraft && el.value !== state.pendingDraftText) {
+        state.pendingDraft = null;
+        state.pendingDraftText = null;
+      }
+    });
+  })();
 
   async function runFromProposal(prop) {
     if (state.startInFlight) {

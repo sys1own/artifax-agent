@@ -6,6 +6,7 @@ import re
 from typing import Any, Iterable
 
 from ..control.input_normalizer import normalize_thousands
+from ..schemas.engine_contract import MAX_SYMBOL_LENGTH
 from ..schemas.errors import ConfigError
 
 __all__ = ["placeholder_constants", "q7", "draft_to_task_spec", "validate_symbolic_constraints", "case_collisions", "check_numeric_fidelity",
@@ -126,7 +127,7 @@ def case_collisions(names: Iterable[str]) -> list[tuple[str, str]]:
     return out
 
 
-_FALSUM_SYMBOL_MAX = 32  # `LockedConstantAnnotation.symbol` pattern `^[A-Za-z][A-Za-z0-9_]{0,31}$` (schemas/falsum_envelope.py)
+_FALSUM_SYMBOL_MAX = MAX_SYMBOL_LENGTH  # `LockedConstantAnnotation.symbol` pattern `^[A-Za-z][A-Za-z0-9_]{0,31}$` (schemas/falsum_envelope.py)
 
 
 def _check_symbol_length(draft: Any) -> None:

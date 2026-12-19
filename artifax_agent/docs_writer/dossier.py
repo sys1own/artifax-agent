@@ -35,6 +35,7 @@ class DossierData:
     epistemic_scope: str = "STANDARD_PHYSICS"
     shbt_pack_blake3: str | None = None
     standard_infeasibility_cert: str | None = None
+    problem_space: Mapping[str, Any] | None = None  # persisted ProblemSpaceMap (control.problem_space), else None
     coverage: Mapping[str, Any] | None = None  # sim.coverage.CoverageReport.to_dict() of the ACTIVE snapshot, else None
 
 
@@ -266,7 +267,37 @@ def render_dossier(d: DossierData) -> str:
                    "Certified coverage of the declared design box is incomplete (see section 4).")
     if certified and d.coverage and not d.coverage.get("error") and not d.coverage.get("ok", True):
         out.append("WARNING: this verdict was recorded with certified coverage below the gate (see section 4).")
+    out += _problem_space_section(d.problem_space)
     return "\n".join(out) + "\n"
+
+
+def _problem_space_section(ps: Mapping[str, Any] | None) -> list[str]:
+    out = ["", "## 8. Problem-Space Map and Certified Physical Limits", ""]
+    bns = (ps or {}).get("bottlenecks") or {}
+    if not bns:
+        return out + ["No problem-space map was recorded for this run."]
+    counts: dict[str, int] = {}
+    for st in bns.values():
+        counts[st.get("status", "OPEN")] = counts.get(st.get("status", "OPEN"), 0) + 1
+    out.append("Bottleneck status: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) + ".")
+    limits = [(k, st) for k, st in sorted(bns.items()) if st.get("status") == "PHYSICAL_LIMIT_CERTIFIED" and st.get("limit")]
+    if limits:
+        out += ["", "Certified physical limits (a locked target proven unattainable under the certified laws; the engine does not "
+                "re-attack them):", ""]
+        for k, st in limits:
+            lim = st["limit"]
+            out.append(f"- `{k}`: {lim.get('kind')} ({lim.get('scope')}), proof mode {lim.get('proof_mode') or 'n/a'}, "
+                       f"vault run `{lim.get('vault_run_id') or lim.get('certificate_blake3') or 'n/a'}`, cycle {lim.get('cycle_id')}"
+                       + (f", certified bound {_f(lim['bound'])}" if lim.get("bound") is not None else "")
+                       + (f", locked target {_f(lim['target'])}" if lim.get("target") is not None else ""))
+    reopened = [(k, st) for k, st in sorted(bns.items()) if st.get("superseded_limits")]
+    for k, st in reopened:
+        out.append(f"- `{k}`: a previously certified limit was superseded by a fidelity upgrade (historical: "
+                   f"{', '.join(str(x.get('vault_run_id')) for x in st['superseded_limits'])}).")
+    partial = [k for k, st in sorted(bns.items()) if st.get("status") in ("PARTIALLY_BOUNDED", "BLOCKED_FORMULATION")]
+    if partial:
+        out += ["", "Still open (bounded or blocked): " + ", ".join(f"`{k}`" for k in partial)]
+    return out
 
 
 def write_dossier(path: Path, text: str) -> None:

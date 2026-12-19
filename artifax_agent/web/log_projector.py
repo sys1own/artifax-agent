@@ -321,6 +321,9 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         elif verdict == "GOAL_ACHIEVED_CERTIFIED":
             text = "Goal achieved and certified ✓"
             lvl = "ok"
+        elif verdict == "FRONTIER_EXHAUSTED_CERTIFIED":
+            text = "Frontier exhausted: remaining targets proven physically unattainable ✓"
+            lvl = "ok"
         elif verdict == "PARETO_CONVERGED_CERTIFIED":
             text = "Pareto front converged and certified ✓"
             lvl = "ok"
@@ -388,6 +391,7 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
             term_map = {
                 "GOAL_ACHIEVED_CERTIFIED": ("Goal achieved and certified ✓", "ok"),
                 "PARETO_CONVERGED_CERTIFIED": ("Pareto front converged and certified ✓", "ok"),
+                "FRONTIER_EXHAUSTED_CERTIFIED": ("Frontier exhausted: remaining targets proven unattainable ✓", "ok"),
                 "DEFINITIVE_INFEASIBILITY_CERTIFIED": ("Directive proven infeasible ✓", "ok"),
                 "BUDGET_EXHAUSTED_CHECKPOINTED": ("Budget reached — checkpoint saved, you can resume", "warn"),
                 "STALLED_CIRCUIT_BREAKER": ("No further progress — stopped", "warn"),

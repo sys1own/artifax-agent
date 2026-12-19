@@ -11,7 +11,7 @@ from hypo_verify.config import PROVIDER_KEY_ENVS, Tier, env_get, resolve_tier_mo
 
 from ..schemas.errors import ArtifaxError
 from ..service.pricing import tier_price_status
-from ..sim.lowering import INTRINSICS
+from ..service.engine_preflight import get_engine_contract
 from .config import BUDGET_PRESETS, WebConfig
 from .schemas import (
     Blocker,
@@ -258,6 +258,7 @@ class Preflight:
         )
 
     def capabilities_snapshot(self) -> CapabilitiesOut:
+        contract = get_engine_contract()
         shbt = self.shbt_status()
         shbt_reason = None if shbt.available else "SHBT pack failed integrity check."
         profiles = [
@@ -286,14 +287,14 @@ class Preflight:
         return CapabilitiesOut(
             physics_profiles=profiles,
             shbt=shbt,
-            functions=sorted(INTRINSICS),
-            comparators=["<=", ">=", "<", ">"],
-            unit_grammar_examples=["1", "m", "kg", "s", "K", "W", "N", "Pa", "m^2", "W/(m^2*K)", "kg/m^3"],
+            functions=list(contract.functions),
+            comparators=list(contract.comparators),
+            unit_grammar_examples=list(contract.unit_examples),
             limits={
-                "directive_chars": 8000,
+                "directive_chars": contract.limits.directive_chars,
                 "task_goal_chars": 4000,
-                "max_design_variables": 64,
-                "max_constraints": 64,
+                "max_design_variables": contract.limits.max_design_variables,
+                "max_constraints": contract.limits.max_constraints,
             },
             export_langs=["rust", "python", "cpp20"],
         )

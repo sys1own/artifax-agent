@@ -18,7 +18,7 @@ from hypo_verify.llm.deepseek import DeepSeekChatClient
 from hypo_verify.llm.errors import redact_secrets
 from hypo_verify.llm.structured import call_structured_llm
 
-from ..control.repair_guard import RepairGuard
+from ..control.repair_guard import score_error_text
 from ..governance.budget_governor import BudgetGovernor
 from ..schemas.budget import BudgetLimits
 from ..schemas.errors import ArtifaxError, ConfigError
@@ -31,9 +31,8 @@ from ..schemas.llm_io import (
     ObjectiveDraft,
     TaskSpecDraft,
 )
+from ..service.engine_preflight import S6_HTTP_BUDGET_MS, Finding, get_engine_contract, run_engine_preflight
 from ..service.lineage import build_inherited_context
-from ..service.lock import draft_to_task_spec
-from ..service.lock_domain import check_domain_wellposedness
 from ..service.readonly import latest_run, open_db
 from ..storage.billing_ledger import BillingLedger
 from ..storage.state_db import StateDB, utc_now
@@ -52,7 +51,9 @@ from .schemas import (
     PlannerRequest,
     PlannerResponse,
     PlannerUsage,
+    PreflightFindingView,
     ProbeOut,
+    StructuredHandoff,
 )
 
 __all__ = [
@@ -106,7 +107,12 @@ WHAT ARTIFAX NEEDS (all of it, in SI units):
 - budget: handled by the application; do not invent dollar figures.
 
 FUNCTION VOCABULARY for rhs_expr (use only these): {{functions}}. Operators: + - * / ^ and parentheses. Units must
-follow this grammar: {{unit_grammar}}.
+follow this grammar: {{unit_grammar}}. Examples: {{unit_examples}}.
+ENGINE CONTRACT (read from the engine itself): built-in constants {{constants}}; never use the reserved identifiers
+{{reserved}} as a variable or constant name; every identifier is at most {{max_symbol_length}} characters and unique ignoring
+letter case; one component may carry at most {{max_slots}} symbols; at most {{max_design_variables}} design variables and
+{{max_constraints}} constraints. Artifax can NOT certify these classes: {{unsupported}}. If the request needs one of them,
+reduce it to a lumped, closed-form model of the quantity of interest or ask the user (kind="clarify") instead of drafting it.
 
 RULES
 1. Never invent numbers silently. If a bound, constant or target is missing and you propose one, you MUST list it in
@@ -182,6 +188,29 @@ def self_infeasibility_errors(task: Any) -> list[str]:
             "numbers: evaluate your own formulas at the box corners with your chosen constants, make sure at least one design "
             "satisfies EVERY constraint with >= 25% margin, loosen the threshold the box cannot reach (or widen the box), and "
             "check each assumed constant against its real-world order of magnitude"]
+
+
+def _sync_text_with_draft(text: str, old: Any, new: Any) -> str:
+    """After a deterministic bound trim, make the shipped directive text state the trimmed numbers (S9 compares the draft to it)."""
+    out = text
+    newdv = {d.name: d for d in new.design_variables}
+    missing: list[str] = []
+    for od in old.design_variables:
+        nd = newdv.get(od.name)
+        if nd is None:
+            continue
+        for a, b in ((od.lo, nd.lo), (od.hi, nd.hi)):
+            if a == b:
+                continue
+            pat = re.compile(r"(?<![0-9A-Za-z_.])" + re.escape(f"{a:g}") + r"(?![0-9A-Za-z_]|\.\d)")
+            if pat.search(out):
+                out = pat.sub(f"{b:g}", out, count=1)
+            else:
+                missing.append(od.name)
+    if missing:
+        moved = "; ".join(f"{n} in [{newdv[n].lo:g}, {newdv[n].hi:g}]" for n in dict.fromkeys(missing))
+        out = out[:max(0, 3300 - len(moved) - 60)].rstrip() + f"\n\nBounds adjusted for a well-posed box (SI): {moved}."
+    return out
 
 
 def open_ended_closure_lint(d: Any) -> list[str]:
@@ -673,12 +702,20 @@ class PlannerService:
         project_context: str,
         limits: BudgetLimits,
     ) -> str:
-        caps = self.preflight.capabilities_snapshot()
+        contract = get_engine_contract()
         return _fill(
             PLANNER_SYSTEM_PROMPT,
             {
-                "functions": ", ".join(caps.functions),
-                "unit_grammar": ", ".join(caps.unit_grammar_examples),
+                "functions": ", ".join(contract.functions),
+                "unit_grammar": contract.unit_grammar,
+                "unit_examples": ", ".join(contract.unit_examples),
+                "constants": ", ".join(contract.constants),
+                "reserved": ", ".join(contract.reserved_symbols),
+                "max_symbol_length": str(contract.max_symbol_length),
+                "max_slots": str(contract.limits.max_symbols_per_component),
+                "max_design_variables": str(contract.limits.max_design_variables),
+                "max_constraints": str(contract.limits.max_constraints),
+                "unsupported": "; ".join(f"{u.title} ({u.example[:60]})" for u in contract.unsupported_classes),
                 "output_schema": json.dumps(PlannerLLMOut.model_json_schema(), separators=(",", ":"), sort_keys=True),
                 "mode": req.mode,
                 "physics_profile": req.physics_profile,
@@ -787,6 +824,7 @@ class PlannerService:
 
             out = _call_repairing(messages)
             proposal: DirectiveProposal | None = None
+            clarify: tuple[str, list[ClarifyingQuestion]] | None = None
             if out.kind == "directive" and out.directive is not None:
                 d = out.directive
                 cleaned_text = clean_prompt_text(d.directive_text)
@@ -794,167 +832,164 @@ class PlannerService:
                     raise ConfigError("PLANNER_BAD_OUTPUT", "planner returned failure text as directive")
 
                 warnings: list[str] = []
-                draft_dict: dict[str, Any] | None = None
                 rec_profile = d.recommended_physics_profile
                 caps = self.preflight.capabilities_snapshot()
                 if rec_profile in ("shbt", "auto-frontier") and not caps.shbt.available:
                     warnings.append(f"Downgraded physics profile from {rec_profile} to standard (SHBT pack unavailable).")
                     rec_profile = "standard"
+                engine_profile = {"standard": "STANDARD", "shbt": "SHBT_EXTENDED", "auto-frontier": "AUTO_FRONTIER"}[rec_profile]
+                contract = get_engine_contract()
+                user_texts = [m.text for m in req.messages if m.role == "user"] or ([req.draft] if req.draft else [])
+                all_user_text = "\n".join(user_texts)
+                last_user_text = user_texts[-1] if user_texts else ""
 
-                def _try_validate_draft(cand: PlannerDirectiveLLM) -> tuple[dict[str, Any] | None, list[str]]:
-                    errs = _open_ended_errors(cand) if delegated else []
-                    if errs:
-                        return None, errs
+                def _text_for(cand: PlannerDirectiveLLM) -> str:
+                    """The drafted directive text S9 is checked against: strictly the Planner's own text (with the constants the
+                    Planner itself chose appended for a delegated request), never the user's original open-ended message."""
+                    text = clean_prompt_text(cand.directive_text)
+                    if delegated:
+                        fixed = "; ".join(f"{c.name} = {c.value:g}" + (f" {c.unit_expr}" if str(c.unit_expr).strip() not in ("", "1") else "")
+                                          for c in cand.constants)
+                        if fixed and fixed not in text:
+                            appendix = "\n\nFixed constants (SI): " + fixed + "."
+                            text = text[:max(0, 3300 - len(appendix))].rstrip() + appendix
+                    return text
+
+                def _as_findings(errs: list[str]) -> list[Finding]:
+                    return [Finding(code=(re.match(r"[A-Z][A-Z0-9_]{3,}", e) or [None])[0] or "PLANNER_DRAFT_INVALID",
+                                    severity="BLOCK", stage="S0", message=e[:220], auto_fix="REGEN_LLM", detail=e) for e in errs]
+
+                def _evaluate(cand: PlannerDirectiveLLM, *, trim: bool = False) -> tuple[Any, str, list[Finding]]:
+                    """Engine preflight S0-S10 of one candidate. Runs for EVERY directive (not only delegated / draft requests)."""
+                    text = _text_for(cand)
+                    early = _open_ended_errors(cand) if delegated else []
+                    if early:
+                        return None, text, _as_findings(early)
                     try:
                         tsd = TaskSpecDraft(
-                            task_id=cand.task_id,
-                            physical_regime=cand.regime,
-                            required_subsystems=tuple(cand.subsystems),
-                            design_variables=tuple(cand.design_variables),
-                            objectives=tuple(cand.objectives),
-                            constraints=tuple(cand.constraints),
-                            global_constants=tuple(cand.constants),
-                            governing_equations=tuple(cand.governing_equations),
-                        )
-                        directive = clean_prompt_text(cand.directive_text)
-                        task = draft_to_task_spec(tsd, directive)
-                        if delegated:
-                            report = check_domain_wellposedness(task, user_goal)
-                            errs.extend(f"{i.kind} in {i.where}: {i.detail}" for i in (*report.issues, *report.residual))
-                        errs.extend(self_infeasibility_errors(task))
-                        if errs:
-                            return None, errs
-                        return tsd.model_dump(mode="json"), errs
-                    except (ConfigError, ValueError) as exc:
-                        errs.append(redact_secrets(str(exc))[:1000])
-                        return None, errs
+                            task_id=cand.task_id, physical_regime=cand.regime, required_subsystems=tuple(cand.subsystems),
+                            design_variables=tuple(cand.design_variables), objectives=tuple(cand.objectives),
+                            constraints=tuple(cand.constraints), global_constants=tuple(cand.constants),
+                            governing_equations=tuple(cand.governing_equations))
+                    except (ValidationError, ValueError) as exc:
+                        return None, text, _as_findings([redact_secrets(str(exc))[:600]])
+                    run = run_engine_preflight(
+                        tsd, text, contract, profile=engine_profile, user_goal=all_user_text or req.draft,
+                        last_user_text=last_user_text or req.draft, auto_repair=True, auto_trim=trim,
+                        infeasibility_ms=S6_HTTP_BUDGET_MS, delegated=delegated)
+                    new_text = text
+                    if run.draft is not tsd:
+                        new_text = _sync_text_with_draft(text, tsd, run.draft)
+                        if new_text != text:   # S9 must hold for the text that is actually shipped
+                            repaired_first = run.report.repaired
+                            run = run_engine_preflight(
+                                run.draft, new_text, contract, profile=engine_profile, user_goal=all_user_text or req.draft,
+                                last_user_text=last_user_text or req.draft, auto_repair=False,
+                                infeasibility_ms=S6_HTTP_BUDGET_MS, delegated=delegated)
+                            run.report = run.report.model_copy(update={"repaired": repaired_first})
+                    return run, new_text, [f for f in run.findings if f.severity == "BLOCK"]
 
-                hard_errors: list[str] = []
-                if req.want_task_spec_draft or delegated:
-                    draft_dict, dry_errs = _try_validate_draft(d)
-                    guard = RepairGuard()  # transactional: a repair round that regresses is rolled back to the best draft so far
-                    best_state = (d, cleaned_text, draft_dict, dry_errs)
-                    if dry_errs:
-                        guard.observe("; ".join(dry_errs), candidate=best_state)
-                    for _repair_round in range(3):
-                        if not dry_errs:
-                            break
-                        # Bounded repair re-asks (at most three): the validator's exact diagnostic goes back to the model
-                        repair_msgs = messages + [
-                            {"role": "assistant", "content": redact_secrets(out.model_copy(update={"directive": d}).model_dump_json())},
-                            {
-                                "role": "user",
-                                "content": "The previous draft failed TaskSpec validation:\n"
-                                + "\n".join(dry_errs)
-                                + "\nRepair the draft above rather than generating a new one. Resolve every undeclared symbol "
-                                "through a declared variable, an explicit SI constant, or a governing equation using only "
-                                "defined symbols. Keep every definition_expr and rhs_expr dimensionally consistent, then "
-                                "return the complete corrected JSON.",
-                            }
-                        ]
-                        try:
-                            out2 = _call_repairing(repair_msgs)
-                            if out2.kind == "directive" and out2.directive is not None:
-                                d = out2.directive
-                                cleaned_text = clean_prompt_text(d.directive_text)
-                                draft_dict, dry_errs = _try_validate_draft(d)
-                                state = (d, cleaned_text, draft_dict, dry_errs)
-                                if not dry_errs or guard.observe("; ".join(dry_errs), candidate=state):
-                                    best_state = state
-                                else:  # regressed: the next round (and the result) continue from the best draft
-                                    d, cleaned_text, draft_dict, dry_errs = best_state
-                                    out = out.model_copy(update={"directive": d})
-                        except Exception:
-                            break
-                    d, cleaned_text, draft_dict, dry_errs = best_state if dry_errs else (d, cleaned_text, draft_dict, dry_errs)
-                    if dry_errs:
-                        warnings.extend(dry_errs[:4])
-                        hard_errors = list(dry_errs) if draft_dict is None else []
+                def _score(blocks: list[Finding]) -> tuple[int, int]:
+                    return len(blocks), sum(score_error_text(f.code + " " + f.message) for f in blocks)
 
-                if delegated or hard_errors:
-                    fixed = "; ".join(f"{c.name} = {c.value:g}" + (f" {c.unit_expr}" if str(c.unit_expr).strip() not in ("", "1") else "")
-                                      for c in d.constants)
-                    if fixed and fixed not in cleaned_text:
-                        appendix = "\n\nFixed constants (SI): " + fixed + "."
-                        cleaned_text = cleaned_text[:max(0, 3300 - len(appendix))].rstrip() + appendix
-                if not req.want_task_spec_draft:
-                    draft_dict = None
-                warnings.extend(open_ended_closure_lint(d))
-                # Deterministic consistency lint
-                declared_names = {dv.name for dv in d.design_variables} | {c.name for c in d.constants}
-                for obj in d.objectives:
-                    if obj.metric_port not in declared_names:
-                        warnings.append(
-                            f"Metric {obj.metric_port} is not a declared variable; a component must produce it."
-                        )
-                for con in d.constraints:
-                    if con.metric_port not in declared_names:
-                        warnings.append(
-                            f"Constraint metric {con.metric_port} is not a declared variable; a component must produce it."
-                        )
+                run, text_now, blocks = _evaluate(d)
+                best = (d, run, text_now, blocks)
+                stagnant = 0
+                for _repair_round in range(3):
+                    if not blocks or any(f.auto_fix == "ASK_USER" for f in blocks):
+                        break
+                    # Bounded repair re-asks (at most three): the exact diagnostics go back to the model, and a round is accepted
+                    # only if it strictly reduces (#BLOCK, severity); two non-reducing rounds stop the loop
+                    repair_msgs = messages + [
+                        {"role": "assistant", "content": redact_secrets(out.model_copy(update={"directive": d}).model_dump_json())},
+                        {"role": "user", "content": "The previous draft failed the engine preflight:\n"
+                         + "\n".join(f.detail[:600] for f in blocks[:4])
+                         + "\nRepair the draft above rather than generating a new one. Resolve every undeclared symbol through a "
+                         "declared variable, an explicit SI constant, or a governing equation using only defined symbols; use only "
+                         "the allowed functions; copy every number into the directive text exactly. Keep every definition_expr and "
+                         "rhs_expr dimensionally consistent, then return the complete corrected JSON."}]
+                    try:
+                        out2 = _call_repairing(repair_msgs)
+                    except Exception:
+                        break
+                    if out2.kind != "directive" or out2.directive is None:
+                        break
+                    d2 = out2.directive
+                    run2, text2, blocks2 = _evaluate(d2, trim=_repair_round >= 1)
+                    if _score(blocks2) < _score(best[3]):
+                        best, stagnant = (d2, run2, text2, blocks2), 0
+                    else:
+                        stagnant += 1
+                    d, run, text_now, blocks = best[0], best[1], best[2], best[3]
+                    out = out.model_copy(update={"directive": d})
+                    if stagnant >= 2 or not blocks:
+                        break
+                d, run, text_now, blocks = best
 
-                summary = DirectiveSummary(
-                    task_id_hint=d.task_id,
-                    regime=d.regime[:400],
-                    subsystems=list(d.subsystems),
-                    objectives=[
-                        ObjectiveView(
-                            id=o.objective_id,
-                            metric=o.metric_port,
-                            direction=o.direction,
-                            unit=o.unit_expr,
-                            target=o.target_value,
-                        )
-                        for o in d.objectives
-                    ],
-                    design_variables=[
-                        DesignVarView(name=dv.name, unit=dv.unit_expr, lo=dv.lo, hi=dv.hi) for dv in d.design_variables
-                    ],
-                    constraints=[
-                        ConstraintView(
-                            id=c.constraint_id,
-                            metric=c.metric_port,
-                            cmp=c.comparator,
-                            rhs_kind="symbolic" if c.rhs_expr else "scalar",
-                            rhs=c.rhs_expr if c.rhs_expr else str(c.threshold),
-                            unit=c.unit_expr,
-                        )
-                        for c in d.constraints
-                    ],
-                    locked_constants=[
-                        ConstantView(name=c.name, value=c.value, unit=c.unit_expr) for c in d.constants
-                    ],
-                )
-                bfit = estimate_budget_fit(
-                    preset=req.budget_preset,
-                    limits=limits,
-                    config=self.config,
-                    preflight=self.preflight,
-                    n_subsystems=len(d.subsystems),
-                    n_design_variables=len(d.design_variables),
-                    parent_ws=parent_ws,
-                )
-                proposal = DirectiveProposal(
-                    directive_text=cleaned_text[:3300],
-                    summary=summary,
-                    task_spec_draft=draft_dict,
-                    recommended_physics_profile=rec_profile,
-                    profile_rationale=d.profile_rationale[:300],
-                    assumptions=list(d.assumptions)[:8],
-                    warnings=warnings[:8],
-                    draft_errors=[e[:220] for e in hard_errors[:4]],
-                    refines_project_id=req.tagged_project_id,
-                    changes_vs_parent=list(d.changes_vs_parent)[:12],
-                    budget_fit=bfit,
-                )
+                if blocks:
+                    # never ship an unchecked "ready" directive: ask the user the targeted question instead
+                    qs: list[ClarifyingQuestion] = []
+                    for f in blocks[:4]:
+                        topic = {"S1": "constants", "S2": "bounds_units", "S0": "bounds_units", "S3": "objective", "S5": "bounds_units",
+                                 "S6": "constraint", "S8": "scope", "S9": "constants"}.get(f.stage, "scope")
+                        q = f.question or (f"The draft still violates {f.code}: {f.message} How should it be restated?")
+                        qs.append(ClarifyingQuestion(id=f"q{len(qs) + 1}", topic=topic, question=q[:300]))
+                    clarify = ("Before I can hand this to the engine I need to settle " + ("this point" if len(qs) == 1
+                               else "these points") + ".", qs)
+                else:
+                    tsd_final = run.draft
+                    cleaned_text = text_now
+                    warnings.extend(f.message for f in run.findings if f.severity == "WARN")
+                    warnings.extend("auto-repaired: " + r for r in run.report.repaired)
+                    warnings.extend(open_ended_closure_lint(tsd_final))
+                    declared_names = {dv.name for dv in tsd_final.design_variables} | {c.name for c in tsd_final.global_constants}
+                    for obj in tsd_final.objectives:
+                        if obj.metric_port not in declared_names:
+                            warnings.append(f"Metric {obj.metric_port} is not a declared variable; a component must produce it.")
+                    for con in tsd_final.constraints:
+                        if con.metric_port not in declared_names:
+                            warnings.append(f"Constraint metric {con.metric_port} is not a declared variable; a component must produce it.")
+                    draft_dict = tsd_final.model_dump(mode="json")
+                    summary = DirectiveSummary(
+                        task_id_hint=tsd_final.task_id, regime=tsd_final.physical_regime[:400],
+                        subsystems=list(tsd_final.required_subsystems),
+                        objectives=[ObjectiveView(id=o.objective_id, metric=o.metric_port, direction=o.direction, unit=o.unit_expr,
+                                                  target=o.target_value) for o in tsd_final.objectives],
+                        design_variables=[DesignVarView(name=dv.name, unit=dv.unit_expr, lo=dv.lo, hi=dv.hi)
+                                          for dv in tsd_final.design_variables],
+                        constraints=[ConstraintView(id=c.constraint_id, metric=c.metric_port, cmp=c.comparator,
+                                                    rhs_kind="symbolic" if c.rhs_expr else "scalar",
+                                                    rhs=c.rhs_expr if c.rhs_expr else str(c.threshold), unit=c.unit_expr)
+                                     for c in tsd_final.constraints],
+                        locked_constants=[ConstantView(name=c.name, value=c.value, unit=c.unit_expr)
+                                          for c in tsd_final.global_constants])
+                    bfit = estimate_budget_fit(
+                        preset=req.budget_preset, limits=limits, config=self.config, preflight=self.preflight,
+                        n_subsystems=len(tsd_final.required_subsystems), n_design_variables=len(tsd_final.design_variables),
+                        parent_ws=parent_ws)
+                    digest = run.report.task_spec_digest or ""
+                    proposal = DirectiveProposal(
+                        directive_text=cleaned_text[:3300], summary=summary,
+                        task_spec_draft=draft_dict if req.want_task_spec_draft else None,
+                        recommended_physics_profile=rec_profile, profile_rationale=d.profile_rationale[:300],
+                        assumptions=list(d.assumptions)[:8], warnings=warnings[:8], draft_errors=[],
+                        refines_project_id=req.tagged_project_id, changes_vs_parent=list(d.changes_vs_parent)[:12],
+                        budget_fit=bfit, ready=True, preflight_digest=digest, contract_digest=contract.contract_digest,
+                        repairs_applied=list(run.report.repaired)[:12],
+                        preflight_findings=[PreflightFindingView(
+                            code=f.code, severity=f.severity, stage=f.stage, message=f.message, offenders=list(f.offenders),
+                            auto_fix=f.auto_fix) for f in run.findings[:8]],
+                        handoff=StructuredHandoff(
+                            directive_text=cleaned_text[:3300], task_spec_draft=draft_dict, physics_profile=engine_profile,
+                            contract_digest=contract.contract_digest, preflight_digest=digest,
+                            repairs_applied=list(run.report.repaired)[:12]) if req.want_task_spec_draft else None)
 
             turn_cost = gov.actual_cost(fast_model, total_in, total_out) if fast_model in self.config.pricing else 0.0
             u = gov.usage()
             return PlannerResponse(
-                kind=out.kind,
-                message_md=("The draft still needs revision before it can run." if proposal and proposal.draft_errors
-                            else redact_secrets(out.message_md)[:2400]),
-                questions=list(out.questions)[:4],
+                kind="clarify" if clarify is not None else out.kind,
+                message_md=(clarify[0] if clarify is not None else redact_secrets(out.message_md)[:2400]),
+                questions=(clarify[1] if clarify is not None else list(out.questions)[:4]),
                 proposal=proposal,
                 usage=PlannerUsage(
                     input_tokens=total_in,

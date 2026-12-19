@@ -49,6 +49,11 @@ class TerminationState:
     coverage_note: str = ""
     stall_causes: Mapping[str, int] = field(default_factory=dict)  # zero-progress cycles of the current streak by cause
     recovery_pending: bool = False
+    #: problem-space map (optional, defaults keep every existing caller unchanged)
+    limits_certified: int = 0        # bottlenecks promoted to PHYSICAL_LIMIT_CERTIFIED
+    frontier_open: int = -1          # size of the LIVE filtered `rank_bottlenecks(..., problem_space=ps)` list; -1 = unknown
+    frontier_all_terminal: bool = False   # every mapped bottleneck is RESOLVED or PHYSICAL_LIMIT_CERTIFIED
+    frontier_note: str = ""
 
 
 def _best(front: Sequence[Mapping[str, Any]], objective_id: str, direction: str) -> float | None:
@@ -113,6 +118,11 @@ def evaluate_termination(s: TerminationState) -> tuple[str | None, str]:
         # P1-5: convergence needs every locked objective bound to a certified output with a value on the front; a model
         # whose front carries `Objectives: {}` (or a subset) is incomplete, never "converged"
         covered = all(_best(s.front, o.objective_id, o.direction) is not None for o in objs)
+        # FRONTIER_EXHAUSTED_CERTIFIED: nothing is left to attack (live ranking empty), every mapped bottleneck is resolved or a
+        # proven physical limit, and at least one limit is proven; a target the physics rules out is a result, not a stall
+        if (s.limits_certified >= 1 and s.frontier_open == 0 and s.frontier_all_terminal and covered and s.coverage_ok):
+            return "FRONTIER_EXHAUSTED_CERTIFIED", (s.frontier_note or f"{s.limits_certified} proven physical limit(s); "
+                                                    "every other bottleneck resolved")
         if s.dominating_alerts == 0 and covered and s.coverage_ok:
             gaps = []
             for o in objs:

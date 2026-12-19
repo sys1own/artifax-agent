@@ -190,6 +190,19 @@ def audit_workspace(ws: Path) -> dict[str, Any]:
                     vault_ok, vault_err = False, f"{vr}: {exc.code}"
                     break
         checks["vault_bundles_blake3"] = vault_ok
+        # every certified physical limit of the problem-space map points at a vault run / sealed certificate that exists in this
+        # workspace (additive: a workspace without a map, or without limits, passes)
+        ps_ok = True
+        ps_raw = (json.loads(row["fsm_context_json"] or "{}").get("problem_space") or {}).get("bottlenecks") or {}
+        for st in ps_raw.values():
+            lim = st.get("limit") if st.get("status") == "PHYSICAL_LIMIT_CERTIFIED" else None
+            if not lim:
+                continue
+            if lim.get("kind") == "INFEASIBILITY_0X17":
+                ps_ok &= any(c["certificate_blake3"] == lim.get("certificate_blake3") for c in certs)
+            else:
+                ps_ok &= bool(lim.get("vault_run_id")) and lim["vault_run_id"] in vault_runs
+        checks["problem_space_pointers"] = ps_ok
         used_shbt_digest = (man or {}).get("shbt_pack_blake3") or (
             task.shbt_pack_blake3 if (checks["task_lock_0x10"] and task is not None) else None
         )

@@ -30,17 +30,16 @@ from ..composition.rhs_expr import RhsError, eval_rhs_ast, rhs_ast, rhs_symbols
 from ..control.direct_definition import _definitions
 from ..control.input_normalizer import normalize_thousands
 from ..control.implicit_binding import _inline
+from ..schemas.engine_contract import MAX_PROBES, RESERVED_SYMBOLS
 
 __all__ = ["RESERVED_SYMBOLS", "rename_reserved_symbols", "DomainIssue", "DomainReport", "stated_endpoints", "check_domain_wellposedness", "domain_diagnostic",
            "repair_auxiliary_bounds", "MAX_PROBES", "TRIM_STEP", "MAX_TRIM_STEPS"]
 
-MAX_PROBES = 4096
 TRIM_STEP = 0.05          # fraction of the ORIGINAL span one repair step moves an endpoint inward
 MAX_TRIM_STEPS = 5        # so no endpoint ever moves more than 25 % of its span
 _NUDGE = 0.02             # probe offset used to test that a defect is caused by an open endpoint
 # Names the embedded verifier reads as its own symbols (probed: a `searched`/`parameters` entry named `t`, the time axis, is
 # refused with SI_OR_SEMANTIC_MISMATCH, `pi` is the constant). A locked id with one of these names could never certify.
-RESERVED_SYMBOLS = frozenset({"t", "pi"})
 _RENAME_KEYS = frozenset({"name", "metric_port", "definition_expr", "rhs_expr", "lhs_expr"})
 _BUILTINS = {"pi": math.pi, "e_euler": math.e}
 _NUM_RE = re.compile(r"(?<![A-Za-z_0-9.])(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)")

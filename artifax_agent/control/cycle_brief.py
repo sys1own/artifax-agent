@@ -30,7 +30,8 @@ from .bottleneck import Bottleneck
 
 __all__ = ["CycleBrief", "build_brief", "estimate_tokens", "BLOCK_CAPS", "MAX_BRIEF_TOKENS", "RECOVERY_CAP"]
 
-BLOCK_CAPS = {"A": 1200, "B": 1400, "C": 1300, "D": 1000, "E": 1000}
+#: Block P (the deterministic problem-space map) takes 1000 tokens; the others shrink so the total (5750) stays under the 5900-token budget
+BLOCK_CAPS = {"A": 1200, "B": 1000, "C": 750, "P": 1000, "D": 650, "E": 1150}
 REJECTION_CAP = 400
 MAX_BRIEF_TOKENS = 6000
 RECOVERY_CAP = 350
@@ -62,7 +63,7 @@ class CycleBrief:
 
     @property
     def text(self) -> str:
-        return "\n\n".join(self.blocks[k] for k in "ABCDE")
+        return "\n\n".join(self.blocks[k] for k in "ABCPDE" if self.blocks.get(k))
 
     @property
     def tokens(self) -> int:
@@ -156,14 +157,23 @@ def block_d(entries: Sequence[RefutationEntry]) -> str:
     return "\n".join(lines)
 
 
+PROBING_PROTOCOL = (
+    "PROBING PROTOCOL: every cycle must teach something even if refuted. (1) Read block P first: a certified LIMIT is closed, "
+    "never re-attack it; a BLOCKED_FORMULATION is a notation problem, not a physics verdict: reformulate the SAME law (factor "
+    "differences of powers into sums of positive terms, bound the domain away from poles) before changing the physics. "
+    "(2) After a refutation, claim a strictly smaller region or a different mechanism than the refuted regions listed. "
+    "(3) Never repeat a listed FORBIDDEN claim family. (4) Prefer the bottleneck named NEXT MOVE.")
+
+
 def block_e(phase: str, directive: str) -> str:
-    return "\n".join([f"# E. Directive (phase {phase})", directive])
+    return "\n".join([f"# E. Directive (phase {phase})", PROBING_PROTOCOL, directive])
 
 
 def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Mapping[str, Any]],
                 bottlenecks: Sequence[Bottleneck], refutations: Sequence[RefutationEntry], phase: str, directive: str,
                 l3_notes: Iterable[str] = (), shbt_context: str | None = None,
-                inherited: Any = None, rejections: Sequence[str] = (), recovery: str = "") -> CycleBrief:
+                inherited: Any = None, rejections: Sequence[str] = (), recovery: str = "",
+                problem_space_block: str = "") -> CycleBrief:
     a = block_a(task)
     if estimate_tokens(a) > BLOCK_CAPS["A"]:
         raise ConfigError("PINNED_SPINE_OVER_CAP", "the locked TaskSpec spine exceeds its 1,200-token pinned block")
@@ -196,7 +206,8 @@ def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Map
         room = BLOCK_CAPS["C"] - sum(estimate_tokens(x) + 1 for x in other)
         c_text = "\n".join([_fit(c_text, room), *other])
     blocks = {"A": a, "B": _fit(b_text, BLOCK_CAPS["B"]),
-              "C": _fit(c_text, BLOCK_CAPS["C"]), "D": _fit(d_text, BLOCK_CAPS["D"]),
+              "C": _fit(c_text, BLOCK_CAPS["C"]), "P": _fit(problem_space_block, BLOCK_CAPS["P"]) if problem_space_block else "",
+              "D": _fit(d_text, BLOCK_CAPS["D"]),
               "E": _fit(block_e(phase, directive), BLOCK_CAPS["E"])}
     brief = CycleBrief(blocks)
     if brief.tokens > MAX_BRIEF_TOKENS:  # unreachable with the caps above; kept as a fail-closed guard

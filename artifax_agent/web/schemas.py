@@ -185,6 +185,29 @@ class BudgetFit(StrictModel):
     priced: bool
 
 
+class PreflightFindingView(StrictModel):
+    code: str
+    severity: Literal["BLOCK", "WARN"]
+    stage: str
+    message: str = Field(..., max_length=240)
+    offenders: list[str] = Field(default_factory=list, max_length=6)
+    auto_fix: str = "NONE"
+
+
+class StructuredHandoff(StrictModel):
+    """Validated structured seed that travels with the human-readable directive (`artifax.planner_handoff.v1`).
+
+    The engine never trusts `preflight_digest`: `start_run` re-runs the same preflight on `task_spec_draft`, so a stale or forged
+    hand-off fails closed with the same findings. If the user edits `directive_text` the seed is dropped and the prose path runs."""
+    schema_version: Literal["artifax.planner_handoff.v1"] = "artifax.planner_handoff.v1"
+    directive_text: str = Field(..., max_length=3300)
+    task_spec_draft: dict[str, Any]
+    physics_profile: Literal["STANDARD", "SHBT_EXTENDED", "AUTO_FRONTIER"] = "STANDARD"
+    contract_digest: str
+    preflight_digest: str
+    repairs_applied: list[str] = Field(default_factory=list, max_length=12)
+
+
 class DirectiveProposal(StrictModel):
     directive_text: str = Field(..., max_length=3300)
     summary: DirectiveSummary
@@ -197,6 +220,13 @@ class DirectiveProposal(StrictModel):
     refines_project_id: str | None = None
     changes_vs_parent: list[str] = Field(default_factory=list, max_length=12)
     budget_fit: BudgetFit
+    # additive, optional (existing clients and stored proposals stay valid): the engine preflight verdict of this directive
+    ready: bool = False
+    preflight_digest: str | None = None
+    contract_digest: str | None = None
+    repairs_applied: list[str] = Field(default_factory=list, max_length=12)
+    preflight_findings: list[PreflightFindingView] = Field(default_factory=list, max_length=8)
+    handoff: StructuredHandoff | None = None
 
 
 class PlannerUsage(StrictModel):

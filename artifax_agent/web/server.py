@@ -26,7 +26,7 @@ from ..schemas.errors import ArtifaxError, ConfigError, IntegrityError
 from ..schemas.llm_io import TaskSpecDraft
 from ..service import ART
 from ..service.lineage import build_inherited_context, lineage_header, verify_lineage
-from ..service.lock import draft_to_task_spec
+from ..service.engine_preflight import run_engine_preflight
 from ..service.readonly import audit_workspace, pareto_doc, probe_point
 from ..storage.state_db import utc_now
 from .config import WebConfig, resolve_budget_limits
@@ -666,8 +666,10 @@ def create_app(
             assert body.task_spec_draft is not None
             try:
                 tsd = TaskSpecDraft.model_validate(body.task_spec_draft)
-                draft_to_task_spec(tsd, body.directive or json.dumps(body.task_spec_draft, sort_keys=True))
-                task_spec_raw = tsd.model_dump(mode="json")
+                pre = run_engine_preflight(tsd, body.directive or json.dumps(body.task_spec_draft, sort_keys=True))
+                if pre.blocks:  # the same pipeline INIT_LOCK runs: never hand the engine a seed it will reject
+                    raise ConfigError(pre.blocks[0].code, pre.blocks[0].detail[:240])
+                task_spec_raw = pre.draft.model_dump(mode="json")
                 if body.directive.strip():
                     task_spec_raw["raw_goal_text"] = body.directive.strip()[:4000]
             except Exception as exc:
@@ -852,8 +854,10 @@ def create_app(
             assert body.task_spec_draft is not None
             try:
                 tsd = TaskSpecDraft.model_validate(body.task_spec_draft)
-                draft_to_task_spec(tsd, combined_goal)
-                task_spec_raw = tsd.model_dump(mode="json")
+                pre = run_engine_preflight(tsd, combined_goal)
+                if pre.blocks:
+                    raise ConfigError(pre.blocks[0].code, pre.blocks[0].detail[:240])
+                task_spec_raw = pre.draft.model_dump(mode="json")
                 task_spec_raw["raw_goal_text"] = combined_goal[:4000]
             except Exception as exc:
                 err = ArtifaxError("TASK_SPEC_INVALID", str(exc)[:240])

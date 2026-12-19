@@ -12,10 +12,9 @@ import re
 from dataclasses import dataclass
 from typing import Collection, Mapping
 
-from hypo_verify.ir.capabilities import get_manifest
-from hypo_verify.ir.function_registry import FUNCTION_REGISTRY
 
-from ..composition.rhs_expr import RHS_FUNCTIONS
+from ..composition.engine_contract_build import supported_function_names
+from ..schemas.engine_contract import DIVISOR_FLOOR as _CONTRACT_DIVISOR_FLOOR
 from .diagnostics import Diagnostic, rank_diagnostics
 
 __all__ = ["DIVISOR_FLOOR", "PreflightFinding", "divisor_floor_findings", "blocking_findings", "preflight_expression", "preflight_slot_roles", "supported_functions", "ranked_hints"]
@@ -35,9 +34,7 @@ class PreflightFinding:
 
 def supported_functions() -> frozenset[str]:
     """Names the verifier accepts in an expression, live from the capability manifest and the registry."""
-    names = set(get_manifest().functions) | set(RHS_FUNCTIONS)
-    names |= {n for n, s in FUNCTION_REGISTRY.items() if getattr(s, "formal_supported", False) and not s.is_stochastic}
-    return frozenset(names)
+    return supported_function_names()
 
 
 def _py_syntax(expr: str) -> str:
@@ -135,7 +132,7 @@ def blocking_findings(expr: str) -> list[PreflightFinding]:
 
 
 # ------------------------------------------------------------------------------------------- swept-divisor floor
-DIVISOR_FLOOR = 1e-12   # the verifier's totalized-division floor (hypo_verify.research.meaningfulness._native_equation_domain_valid)
+DIVISOR_FLOOR = _CONTRACT_DIVISOR_FLOOR   # the verifier's totalized-division floor (hypo_verify.research.meaningfulness._native_equation_domain_valid)
 _Iv = tuple[float, float]
 
 
