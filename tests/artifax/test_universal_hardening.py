@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -14,7 +15,7 @@ import pytest
 import z3
 
 from artifax_agent.control.capability_preflight import blocking_findings, preflight_expression, preflight_slot_roles, ranked_hints
-from artifax_agent.control.diagnostics import (Diagnostic, enum_text, escape_markdown, inline_code, prefix_code, rank_diagnostics,
+from artifax_agent.control.diagnostics import (enum_text, escape_markdown, inline_code, prefix_code, rank_diagnostics,
                                                render_card, scrub_state_indices, truncate_words)
 from artifax_agent.control.input_normalizer import (exact_decimal, exact_z3_real, normalize_expression_field, normalize_thousands,
                                                     strip_lhs, strip_markup)
@@ -311,10 +312,11 @@ def test_log_text_is_markup_free_and_word_clipped() -> None:
 
 # ---------------------------------------------------------------------------------------- non-editable wheel
 def _maturin() -> list[str] | None:
-    for cmd in (["maturin"], [sys.executable, "-m", "maturin"]):
-        if subprocess.run([*cmd, "--version"], capture_output=True).returncode == 0:
-            return cmd
-    return None
+    exe = shutil.which("maturin")
+    if exe:
+        return [exe]
+    return [sys.executable, "-m", "maturin"] if subprocess.run([sys.executable, "-m", "maturin", "--version"],
+                                                              capture_output=True).returncode == 0 else None
 
 
 _WHEEL_CHILD = r"""
