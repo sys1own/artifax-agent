@@ -59,7 +59,7 @@ def _rederive_bound(form: dict[str, Any]) -> bool:
     lhs = conds[0].get("lhs")
     if lhs not in names:
         return False
-    params: dict[str, float] = {}
+    params: dict[str, float] = {"pi": math.pi, "e_euler": math.e}      # the builtin constants an expression may use
     for p in form.get("parameters") or []:
         v = _num(p.get("value"))
         if v is None:

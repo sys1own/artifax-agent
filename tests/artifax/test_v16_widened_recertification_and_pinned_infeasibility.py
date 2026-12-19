@@ -300,3 +300,30 @@ def test_a_law_written_with_ln_of_a_constant_still_proves_infeasibility(tmp_path
     assert cert is not None and cert.scope == "CERTIFIED_LAWS" and cert.law_vault_runs
     assert prove_infeasibility(fsm.active_ir(), _pinned_landauer_task(cap=1e-25, ln_call=True)) is None   # 9.57e-26 <= 1e-25
     db.close()
+
+
+def test_a_formula_using_the_builtin_pi_still_gets_a_rederived_envelope_bound() -> None:
+    """Live C2 finding: `A_f = pi*D^2/4` made the grid evaluation fail (pi unbound), the parent's bound 300 W was kept on the
+    wider box and Falsum falsified it; the builtin constants are now part of the evaluation environment."""
+    class _Dv:
+        lo, hi = 1.2, 4.5
+
+    class _Dd:
+        lo, hi = 0.15, 0.35
+
+    form = {"schema_version": "invar.form.sweep.v1", "target_id": "PARAM_SWEEP_UNIVERSAL",
+            "parameters": [{"name": "rho_w", "unit": "kg/m^3", "value": "1000", "sign": "positive", "origin": "user_explicit"},
+                           {"name": "C_d", "unit": "1", "value": "0.3", "sign": "positive", "origin": "user_explicit"},
+                           {"name": "eta_p", "unit": "1", "value": "0.5", "sign": "positive", "origin": "user_explicit"},
+                           {"name": "P_hotel", "unit": "W", "value": "15", "sign": "positive", "origin": "user_explicit"}],
+            "searched": [{"name": "D", "unit": "m", "low": "0.15", "high": "0.35", "sign": "positive"},
+                         {"name": "v", "unit": "m/s", "low": "1.2", "high": "2.0", "sign": "positive"}],
+            "formulas": [{"name": "A_f", "unit": "m^2", "expr": "pi*D^2/4", "origin": "derived"},
+                         {"name": "P_tot", "unit": "W", "expr": "0.5*rho_w*C_d*A_f*v^3/eta_p+P_hotel", "origin": "derived"}],
+            "conditions": [{"lhs": "P_tot", "op": "<=", "rhs": "300"}], "extrema": [],
+            "source_quote": "For every D in [0.15, 0.35] m and every v in [1.2, 2.0] m/s, P_tot <= 300 W."}
+    wide = widen_form_to_child_box(form, {"D": _Dd(), "v": _Dv()})
+    assert wide is not None
+    peak = 0.5 * 1000 * 0.3 * (3.141592653589793 * 0.35 ** 2 / 4) * 4.5 ** 3 / 0.5 + 15
+    assert float(wide["conditions"][0]["rhs"]) >= peak > 300.0
+    assert "[1.2, 4.5]" in wide["source_quote"]
