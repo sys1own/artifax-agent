@@ -38,7 +38,7 @@ Across browser attempts, **568,039 input tokens, 127,898 output tokens, and $0.4
 | Node syntax and selected Ruff checks | Exit 0; Ruff reported `All checks passed!` |
 | Focused Mode B, decomposition, and planner tests | 38 passed in 31.04s |
 | Import DAG, frozen core, and web suite, after live workspace cleanup | 204 passed in 109.69s |
-| Full non-live suite | Earlier repair snapshot: 2,600 passed, 1 skipped, 3 deselected in 19:17. Final revision post-cleanup run started; result pending. |
+| Full non-live suite, after live workspace cleanup | 2,603 passed, 1 skipped, 3 deselected in 1,138.95s (18:58) |
 | Frozen-core diff and hygiene | 0 bytes in frozen-core diff; scans found no credential or host-path indicators, environment files, temp artifacts in the changes, or README emoji |
 
 ## Prior revision: decomposition and uniqueness findings
@@ -185,4 +185,4 @@ The isolated live workspace was deleted completely. No `artifax serve` or live-v
 
 ## Push decision
 
-Main remains on HOLD unless all strict gates pass; the feature branch is the publication target for the repair work.
+The repairs and verification report were published to `devin/1797787540-autofill-verification`. Main was not pushed: vessel certification and live preservation of the original fixed-volume preference are still unverified. The verification virtual environment was removed after the post-cleanup gates finished.
