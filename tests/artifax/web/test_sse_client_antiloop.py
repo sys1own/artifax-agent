@@ -41,7 +41,7 @@ def test_duplicate_cycle_done_blocks_render_once_and_eof_reconnects_back_off(tmp
             assert calls["stream"] <= 2, f"tight reconnect loop: {calls['stream']} fetches in 0.7 s"
             playwright_sync.expect(page.locator(".line", has_text="Cycle 5 done")).to_have_count(1, timeout=3000)
             # the 5th stream carries the terminal frame; 500 + 1000 + 2000 + 4000 ms of escalating backoff precede it
-            page.wait_for_function("() => /GOAL_ACHIEVED_CERTIFIED/.test(document.body.innerText)", timeout=20000)
+            playwright_sync.expect(page.locator("body")).to_contain_text("GOAL_ACHIEVED_CERTIFIED", timeout=20000)
             assert calls["stream"] == 5 and time.monotonic() - t0 >= 6.0, "bounded exponential backoff, no zero-delay spin"
             for c in range(1, 6):
                 assert page.locator(".line", has_text=f"Cycle {c} done").count() == 1, f"Cycle {c} done rendered more than once"

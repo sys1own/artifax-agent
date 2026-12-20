@@ -171,6 +171,8 @@ problem classes) and one preflight. A directive is marked ready only after the s
 and a ready directive carries a structured hand-off that the engine re-validates on start. If something cannot be repaired
 without changing what you asked for, the planner asks a targeted question instead of returning a draft that would be rejected.
 
+When a clarification card appears, **Auto-fill & Run** delegates every remaining unanswered detail to the AI, shows the chosen values under **Assumed defaults**, and starts execution immediately after preflight passes. If auto-completion cannot produce a validated draft, it fails closed in the card and no run is started.
+
 During a run the engine keeps a problem-space map: refuted regions, formulation friction (a notation problem, not a physics
 verdict) and proven physical limits. A limit stays closed unless a later fidelity upgrade supersedes a law it was proved from.
 

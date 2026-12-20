@@ -177,6 +177,17 @@ def _normalize_text_units(text: str) -> str:
     return _TEXT_UNIT_RE.sub(lambda m: f"{m.group(1)} {m.group(2)}", text)
 
 
+def _expression_numbers(text: str) -> list[float]:
+    vals: list[float] = []
+    for fm in _FRACTION_RE.finditer(text):
+        den = float(fm.group(2))
+        if den:
+            vals.append(float(fm.group(1)) / den)
+    for m in re.finditer(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", text):
+        vals.append(float(m.group(0)))
+    return vals
+
+
 def _draft_numbers(draft: Any) -> list[float]:
     vals: list[float] = []
     for d in draft.design_variables:
@@ -191,18 +202,15 @@ def _draft_numbers(draft: Any) -> list[float]:
             vals.append(c.value * sc)
     for o in draft.objectives:
         vals += [v for v in (o.target_value, o.hypervolume_ref) if v is not None]
-        for m in re.finditer(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", getattr(o, "definition_expr", None) or ""):
-            vals.append(float(m.group(0)))
+        vals.extend(_expression_numbers(getattr(o, "definition_expr", None) or ""))
     for k in draft.constraints:
         if k.threshold is not None:
             vals.append(k.threshold)
         for text in (k.rhs_expr or "", k.description or "", getattr(k, "definition_expr", None) or ""):
-            for m in re.finditer(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", text):
-                vals.append(float(m.group(0)))
+            vals.extend(_expression_numbers(text))
     for eq in getattr(draft, "governing_equations", ()) or ():
         for text in (eq.lhs_expr or "", eq.rhs_expr or "", eq.description or ""):
-            for m in re.finditer(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", text):
-                vals.append(float(m.group(0)))
+            vals.extend(_expression_numbers(text))
     return [abs(float(v)) for v in vals if v is not None and math.isfinite(float(v))]
 
 

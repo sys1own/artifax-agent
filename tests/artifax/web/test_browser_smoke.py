@@ -17,6 +17,10 @@ def _launch_kwargs() -> dict:
     import os
 
     exe = os.environ.get("ARTIFAX_CHROMIUM")
+    if not exe:
+        import shutil
+
+        exe = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
     return {"headless": True, **({"executable_path": exe, "args": ["--no-sandbox"]} if exe else {})}
 
 from artifax_agent.web.config import WebConfig

@@ -348,7 +348,7 @@ def test_non_editable_wheel_resolves_every_bundled_resource_outside_the_checkout
     cache = Path(os.environ.get("ARTIFAX_WHEEL_TARGET_DIR") or REPO / "target" / "artifax-wheel-test")
     cache.mkdir(parents=True, exist_ok=True)
     out = tmp_path / "wheelhouse"
-    res = subprocess.run([*mat, "build", "--release", "-o", str(out)], cwd=REPO, env={**os.environ, "CARGO_TARGET_DIR": str(cache)},
+    res = subprocess.run([*mat, "build", "--release", "--interpreter", sys.executable, "-o", str(out)], cwd=REPO, env={**os.environ, "CARGO_TARGET_DIR": str(cache)},
                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1700)
     assert res.returncode == 0, res.stderr[-2000:]
     [wheel] = list(out.glob("artifax_agent-*.whl"))

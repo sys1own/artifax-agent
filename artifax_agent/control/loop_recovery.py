@@ -292,13 +292,17 @@ class LoopController:
         elif plan.pivot == "DECOMPOSE":
             if plan.failure_class in ("FALSUM_CYCLE_TOKEN_CAP", "CYCLE_TOKEN_CAP"):
                 body = ("The prose (Mode A) route hit its token cap and is on cooldown for this bottleneck — DO NOT choose "
-                        "MODE_A_NL; use MODE_B_STRUCTURED (zero verifier tokens) with every denominator written as a "
-                        "sum/product of strictly positive terms (factor A(x) - B(x)), or DECOMPOSE: certify ONE simpler "
-                        "intermediate quantity first in MODE_B_STRUCTURED. " + valid)
+                        "MODE_A_NL. DECOMPOSE the target law into atomic closed-form pieces: certify ONE simpler intermediate quantity "
+                        "(one geometric/physical relation) as its own small Layer-0 component in MODE_B_STRUCTURED first, then "
+                        "compose the objective/constraint from that certified output in the next Layer-1 component. Every "
+                        "newly decomposed component must attempt zero-token Mode B first; never reuse the prose route by "
+                        "stickiness. Write every denominator as a sum/product of strictly positive terms. " + valid)
             else:
-                body = ("The same formulation keeps failing: DO NOT re-submit it. Decompose the law: certify ONE simpler "
-                        "auxiliary quantity (fewer than 8 symbols, one physical relation, a different closed-form) as its own "
-                        "component first, then compose the target from its certified output next cycle. " + valid)
+                body = ("The same formulation keeps failing: DO NOT re-submit it. Decompose the law into atomic closed-form "
+                        "pieces: certify ONE simpler intermediate geometric/physical quantity (fewer than 8 symbols, one "
+                        "physical relation, a different closed-form) as its own Layer-0 component first, then compose the "
+                        "target from its certified output in the next Layer-1 component. The new component MUST attempt "
+                        "zero-token MODE_B_STRUCTURED first; Mode A is never sticky across cycles. " + valid)
         elif plan.pivot == "ROTATE":
             body = (f"{plan.bottleneck_id} is stalled; work on {plan.focus_bottleneck_id} this cycle (its certified output "
                     f"may supply the ports {plan.bottleneck_id} needs). {plan.bottleneck_id} returns afterwards. " + valid)

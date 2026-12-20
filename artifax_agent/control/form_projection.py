@@ -27,11 +27,12 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from hypo_verify.api.embedded import render_form_question, run_structured_fastpath
+from hypo_verify.ir.units import UnitParse, parse_unit
 from hypo_verify.nl.sample import evaluate_payload, structured_error_digest
 from hypo_verify.nl.target_schemas import FORM_BY_TARGET, form_wire_schema, is_target_form_payload
 
 from ..consistency.pinned_params import unlicensed_form_parameters
-from ..composition.rhs_expr import RhsError, eval_rhs_ast, rhs_ast
+from ..composition.rhs_expr import RhsError, eval_rhs_ast, parse_rhs, rhs_ast, rhs_dimension
 from ..schemas.engine_contract import RESERVED_SYMBOLS
 from ..schemas.llm_io import TargetId
 from ..sim.lowering import INTRINSICS
@@ -400,6 +401,113 @@ def _fractional_base_hint(form: Any) -> str:
                 "(dT = T_b - T_a) as a `searched` input or formula whose box has a finite POSITIVE lower bound "
                 "(dT_lo > 0) and raise that to the power; the exact rational SI unit (K^(5/4)) is preserved")
     return ""
+
+
+def _form_symbol_units(form: Any) -> dict[str, tuple[Any, Any]]:
+    """Declared units of a target form's parameters, searched inputs, formulas and unknowns (zero-token, tolerant)."""
+    out: dict[str, tuple[Any, Any]] = {"pi": (tuple(Fraction(0) for _ in range(7)), Fraction(1)),
+                                       "e": (tuple(Fraction(0) for _ in range(7)), Fraction(1))}
+    if not isinstance(form, dict):
+        return out
+    for key in ("parameters", "searched", "formulas", "balances", "unknowns"):
+        for item in form.get(key) or []:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name") or item.get("unknown")
+            unit = item.get("unit")
+            if not isinstance(name, str) or not isinstance(unit, str):
+                continue
+            try:
+                u = parse_unit(unit)
+            except Exception:
+                continue
+            out[name] = (u.dim, u.scale)
+    return out
+
+
+def _canonical_dimension(dim: Any) -> str:
+    try:
+        return UnitParse(tuple(dim), Fraction(1)).canonical_si_unit()
+    except Exception:
+        return "[" + ", ".join(map(str, dim)) + "]"
+
+
+def _source_entry_for_diagnostic(form: Any, collection: str, offending_id: str) -> tuple[str, str, str, str]:
+    """`(source field, expression, symbol, declared unit)` for a verifier diagnostic, translating compiled collection names
+    back to the exact TargetForm field the model authors."""
+    if not isinstance(form, dict):
+        return "", "", "", ""
+    token = str(offending_id or "")
+    stem = re.sub(r"^(eq|equation)_", "", token)
+    if str(collection) in ("equations", "symbols"):
+        for key in ("formulas", "balances"):
+            for i, item in enumerate(form.get(key) or []):
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or item.get("unknown") or "")
+                if name and name in (token, stem):
+                    return f"{key}[{i}].expr", str(item.get("expr") or ""), name, str(item.get("unit") or "")
+    if str(collection) in ("intent_items", "claims", "conditions"):
+        items = form.get("conditions") or []
+        idx = None
+        m = re.search(r"(\d+)$", token)
+        if m:
+            idx = max(0, int(m.group(1)) - 1)
+        elif token.isdigit():
+            idx = int(token)
+        if idx is not None and 0 <= idx < len(items) and isinstance(items[idx], dict):
+            item = items[idx]
+            return f"conditions[{idx}].lhs", str(item.get("lhs") or ""), str(item.get("lhs") or ""), ""
+    for key in ("parameters", "searched", "unknowns"):
+        for i, item in enumerate(form.get(key) or []):
+            if isinstance(item, dict) and str(item.get("name") or "") in (token, stem):
+                return f"{key}[{i}]", "", str(item.get("name") or ""), str(item.get("unit") or "")
+    return "", "", "", ""
+
+
+
+def _valid_symbol_inventory_hint(form: Any, binding: Mapping[str, Any] | None) -> str:
+    """Compact exact inventory of symbols a repair may legally reference (bounded; zero-token)."""
+    def names(key: str) -> list[str]:
+        if not isinstance(form, dict):
+            return []
+        out = []
+        for item in form.get(key) or []:
+            if isinstance(item, dict):
+                n = item.get("name") or item.get("unknown")
+                if isinstance(n, str):
+                    out.append(n)
+        return sorted(set(out))[:16]
+
+    b = binding or {}
+    locked = sorted(str(n) for n in (b.get("locked_constants") or {}).keys())[:16]
+    design = sorted(str(n) for n in (b.get("design_variables") or ()))[:16]
+    outputs = sorted(str(n) for n in (b.get("active_ports") or ()))[:16]
+    return (" Valid symbols: locked constants " + repr(locked) + "; design variables " + repr(design)
+            + "; certified upstream outputs " + repr(outputs) + "; form parameters " + repr(names("parameters"))
+            + "; searched inputs " + repr(names("searched")) + "; formulas " + repr(names("formulas"))
+            + "; unknowns " + repr(names("unknowns")) + ".")
+
+def _dimensional_mismatch_detail(form: Any, source_field: str, expr: str, symbol: str, declared_unit: str) -> str:
+    """A concrete dimensional repair: infer the expression's exact SI dimension under the declared symbol units and say
+    whether the unit or the expression is the offending half."""
+    if not expr or not declared_unit:
+        return ""
+    try:
+        ast = parse_rhs(expr).model_dump(mode="json")
+        dim, _scale = rhs_dimension(ast, _form_symbol_units(form))
+        actual = _canonical_dimension(dim)
+    except RhsError as exc:
+        return (f" Hint: `{expr}` cannot be dimensionally evaluated: {exc.message}. Repair the mixed terms first; every "
+                "operand of + or - must have the same SI unit, and dimensional powers need literal exponents.")
+    except Exception:
+        return ""
+    if actual == declared_unit:
+        return (f" Hint: `{expr}` already evaluates to {actual}; check downstream use of `{symbol}` or an affine-unit scale "
+                "rather than changing this expression.")
+    return (f" Hint: `{expr}` evaluates to {actual} under the declared symbol units, but `{source_field.rsplit('.', 1)[0]}.unit` "
+            f"declares {declared_unit}. Either declare the unit as {actual} or repair the expression so it evaluates to "
+            f"{declared_unit}; do not hide the conversion inside a dimensionless literal.")
 
 
 def dimensional_repair_hint(diagnostic: str, form: Any = None) -> str:
@@ -1192,10 +1300,18 @@ def preflight_form(form: Any, *, target_id: str | None = None, deep: bool = Fals
                           "`searched` input or `parameter` with that exact spelling. If it is a derived quantity, add a "
                           "formula entry for that exact name and unit before referencing it; do not reference "
                           "formula-name_min/name_max helper symbols unless you declare them as formulas too.")
+                extra += _valid_symbol_inventory_hint(form, binding)
+            source_field, source_expr, source_symbol, source_unit = _source_entry_for_diagnostic(
+                form, str(first.offending_collection), str(first.offending_id))
+            field = source_field or f"{first.offending_collection}[{first.offending_id}]"
+            if str(first.error_code) == "E_DIMENSIONAL_MISMATCH":
+                detail = _dimensional_mismatch_detail(form, source_field, source_expr, source_symbol, source_unit)
+                if detail and detail.strip() not in extra:
+                    extra += detail
             return FormDiagnostic(
                 f"compile pass '{cand.compile.failed_pass}' rejected the form: {diags}" + extra,
-                code=str(first.error_code), field=f"{first.offending_collection}[{first.offending_id}]",
-                hint=extra.strip())
+                code=str(first.error_code), field=field, expression=source_expr,
+                hint=extra.strip(), symbols=(source_symbol,) if source_symbol else ())
     if cand.compile is not None and cand.compile.early_verdict:
         return f"the form was classified {cand.compile.early_verdict}; it must be a formalised claim (verdict FORMALISED)"
     digest = structured_error_digest([cand])

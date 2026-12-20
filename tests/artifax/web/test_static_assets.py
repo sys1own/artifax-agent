@@ -81,6 +81,20 @@ def test_project_chip_shows_the_tagged_id_and_truncates_long_text() -> None:
             and "text-overflow: ellipsis" in css and "white-space: nowrap" in css)
 
 
+def test_auto_complete_ui_contract_is_safe_and_accessible() -> None:
+    app = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+    assert "auto_complete: !!autoComplete" in app
+    assert "Let AI decide all remaining unspecified details and start execution immediately" in app
+    assert "li.textContent = item;" in app
+    assert "details.className = 'assumed-defaults';" in app
+    assert "autoBtn.textContent = 'Resolving specs…';" in app
+    assert "autoBtn.textContent = 'Launching run…';" in app
+    assert "innerHTML" not in app[app.index("function renderAutoCompletedPlan"):app.index("async function submitClarification")]
+    assert ".auto-fill-btn" in css and ".clarify-status" in css and ".assumed-defaults" in css
+    assert "@media (max-width: 900px)" in css
+
+
 @pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
 def test_node_syntax_and_pure_js_unit_tests(tmp_path: Path) -> None:
     app_js = STATIC_DIR / "app.js"
@@ -158,6 +172,12 @@ test('dedupeEid and isRunnablePrompt work', () => {{
   assert.equal(app.dedupeEid(s, '10:0'), false);
   assert.equal(app.isRunnablePrompt('request failed: 500'), false);
   assert.equal(app.isRunnablePrompt('Design a cryogenic wall'), true);
+}});
+
+test('formatClarificationAnswers preserves partial answers as plain text', () => {{
+  const out = app.formatClarificationAnswers([{{ question: 'Width?', answer: '<b>0.1 m</b>' }}]);
+  assert.ok(out.startsWith('Clarification answers:'));
+  assert.ok(out.includes('- Width? <b>0.1 m</b>'));
 }});
 """,
         encoding="utf-8",

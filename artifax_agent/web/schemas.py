@@ -103,17 +103,6 @@ class PlannerMessage(StrictModel):
     text: str = Field(..., max_length=6000)
 
 
-class PlannerRequest(StrictModel):
-    mode: Literal["draft", "ask"] = "draft"
-    draft: str = Field("", max_length=8000)
-    messages: list[PlannerMessage] = Field(default_factory=list, max_length=12)
-    tagged_project_id: str | None = Field(None, pattern=PROJECT_ID_RE)
-    physics_profile: Literal["standard", "shbt", "auto-frontier"] = "standard"
-    budget_preset: Literal["quick", "standard", "deep", "custom"] = "standard"
-    budget_custom: BudgetRequest | None = None
-    want_task_spec_draft: bool = True
-
-
 class ClarifyingQuestion(StrictModel):
     id: str = Field(..., pattern=r"^q[1-4]$")
     topic: Literal[
@@ -129,6 +118,29 @@ class ClarifyingQuestion(StrictModel):
     ]
     question: str = Field(..., max_length=300)
     suggested_answers: list[str] = Field(default_factory=list, max_length=4)
+
+
+class ClarificationAnswer(StrictModel):
+    question_id: str = Field(..., pattern=r"^q[1-4]$")
+    answer: str = Field(..., max_length=600)
+
+
+class ClarificationState(StrictModel):
+    questions: list[ClarifyingQuestion] = Field(default_factory=list, max_length=4)
+    answers: list[ClarificationAnswer] = Field(default_factory=list, max_length=4)
+
+
+class PlannerRequest(StrictModel):
+    mode: Literal["draft", "ask"] = "draft"
+    draft: str = Field("", max_length=8000)
+    messages: list[PlannerMessage] = Field(default_factory=list, max_length=12)
+    tagged_project_id: str | None = Field(None, pattern=PROJECT_ID_RE)
+    physics_profile: Literal["standard", "shbt", "auto-frontier"] = "standard"
+    budget_preset: Literal["quick", "standard", "deep", "custom"] = "standard"
+    budget_custom: BudgetRequest | None = None
+    want_task_spec_draft: bool = True
+    auto_complete: bool = False
+    clarification_state: ClarificationState | None = None
 
 
 class DesignVarView(StrictModel):
@@ -245,6 +257,8 @@ class PlannerResponse(StrictModel):
     proposal: DirectiveProposal | None = None
     usage: PlannerUsage
     request_id: str
+    assumed_defaults: list[str] = Field(default_factory=list, max_length=8)
+    auto_completed: bool = False
 
 
 class RunAccepted(StrictModel):
@@ -311,6 +325,8 @@ class BudgetView(StrictModel):
     output_tokens: int = 0
     cycles_used: int = 0
     cycles_cap: int = 0
+    substantive_cycles_used: int = 0
+    retry_cycles_used: int = 0
     wall_clock_s: float = 0.0
     wall_clock_cap_s: float = 0.0
     pct: float = 0.0

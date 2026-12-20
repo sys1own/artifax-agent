@@ -196,8 +196,9 @@ def test_dossier_katex_renders_in_playwright_with_zero_errors(tmp_path: Path) ->
         time.sleep(0.05)
     assert server.started
 
-    exe = os.environ.get("ARTIFAX_CHROMIUM") or ("/usr/bin/google-chrome" if Path("/usr/bin/google-chrome").is_file() else None)
-    launch_kw = {"headless": True, **({"executable_path": exe, "args": ["--no-sandbox"]} if exe else {})}
+    from tests.artifax.web.test_browser_smoke import _launch_kwargs
+
+    launch_kw = _launch_kwargs()
     base_url = f"http://127.0.0.1:{port}"
     try:
         with playwright_sync.sync_playwright() as p:

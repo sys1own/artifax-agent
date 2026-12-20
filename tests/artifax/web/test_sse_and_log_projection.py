@@ -213,3 +213,37 @@ def test_sse_durable_replay_and_last_event_id(tmp_path: Path) -> None:
         ]
         assert durable
         assert all(int(f["eid"].split(":")[0]) > 2 for f in durable)
+
+
+def test_budget_projection_splits_substantive_cycles_from_untranslatable_retries(tmp_path: Path) -> None:
+    from artifax_agent.web.event_bridge import _read_budget_and_cycles
+
+    cfg = WebConfig(projects_dir=tmp_path / "projects", provider="test", reasoning_model="fake-pro",
+                    fast_model="fake-flash", pricing=PRICING_FIXTURE, runner="thread")
+    pid = "cycle-split-01"
+    ws = seed_workspace(cfg.projects_dir / pid)
+    db = open_db(ws, read_only=False)
+    try:
+        row = latest_run(db)
+        ctx = json.loads(row["fsm_context_json"] or "{}")
+        ctx["untranslatable_cycles"] = 4
+        with db.begin_immediate() as cur:
+            cur.execute("UPDATE runs SET current_cycle=?, fsm_context_json=? WHERE run_id=?",
+                        (8, json.dumps(ctx), row["run_id"]))
+    finally:
+        db.close()
+    budget, _cycles, _units = _read_budget_and_cycles(ws)
+    assert budget["cycles_used"] == 8
+    assert budget["substantive_cycles_used"] == 4
+    assert budget["retry_cycles_used"] == 4
+    app = create_app(cfg)
+    app.state.rate_limits_enabled = False
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        response = client.get(f"/api/v1/projects/{pid}/stream?once=true")
+    assert response.status_code == 200, response.text
+    frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    cycle_frames = [f for f in frames if f["type"] == "cycle_update" and f["data"].get("closed")]
+    assert cycle_frames
+    assert all(f["data"]["substantive_cycles_used"] == 4 for f in cycle_frames)
+    assert all(f["data"]["retry_cycles_used"] == 4 for f in cycle_frames)
+    assert all(f["data"]["cycles_cap"] == 10 for f in cycle_frames)

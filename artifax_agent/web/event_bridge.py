@@ -96,6 +96,9 @@ def _read_budget_and_cycles(ws: Path) -> tuple[dict[str, Any] | None, list[dict[
             rid = row["run_id"]
             limits = json.loads(row["budget_limits_json"] or "{}")
             ts = json.loads(row["task_spec_json"] or "{}")
+            run_ctx = json.loads(row["fsm_context_json"] or "{}")
+            raw_cycle = int(row["current_cycle"] or 0)
+            retry_cycles = min(max(0, int(run_ctx.get("untranslatable_cycles") or 0)), raw_cycle)
             obj_units = {o["objective_id"]: o.get("unit_expr", "1") for o in (ts.get("objectives") or [])}
             sp = db.query_one(
                 "SELECT COALESCE(SUM(CASE WHEN status='CRASH_CHARGED' THEN reserved_cost_usd "
@@ -115,8 +118,10 @@ def _read_budget_and_cycles(ws: Path) -> tuple[dict[str, Any] | None, list[dict[
                 "cap_usd": cap_usd,
                 "input_tokens": int(sp["tin"]) if sp else 0,
                 "output_tokens": int(sp["tout"]) if sp else 0,
-                "cycles_used": int(row["current_cycle"] or 0),
+                "cycles_used": raw_cycle,
                 "cycles_cap": int(limits.get("max_cycles") or 0),
+                "substantive_cycles_used": max(0, raw_cycle - retry_cycles),
+                "retry_cycles_used": retry_cycles,
                 "wall_clock_s": round(float(row["wall_clock_used_s"] or 0.0), 1),
                 "wall_clock_cap_s": float(limits.get("max_wall_clock_s") or 0.0),
                 "pct": round(min(100.0, (spent / cap_usd) * 100.0), 1) if cap_usd > 0 else 0.0,
@@ -210,10 +215,10 @@ async def stream_project_events(
         for crow in rows:
             cid = int(crow.get("cycle_id") or 0)
             if cid <= through:
-                out.extend(_emit_closed(crow, line))
+                out.extend(_emit_closed(crow, line, budget))
         return out
 
-    def _emit_closed(row: Mapping[str, Any], line: int) -> list[str]:
+    def _emit_closed(row: Mapping[str, Any], line: int, budget: Mapping[str, Any] | None = None) -> list[str]:
         nonlocal delivered
         cid = int(row["cycle_id"])
         if row["run_id"] != ctx.run_id:
@@ -222,7 +227,15 @@ async def stream_project_events(
         if not ts:
             return []  # old workspace without a journal entry for this cycle
         out: list[str] = []
-        for i, fr in enumerate(project_closed_cycle(ts, row, ctx)):
+        frames = project_closed_cycle(ts, row, ctx)
+        if budget is not None:
+            cycle_meta = {"cycles_cap": budget.get("cycles_cap"),
+                          "substantive_cycles_used": budget.get("substantive_cycles_used"),
+                          "retry_cycles_used": budget.get("retry_cycles_used")}
+            frames = [ProjectedFrame(event_type=fr.event_type, ts=fr.ts,
+                                     data=({**fr.data, **cycle_meta} if fr.event_type == "cycle_update" else fr.data))
+                      for fr in frames]
+        for i, fr in enumerate(frames):
             if (cid, i) <= acknowledged:
                 continue
             delivered = max(delivered, (cid, i))
@@ -381,7 +394,7 @@ async def stream_project_events(
         budget, cycles, obj_units = _read_budget_and_cycles(ws)
         ctx.objective_units.update(obj_units)
         for crow in cycles:
-            for chunk in _emit_closed(crow, line_no):
+            for chunk in _emit_closed(crow, line_no, budget):
                 yield chunk
                 last_send = time.monotonic()
         if budget is not None and budget != last_budget:
@@ -465,7 +478,7 @@ async def stream_project_events(
                 budget, cycles, obj_units = _read_budget_and_cycles(ws)
                 ctx.objective_units.update(obj_units)
                 for crow in cycles:
-                    for chunk in _emit_closed(crow, line_no):
+                    for chunk in _emit_closed(crow, line_no, budget):
                         yield chunk
                         last_send = time.monotonic()
                 if budget is not None and budget != last_budget:

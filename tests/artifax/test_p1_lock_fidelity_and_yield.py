@@ -22,7 +22,7 @@ from artifax_agent.schemas.budget import BudgetLimits
 from artifax_agent.schemas.errors import ConfigError
 from artifax_agent.schemas.falsum_envelope import BudgetExceededAbort
 from artifax_agent.schemas.llm_io import (
-    ConstantDraft, ConstraintDraft, DesignVariableDraft, ObjectiveDraft, TaskSpecDraft,
+    ConstantDraft, ConstraintDraft, DesignVariableDraft, GoverningEquationDraft, ObjectiveDraft, TaskSpecDraft,
 )
 from artifax_agent.schemas.task_spec import DesignVariableSpec, ObjectiveSpec
 from artifax_agent.service.lock import check_numeric_fidelity, draft_to_task_spec
@@ -49,6 +49,16 @@ def test_a_rational_literal_rewritten_as_a_different_number_is_rejected_with_a_d
     lost = check_numeric_fidelity(drifted, goal)
     assert lost and "100/1089" in lost[0] and "0.0918" in lost[0]
     assert check_numeric_fidelity(faithful, goal) == []
+
+
+def test_fraction_coefficients_inside_locked_expressions_satisfy_numeric_fidelity():
+    goal = "Use the spherical volume coefficient 4/3 in V = (4/3)*pi*r^3."
+    faithful = _draft(governing_equations=(GoverningEquationDraft(
+        equation_id="sphere_volume", lhs_expr="V", rhs_expr="(4/3)*pi*r^3", unit_expr="m^3"),))
+    assert check_numeric_fidelity(faithful, goal) == []
+    dropped = _draft(governing_equations=(GoverningEquationDraft(
+        equation_id="sphere_volume", lhs_expr="V", rhs_expr="pi*r^3", unit_expr="m^3"),))
+    assert any("4/3" in x for x in check_numeric_fidelity(dropped, goal))
 
 
 def test_unit_scaled_and_decade_equivalent_numbers_are_preserved_not_flagged():

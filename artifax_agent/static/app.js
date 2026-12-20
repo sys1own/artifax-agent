@@ -316,6 +316,12 @@
     return Math.min(BACKOFF_MAX_MS, Math.max(BACKOFF_MIN_MS, current * 2));
   }
 
+  function formatClarificationAnswers(answers) {
+    return 'Clarification answers:\n' + answers.map(function (a) {
+      return '- ' + a.question + ' ' + a.answer;
+    }).join('\n');
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       milestoneKey: milestoneKey,
@@ -329,7 +335,8 @@
       renderMathExpr: renderMathExpr,
       renderMarkdown: renderMarkdown,
       parseSseBuffer: parseSseBuffer,
-      dedupeEid: dedupeEid
+      dedupeEid: dedupeEid,
+      formatClarificationAnswers: formatClarificationAnswers
     };
   }
 
@@ -1044,6 +1051,18 @@
     }
   }
 
+  function setCycleBadge(rec, substantiveCycles, cap, retryCycles) {
+    rec.cycleCap = Number(cap || 0);
+    rec.substantiveCycles = Number(substantiveCycles || 0);
+    rec.retryCycles = Number(retryCycles || 0);
+    if (!rec.cycleCap) {
+      rec.cycSpan.textContent = 'Cycle ' + rec.substantiveCycles;
+      return;
+    }
+    rec.cycSpan.textContent = 'Cycle ' + rec.substantiveCycles + ' / ' + rec.cycleCap +
+      (rec.retryCycles > 0 ? ' · ' + rec.retryCycles + (rec.retryCycles === 1 ? ' retry' : ' retries') : '');
+  }
+
   function handleSsePayload(projectId, payload) {
     if (!payload || payload.event_version !== '2.0') return;
     if (!state.seenEids[projectId]) state.seenEids[projectId] = new Set();
@@ -1061,7 +1080,14 @@
       appendLogLine(rec, payload.ts, d.text || '', d.level || 'info');
     } else if (t === 'cycle_update') {
       updateStepper(rec, d.phase_step || 'diagnose', false);
-      rec.cycSpan.textContent = 'Cycle ' + (d.cycle || 0);
+      if (d.cycles_cap) {
+        setCycleBadge(rec, d.substantive_cycles_used != null ? d.substantive_cycles_used : (d.cycle || 0),
+                      d.cycles_cap, d.retry_cycles_used || 0);
+      } else if (rec.cycleCap) {
+        setCycleBadge(rec, rec.substantiveCycles, rec.cycleCap, rec.retryCycles);
+      } else {
+        rec.cycSpan.textContent = 'Cycle ' + (d.cycle || 0);
+      }
     } else if (t === 'budget_update') {
       var pct = Math.min(100, Math.max(0, Number(d.pct || 0)));
       rec.maxSpent = Math.max(rec.maxSpent || 0, Number(d.spent_usd || 0));  // committed spend never decreases
@@ -1069,7 +1095,8 @@
       rec.meterTxt.textContent = '$' + rec.maxSpent.toFixed(3) + ' / $' + Number(d.cap_usd || 0).toFixed(2) + ' (' + pct.toFixed(0) + '%)' + (pend > 0 ? ' · $' + pend.toFixed(3) + ' reserved' : '');
       rec.meterFill.style.width = pct + '%';
       if (d.cycles_cap) {
-        rec.cycSpan.textContent = 'Cycle ' + (d.cycles_used || 0) + ' / ' + d.cycles_cap;
+        setCycleBadge(rec, d.substantive_cycles_used != null ? d.substantive_cycles_used : (d.cycles_used || 0),
+                      d.cycles_cap, d.retry_cycles_used || 0);
       }
     } else if (t === 'artifact_updated') {
       if (state.inspectorId === projectId) {
@@ -1218,10 +1245,226 @@
     return { preset: state.budgetPreset };
   }
 
-  function renderPlannerResponse(resp) {
-    if (resp.usage) {
-      $('planner-chip').textContent = 'Planner today $' + Number(resp.usage.day_spent_usd || 0).toFixed(2) + ' / $' + Number(resp.usage.day_cap_usd || 0.5).toFixed(2);
+  function updatePlannerChip(usage) {
+    if (!usage) return;
+    $('planner-chip').textContent = 'Planner today $' + Number(usage.day_spent_usd || 0).toFixed(2) + ' / $' + Number(usage.day_cap_usd || 0.5).toFixed(2);
+  }
+
+  function runPreflightBlockerText() {
+    var blockers = (state.config && state.config.blockers) || [];
+    if (!blockers.length) return '';
+    return blockers.map(function (b) {
+      return (b.code ? b.code + ': ' : '') + (b.message || String(b));
+    }).join(' | ');
+  }
+
+  function runDisabledTitle(prefix, reason) {
+    return prefix + ': ' + reason;
+  }
+
+  function originalPlannerGoal() {
+    for (var i = 0; i < state.plannerMessages.length; i++) {
+      if (state.plannerMessages[i].role === 'user' && state.plannerMessages[i].text) {
+        return state.plannerMessages[i].text;
+      }
     }
+    return '';
+  }
+
+  function recordPlannerUserMessage(text) {
+    var last = state.plannerMessages[state.plannerMessages.length - 1];
+    if (last && last.role === 'user' && last.text === text) return false;
+    state.plannerMessages.push({ role: 'user', text: text });
+    addMessage('user', text);
+    return true;
+  }
+
+  function plannerRequestBody(draftText, autoComplete, clarificationState) {
+    return {
+      mode: 'draft',
+      draft: draftText,
+      messages: state.plannerMessages.slice(-12),
+      tagged_project_id: state.taggedId,
+      physics_profile: state.physicsProfile,
+      budget_preset: state.budgetPreset,
+      budget_custom: state.budgetPreset === 'custom' ? buildBudgetBody() : null,
+      want_task_spec_draft: true,
+      auto_complete: !!autoComplete,
+      clarification_state: clarificationState || null
+    };
+  }
+
+  function collectClarificationAnswers(card) {
+    var answers = [];
+    card.querySelectorAll('.clarify-question').forEach(function (qb) {
+      var input = qb.querySelector('.clarify-input');
+      var selected = qb.querySelector('.answer-chip.selected');
+      var answer = ((input && input.value.trim()) || (selected ? selected.textContent.trim() : ''));
+      if (answer) {
+        answers.push({
+          id: qb.getAttribute('data-question-id') || '',
+          question: qb.getAttribute('data-question-text') || 'Answer',
+          answer: answer
+        });
+      }
+    });
+    return answers;
+  }
+
+  function clarificationStateFromCard(card, answers) {
+    var questions = [];
+    card.querySelectorAll('.clarify-question').forEach(function (qb) {
+      var q = qb._plannerQuestion || {
+        id: qb.getAttribute('data-question-id') || '',
+        topic: 'scope',
+        question: qb.getAttribute('data-question-text') || '',
+        suggested_answers: []
+      };
+      questions.push({
+        id: q.id,
+        topic: q.topic || 'scope',
+        question: q.question || '',
+        suggested_answers: Array.isArray(q.suggested_answers) ? q.suggested_answers.slice(0, 4) : []
+      });
+    });
+    return {
+      questions: questions,
+      answers: answers.map(function (a) {
+        return { question_id: a.id, answer: a.answer };
+      })
+    };
+  }
+
+  function setClarifyLocked(card, locked) {
+    card.querySelectorAll('button, input').forEach(function (el) { el.disabled = locked; });
+  }
+
+  function setClarifyStatus(card, text) {
+    var status = card.querySelector('.clarify-status');
+    if (!status) return;
+    if (!text) {
+      status.hidden = true;
+      return;
+    }
+    status.hidden = false;
+    var label = status.querySelector('.clarify-status-text');
+    if (label) label.textContent = text;
+  }
+
+  function showClarifyNotice(card, text) {
+    var notice = card.querySelector('.clarify-notice');
+    if (!notice) {
+      notice = document.createElement('div');
+      notice.className = 'clarify-notice';
+      card.appendChild(notice);
+    }
+    notice.hidden = false;
+    notice.textContent = text;
+  }
+
+  function autoFailureText(resp, err) {
+    if (err) return err.message || String(err);
+    var prop = resp && resp.proposal;
+    var bits = [];
+    if (prop && prop.draft_errors && prop.draft_errors.length) bits.push(prop.draft_errors.join(' | '));
+    if (!bits.length && prop && prop.warnings && prop.warnings.length) bits.push(prop.warnings.join(' | '));
+    if (!bits.length && resp && resp.message_md) bits.push(resp.message_md);
+    return bits.join(' | ') || 'Auto-fill did not produce a runnable plan.';
+  }
+
+  function renderAutoCompletedPlan(resp) {
+    var prop = resp.proposal;
+    var preview = String(prop.directive_text || '');
+    if (preview.length > 700) preview = preview.slice(0, 697) + '…';
+    var meta = '$' + Number((resp.usage && resp.usage.cost_usd) || 0).toFixed(4) + ' · auto-completed';
+    var card = addMessage('assistant', preview, {
+      label: 'Auto-Completed Plan',
+      meta: meta,
+      extraClass: 'planner-card auto-completed-card'
+    });
+    var head = card.querySelector('.msg-head');
+    var pill = document.createElement('span');
+    pill.className = 'pill auto-pill';
+    pill.textContent = 'AI-completed';
+    var labelEl = head.firstElementChild;
+    var headGroup = document.createElement('span');
+    headGroup.className = 'msg-head-group';
+    head.insertBefore(headGroup, labelEl);
+    if (labelEl) headGroup.appendChild(labelEl);
+    headGroup.appendChild(pill);
+    var defaults = Array.isArray(resp.assumed_defaults) ? resp.assumed_defaults : [];
+    if (defaults.length) {
+      var details = document.createElement('details');
+      details.className = 'assumed-defaults';
+      var summary = document.createElement('summary');
+      summary.textContent = 'Assumed defaults (' + defaults.length + ')';
+      details.appendChild(summary);
+      var ul = document.createElement('ul');
+      defaults.forEach(function (item) {
+        var li = document.createElement('li');
+        li.textContent = item;
+        ul.appendChild(li);
+      });
+      details.appendChild(ul);
+      card.appendChild(details);
+    }
+    scrollFeed();
+    return card;
+  }
+
+  async function submitClarification(card, autoComplete) {
+    var answers = collectClarificationAnswers(card);
+    var answerText = answers.length ? formatClarificationAnswers(answers) : '';
+    var autoBtn = card.querySelector('.auto-fill-btn');
+    var continueBtn = card.querySelector('.clarify-continue-btn');
+    if (!autoComplete && !answers.length) {
+      showClarifyNotice(card, 'Select at least one answer or enter a custom answer before continuing.');
+      return;
+    }
+    if (answerText) recordPlannerUserMessage(answerText);
+    setClarifyLocked(card, true);
+    card.querySelectorAll('.clarify-notice').forEach(function (n) { n.hidden = true; });
+    if (autoComplete && autoBtn) autoBtn.textContent = 'Resolving specs…';
+    setClarifyStatus(card, autoComplete ? 'Resolving specs…' : 'Submitting answers…');
+    var draftText = autoComplete ? (originalPlannerGoal() || answerText) : answerText;
+    try {
+      var resp = await api('/api/v1/planner/plan', {
+        method: 'POST',
+        body: plannerRequestBody(draftText, autoComplete, clarificationStateFromCard(card, answers))
+      });
+      updatePlannerChip(resp.usage);
+      state.plannerMessages.push({ role: 'assistant', text: resp.message_md || '' });
+      var ready = !!(resp.proposal && resp.proposal.ready && resp.proposal.task_spec_draft);
+      if (!autoComplete) {
+        renderPlannerResponse(resp);
+        return;
+      }
+      if (ready) {
+        if (autoBtn) autoBtn.textContent = 'Launching run…';
+        setClarifyStatus(card, 'Launching run…');
+        renderAutoCompletedPlan(resp);
+        await runFromProposal(resp.proposal, true);
+        if (autoBtn) autoBtn.textContent = 'Auto-fill & Run';
+        var launchedStatus = card.querySelector('.clarify-status');
+        if (launchedStatus) launchedStatus.classList.add('complete');
+        setClarifyStatus(card, 'Run launched');
+        return;
+      }
+      throw new Error(autoFailureText(resp, null));
+    } catch (err) {
+      setClarifyLocked(card, false);
+      if (autoBtn) {
+        autoBtn.textContent = 'Auto-fill & Run';
+        autoBtn.disabled = !!runPreflightBlockerText();
+      }
+      if (continueBtn) continueBtn.disabled = false;
+      setClarifyStatus(card, '');
+      showClarifyNotice(card, autoComplete ? autoFailureText(null, err) : (err.message || String(err)));
+    }
+  }
+
+  function renderPlannerResponse(resp) {
+    updatePlannerChip(resp.usage);
     var meta = '$' + Number((resp.usage && resp.usage.cost_usd) || 0).toFixed(4) + ' · today $' + Number((resp.usage && resp.usage.day_spent_usd) || 0).toFixed(2);
     var card = addMessage('assistant', resp.message_md || '', {
       label: 'Artifax Flash Planner',
@@ -1233,30 +1476,84 @@
     if (resp.kind === 'clarify' && resp.questions && resp.questions.length) {
       resp.questions.forEach(function (q) {
         var qb = document.createElement('div');
-        qb.className = 'proposal-box';
+        qb.className = 'proposal-box clarify-question';
+        qb.setAttribute('data-question-id', q.id || '');
+        qb.setAttribute('data-question-text', q.question || '');
+        qb._plannerQuestion = { id: q.id || '', topic: q.topic || 'scope', question: q.question || '', suggested_answers: Array.isArray(q.suggested_answers) ? q.suggested_answers.slice(0, 4) : [] };
         var qt = document.createElement('div');
+        qt.className = 'clarify-q-text';
         qt.textContent = q.question;
         qb.appendChild(qt);
+        var input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'clarify-input';
+        input.maxLength = 600;
+        input.placeholder = 'Custom answer (optional)';
+        input.setAttribute('aria-label', 'Custom answer for ' + (q.question || 'planner question'));
         if (q.suggested_answers && q.suggested_answers.length) {
           var chips = document.createElement('div');
           chips.className = 'q-chips';
           q.suggested_answers.forEach(function (ans) {
             var b = document.createElement('button');
             b.type = 'button';
-            b.className = 'small';
+            b.className = 'small answer-chip';
             b.textContent = ans;
+            b.setAttribute('aria-pressed', 'false');
             b.addEventListener('click', function () {
-              var cur = $('directive').value.trim();
-              $('directive').value = cur ? (cur + '\n' + ans) : ans;
-              updateComposerState();
-              $('directive').focus();
+              chips.querySelectorAll('.answer-chip').forEach(function (other) {
+                other.classList.toggle('selected', other === b);
+                other.setAttribute('aria-pressed', other === b ? 'true' : 'false');
+              });
+              input.value = '';
             });
             chips.appendChild(b);
           });
           qb.appendChild(chips);
         }
+        input.addEventListener('input', function () {
+          qb.querySelectorAll('.answer-chip').forEach(function (chip) {
+            chip.classList.remove('selected');
+            chip.setAttribute('aria-pressed', 'false');
+          });
+        });
+        qb.appendChild(input);
         card.appendChild(qb);
       });
+
+      var clarifyActions = document.createElement('div');
+      clarifyActions.className = 'proposal-actions clarify-actions';
+      var continueBtn = document.createElement('button');
+      continueBtn.type = 'button';
+      continueBtn.className = 'clarify-continue-btn';
+      continueBtn.textContent = resp.questions.length > 1 ? 'Submit Answers' : 'Continue';
+      continueBtn.addEventListener('click', function () { submitClarification(card, false); });
+      var autoBtn = document.createElement('button');
+      autoBtn.type = 'button';
+      autoBtn.className = 'auto-fill-btn';
+      autoBtn.textContent = 'Auto-fill & Run';
+      var autoLabel = 'Let AI decide all remaining unspecified details and start execution immediately';
+      autoBtn.title = autoLabel;
+      autoBtn.setAttribute('aria-label', autoLabel);
+      var preflightReason = runPreflightBlockerText();
+      if (preflightReason) {
+        autoBtn.disabled = true;
+        autoBtn.title = runDisabledTitle('Run disabled by server preflight', preflightReason);
+      }
+      autoBtn.addEventListener('click', function () { submitClarification(card, true); });
+      clarifyActions.appendChild(continueBtn);
+      clarifyActions.appendChild(autoBtn);
+      var status = document.createElement('div');
+      status.className = 'clarify-status';
+      status.hidden = true;
+      var spinner = document.createElement('span');
+      spinner.className = 'css-spinner';
+      spinner.setAttribute('aria-hidden', 'true');
+      var statusText = document.createElement('span');
+      statusText.className = 'clarify-status-text';
+      status.appendChild(spinner);
+      status.appendChild(statusText);
+      clarifyActions.appendChild(status);
+      card.appendChild(clarifyActions);
     }
 
     if (resp.kind === 'directive' && resp.proposal) {
@@ -1315,6 +1612,12 @@
         he.className = 'muted-note';
         he.textContent = 'Run disabled, draft invalid: ' + hardErrs.join(' | ') + ' (edit the directive and ask again, or apply it to the input to run as prose)';
         card.appendChild(he);
+      } else {
+        var runPreflightReason = runPreflightBlockerText();
+        if (runPreflightReason) {
+          runBtn.disabled = true;
+          runBtn.title = runDisabledTitle('Run disabled by server preflight', runPreflightReason);
+        }
       }
       runBtn.addEventListener('click', function () {
         runFromProposal(prop);
@@ -1380,10 +1683,11 @@
     });
   })();
 
-  async function runFromProposal(prop) {
+  async function runFromProposal(prop, throwOnError) {
     if (state.startInFlight) {
       showToast('A run is already being started.', 'warn');
-      return;
+      if (throwOnError) throw new Error('A run is already being started.');
+      return false;
     }
     state.startInFlight = true;
     var mode = prop.task_spec_draft ? 'task_spec_draft' : 'goal';
@@ -1415,9 +1719,12 @@
       }
     } catch (err) {
       addMessage('error', err.message + (err.rolledBackProject ? ' (the unstarted project was removed; nothing was run)' : ''));
+      if (throwOnError) throw err;
+      return false;
     } finally {
       state.startInFlight = false;
     }
+    return true;
   }
 
   // ========================================================================= Slash commands (0 tokens)

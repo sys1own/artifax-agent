@@ -10,7 +10,7 @@ from artifax_agent.schemas.errors import ConfigError
 from artifax_agent.service.lock import draft_to_task_spec
 from artifax_agent.web.config import WebConfig
 from artifax_agent.web.log_projector import ProjectorContext, project_event
-from artifax_agent.web.planner import PLANNER_SYSTEM_PROMPT, PlannerDirectiveLLM, open_ended_closure_lint
+from artifax_agent.web.planner import PLANNER_SYSTEM_PROMPT, PlannerDirectiveLLM, _open_ended_errors, open_ended_closure_lint
 from artifax_agent.web.server import create_app
 
 from .conftest import PRICING_FIXTURE, sample_task_draft
@@ -38,6 +38,18 @@ def test_prompt_contract_demands_closed_interior_compact_open_ended_directives()
     assert "2-3 objectives, 3-5 design variables, 1-3 physical sanity constraints" in p
     assert "never claim it came from the user" in p
     assert "Prefer asking, EXCEPT when the user delegated" in p
+    assert "Never treat brevity or an incomplete prompt as delegation" in p
+    assert "or names\n   only a goal" not in p
+
+
+def test_auto_only_exact_compactness_does_not_restrict_valid_explicit_open_ended_specs():
+    base_obj = dict(_directive().objectives[0].model_dump(mode="json"))
+    explicit = _directive(
+        objectives=[{**base_obj, "objective_id": f"obj{i}", "metric_port": f"m{i}"} for i in range(3)],
+        design_variables=[{"name": f"v{i}", "unit_expr": "m", "lo": 0.001, "hi": 0.01} for i in range(5)],
+    )
+    assert not any("objectives" in e and "design variables" in e for e in _open_ended_errors(explicit))
+    assert any("exactly 2 objectives" in e for e in _open_ended_errors(explicit, strict_compact=True))
 
 
 def test_lint_flags_oversized_unconstrained_and_zero_touching_drafts_and_passes_a_compact_one():
@@ -92,6 +104,8 @@ def test_delegated_draft_retries_bad_scope_bounds_and_units_before_it_is_runnabl
     previous, repair = clients[1].seen_messages[-1][-2:]
     assert previous["role"] == "assistant" and json.loads(previous["content"])["directive"]["constraints"] == []
     assert "Repair the draft above" in repair["content"]
+    assert "2-3 objectives, 3-5 design variables" in repair["content"]
+    assert "return exactly 2 objectives" not in repair["content"]
     proposal = ret.json()["proposal"]
     assert proposal["draft_errors"] == []
     assert proposal["task_spec_draft"]["global_constants"] == good["constants"]

@@ -80,6 +80,13 @@ MODE_A_FALLBACK_AFTER = 2  # exhausted Mode B projections on one (target, bottle
 MODE_A_MAX_PER_BOTTLENECK = 3  # Mode A fallbacks spent on one (target, bottleneck); a repeated brief is never re-spent
 MODE_A_COOLDOWN_CYCLES = 1
 NL_BRIEF_TRANSLATION_TOKENS = 3000  # worst-case tokens of the Flash call that writes the Mode A brief when none exists
+NL_BRIEF_ATOMIC_GUIDANCE = (
+    "Write ONE atomic closed-form physical claim that can be verified independently. Do not fold a multi-step "
+    "derivation or a chain of intermediate geometric/physical quantities into one monolithic brief. If the engineer's "
+    "conclusion depends on intermediate quantities, state only the immediate bottleneck relation and name its certified "
+    "inputs; decomposition into upstream/downstream components is the control loop's job. Keep the brief compact and "
+    "dimensionally explicit."
+)
 DEFAULT_PROJECTION_ATTEMPT_TOKENS = 7000  # planning estimate of one Flash projection attempt before any was measured
 PROJECTION_MEMORY_PER_KEY = 3  # failure fingerprints of earlier cycles shown to the next projection (bounded)
 
@@ -680,7 +687,7 @@ class OuterLLMAgent:
         if not brief_text:
             try:
                 brief_text = self.translate("NL_HYPOTHESIS_BRIEF", reasoning_text, NlBriefOut, inventory,
-                                            cycle_id=cycle_id).nl_hypothesis_brief
+                                            cycle_id=cycle_id, guidance=NL_BRIEF_ATOMIC_GUIDANCE).nl_hypothesis_brief
             except TranslationFailed:
                 brief_text = None
         if not brief_text:
