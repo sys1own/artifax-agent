@@ -164,4 +164,4 @@ These were universal fixes inside `artifax_agent/`, with new or extended offline
 
 ## Cleanup and push decision
 
-Temporary live artifacts were deleted completely: `/tmp/artifax-devin-verify/`, `/tmp/artifax-venv/`, and the temporary gate environment `/tmp/artifax-final-venv` are absent; test temporary directories and gate logs were removed; the `artifax serve`/worker/pytest/cargo process check is clean. No commit or push has been made yet.
+Temporary live artifacts were deleted completely: `/tmp/artifax-devin-verify/`, `/tmp/artifax-venv/`, and the temporary gate environment `/tmp/artifax-final-venv` are absent; test temporary directories and gate logs were removed; the `artifax serve`/worker/pytest/cargo process check is clean. At the time this report was sealed before the conditional push, no commit or push had been made. Every P0/P1 gate and every offline hard gate passed, satisfying the push condition; the resulting pushed commit is recorded in the repository history.
