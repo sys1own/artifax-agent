@@ -318,7 +318,7 @@ def extend_wiring(task: TaskSpec, active: Sequence[CertifiedComponent], active_w
     active_producers = [(c.component_id, q) for c in active if c.component_id != candidate.component_id
                         for q in c.ports if is_producing_port(q.role)]
     for p in candidate.ports:
-        if not is_wireable_input(p.role):
+        if not is_wireable_input(p.role) or (candidate.component_id, p.name) in driven:
             continue
         cands = _match_input_candidates(p, candidate.component_id, active_producers, dvs, consts)
         if p.role == SlotRole.READ_ONLY_PARAMETER and not cands:

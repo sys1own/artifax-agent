@@ -266,12 +266,18 @@ def _sim_usage_lines(ir: Any, lang: str, ws: Path) -> list[str]:
         lines += ["Build with `cargo build --release`, then pipe one JSON request to the produced binary:", "",
                   "    echo '" + request + "' | ./target/release/artifax_sim", ""]
     else:
-        lines += ["Build `c++ -std=c++20 -O2 simulator.cpp -o simulator`; one point per line, design variables in order:",
+        lines += ["Build `c++ -std=c++20 -O2 -fno-fast-math simulator.cpp -o simulator`; one point per line,",
+                  "whitespace-separated design variables in order: " + ", ".join(f"`{n}`" for n in names) + ".",
                   "", "    echo '" + " ".join(f"{(float(d.lo) + float(d.hi)) / 2:.6g}" for d in ir.design_variables)
-                  + "' | ./simulator", ""]
-    lines += ["Protocol `artifax.sim.v1`: a JSON object on stdin with `cmd` = `info` (model digest, components) or `probe`",
-              "(`points` is a list of objects keyed by design-variable name, or arrays in this order: "
-              + ", ".join(f"`{n}`" for n in names) + "). The answer is one JSON line with `results`.", ""]
+                  + "' | ./simulator", "",
+                  "Each input line emits one canonical point-result JSON object directly (not an `artifax.sim.v1` "
+                  "request/response envelope) with keys `status`, `design`, `objectives`, `constraints`, `slacks`, "
+                  "`thresholds`, `ports`, `violations`, and `min_margin`; `out_of_bounds` is present as a list of "
+                  "design-variable names when the requested point leaves the locked design box.", ""]
+    if lang in ("python", "rust"):
+        lines += ["Protocol `artifax.sim.v1`: a JSON object on stdin with `cmd` = `info` (model digest, components) or `probe`",
+                  "(`points` is a list of objects keyed by design-variable name, or arrays in this order: "
+                  + ", ".join(f"`{n}`" for n in names) + "). The answer is one JSON line with `results`.", ""]
     try:
         from ..schemas.system_ir import CONSTRAINT, OBJECTIVE
         from ..schemas.task_spec import TaskSpec
@@ -334,7 +340,7 @@ def build_sim_archive(
     eff_scope = ir.epistemic_scope or audit.get("epistemic_scope") or "STANDARD_PHYSICS"
     banner_lines: list[str] = []
     if not certified:
-        banner_lines.append("NOT CERTIFIED — exploratory use only.")
+        banner_lines.append("## WARNING: UNVERIFIED SIMULATOR — NOT CERTIFIED; exploratory use only.")
     if eff_scope == "CONDITIONAL_SHBT_MODEL":
         banner_lines.append("This model is conditional on an extended-physics pack (CONDITIONAL_SHBT_MODEL).")
     readme_lines = [

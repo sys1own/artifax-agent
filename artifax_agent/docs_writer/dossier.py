@@ -37,6 +37,7 @@ class DossierData:
     standard_infeasibility_cert: str | None = None
     problem_space: Mapping[str, Any] | None = None  # persisted ProblemSpaceMap (control.problem_space), else None
     coverage: Mapping[str, Any] | None = None  # sim.coverage.CoverageReport.to_dict() of the ACTIVE snapshot, else None
+    optimizer: Mapping[str, Any] | None = None  # compiled-simulator optimize response for the ACTIVE snapshot, else None
 
 
 def _f(v: Any) -> str:
@@ -231,6 +232,27 @@ def render_dossier(d: DossierData) -> str:
             out.append(f"\nFalsum-certified bound on {oid}: {_f(b)}")
     else:
         out.append("No certified feasible design yet.")
+    opt = d.optimizer or {}
+    if d.front and opt:
+        hv = opt.get("hypervolume")
+        refs = opt.get("hypervolume_ref") or []
+        ref_txt = ", ".join(f"{o.objective_id}: {_f(v)}" for o, v in zip(t.objectives, refs))
+        out += ["",
+                "### Numerical Pareto Frontier Diagnostics",
+                "",
+                f"- Effective hypervolume reference point: {ref_txt or 'n/a'}",
+                f"- Hypervolume against that reference: {_f(hv)} "
+                f"({'valid, strictly positive' if opt.get('pareto_hv_valid') else 'NOT valid for certification'})",
+                f"- Anchor polishing completed: {'yes' if opt.get('anchors_polished') else 'no'}; "
+                f"endpoint verification completed: {'yes' if opt.get('endpoint_verified') else 'no'}",
+                "- Scope note: Falsum certificates cover component laws, hard-constraint satisfaction, and certified box coverage; "
+                "the shape/completeness tolerance of the numerical Pareto front is optimizer evidence, not a formal global proof."]
+        anchors = opt.get("anchor_points") or []
+        if anchors:
+            out += ["", "| Anchor objective | Objective value | Design |", "| --- | ---: | --- |"]
+            for a in anchors:
+                design = "; ".join(f"{k}={_f(v)}" for k, v in sorted((a.get("design") or {}).items()))
+                out.append(f"| {a.get('objective_id')} | {_f(a.get('objective_value'))} | {design} |")
     if d.ir is not None and d.ir.components:
         out += _coverage_section(d.coverage, bool(d.front))
     out += ["", "## 5. Superseded Model Lineage and Bias Corrections", ""]

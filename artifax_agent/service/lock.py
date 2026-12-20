@@ -372,6 +372,70 @@ def check_variable_bound_fidelity(draft: Any, goal_text: str) -> list[str]:
     return list(dict.fromkeys(problems))
 
 
+def _check_metric_definition_consistency(draft: Any) -> None:
+    """A metric defined both by a governing equality and an objective/constraint definition must use the same law.
+
+    Substituting a downstream algebraic consequence into `definition_expr` changes the locked interface: the model can then
+    look infeasible before any classical component exists, bypassing AUTO_FRONTIER escalation. Exact canonical comparison is
+    deliberate; algebraic rearrangements belong in the governing-equation set, not in a second contradictory definition.
+    """
+    from ..composition.rhs_expr import canonical_expr_key, rhs_ast
+
+    def bare_symbol(text: str) -> str | None:
+        m = _BARE_SYMBOL_RE.fullmatch(text or "")
+        return m.group(1) if m else None
+
+    governing: dict[str, list[tuple[str, str]]] = {}
+    for eq in (getattr(draft, "governing_equations", ()) or ()):
+        lhs = bare_symbol(eq.lhs_expr)
+        if lhs:
+            try:
+                governing.setdefault(lhs, []).append((canonical_expr_key(rhs_ast(eq.rhs_expr)), eq.rhs_expr))
+            except Exception:
+                continue
+
+    def check(kind: str, ident: str, metric_port: str, definition: str | None) -> None:
+        if not definition:
+            return
+        metric = str(metric_port).rsplit(".", 1)[-1]
+        if metric not in governing:
+            return
+        try:
+            key = canonical_expr_key(rhs_ast(definition))
+        except Exception:
+            return  # parse/operator defects are reported by validate_symbolic_constraints
+        if key not in {item[0] for item in governing[metric]}:
+            expected = governing[metric][0][1]
+            raise ConfigError(
+                "TASK_DEFINITION_GOVERNING_MISMATCH",
+                f"{kind} {ident}: definition_expr for {metric} is {definition!r}, but the locked governing equality defines "
+                f"it as {expected!r}. Use the governing right-hand side exactly (up to commutative ordering) or "
+                "omit definition_expr; do not substitute an algebraic consequence into the metric interface")
+
+    for o in draft.objectives:
+        check("objective", o.objective_id, o.metric_port, getattr(o, "definition_expr", None))
+    for k in draft.constraints:
+        check("constraint", k.constraint_id, k.metric_port, getattr(k, "definition_expr", None))
+
+
+def _check_constraint_direction_language(draft: Any) -> None:
+    """Fail closed when a constraint's own generated name/description contradicts its comparator.
+
+    This does not infer physics from prose: it only catches internal direction inversions such as a self-described
+    ceiling locked as `>=`, which would silently invert the user's hard constraint.
+    """
+    upper_cues = ("ceiling", "must not exceed", "not exceed", "at most", "maximum", "upper bound", "no more than")
+    lower_cues = ("must be at least", "at least", "minimum", "lower bound", "no less than")
+    for k in draft.constraints:
+        text = f"{k.constraint_id} {k.description}".lower()
+        if k.comparator in (">=", ">") and any(c in text for c in upper_cues):
+            raise ConfigError("TASK_CONSTRAINT_DIRECTION_INCONSISTENT",
+                              f"{k.constraint_id}: ceiling/upper-bound language conflicts with comparator {k.comparator}")
+        if k.comparator in ("<=", "<") and any(c in text for c in lower_cues):
+            raise ConfigError("TASK_CONSTRAINT_DIRECTION_INCONSISTENT",
+                              f"{k.constraint_id}: floor/lower-bound language conflicts with comparator {k.comparator}")
+
+
 def draft_to_task_spec(
     draft: Any,
     goal_text: str,
@@ -386,6 +450,8 @@ def draft_to_task_spec(
 
     _check_case_uniqueness(draft)
     _check_symbol_length(draft)
+    _check_constraint_direction_language(draft)
+    _check_metric_definition_consistency(draft)
     for dv in draft.design_variables:
         if not (math.isfinite(dv.lo) and math.isfinite(dv.hi) and dv.lo < dv.hi):
             raise ConfigError("TASK_DESIGN_BOX_INVALID", dv.name)

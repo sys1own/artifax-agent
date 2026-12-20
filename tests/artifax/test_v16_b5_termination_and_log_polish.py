@@ -52,7 +52,8 @@ def test_single_objective_gets_exactly_one_attempt_after_a_refused_bound(closed)
 def test_no_bottleneck_cycles_settle_a_closed_full_coverage_model_on_the_plateau() -> None:
     task = _task(2)
     front = [{"objectives": {"o0": 1.0, "o1": 2.0}}]
-    st = TerminationState(task=task, closure_complete=True, front=front, hv_history=[1.0, 1.0, 1.0], coverage_ok=True)
+    st = TerminationState(task=task, closure_complete=True, front=front, hv_history=[1.0, 1.0, 1.0], coverage_ok=True,
+                          hv_ref_valid=True, anchors_polished=True, endpoint_verified=True)
     verdict, reason = evaluate_termination(st)
     assert verdict == "PARETO_CONVERGED_CERTIFIED" and "plateau" in reason
     st.hv_history = [1.0, 1.0]

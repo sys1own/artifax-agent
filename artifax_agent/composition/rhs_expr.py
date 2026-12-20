@@ -12,6 +12,7 @@ every rule the three simulator backends, the consistency gates and the Z3 prover
 """
 from __future__ import annotations
 
+import json
 import math
 from fractions import Fraction
 from typing import Any, Mapping, Sequence
@@ -33,7 +34,7 @@ __all__ = [
     "check_rhs_against_constraint", "check_definition_expr", "check_governing_equation",
     "validate_definitions_for_task",
     "resolve_rhs_sources", "rhs_variable_name", "constraint_slack_sign", "constraint_rhs_expression",
-    "symbol_units_from_task", "validate_rhs_for_task", "MAX_RHS_LENGTH", "RHS_FUNCTIONS",
+    "symbol_units_from_task", "validate_rhs_for_task", "canonical_expr_key", "MAX_RHS_LENGTH", "RHS_FUNCTIONS",
 ]
 
 MAX_RHS_LENGTH = 400
@@ -75,6 +76,60 @@ def rhs_ast(text: str) -> dict[str, Any]:
 
 def rhs_symbols(text: str) -> frozenset[str]:
     return frozenset(expr_free_symbols(parse_rhs(text)))
+
+
+def canonical_expr_key(node: Any) -> str:
+    """Stable exact-math key for an invar expression AST.
+
+    The same classical law may be emitted as a decimal rational or as an integer numerator/denominator division, and
+    multiplication/addition operands may be grouped differently by independent emitters. Canonicalize those exact
+    representations (without floating-point rounding or algebraic expansion) before deciding whether a locked equality is
+    the superseded law."""
+    def const_fraction(value: Any) -> Fraction | None:
+        if not isinstance(value, dict) or value.get("kind") != "const":
+            return None
+        try:
+            return Fraction(int(value.get("num")), int(value.get("den", 1)))
+        except (TypeError, ValueError, ZeroDivisionError):
+            return None
+
+    def const_node(value: Fraction) -> dict[str, Any]:
+        return {"kind": "const", "num": str(value.numerator), "den": str(value.denominator)}
+
+    def canon(value: Any) -> Any:
+        if isinstance(value, dict):
+            out = {k: canon(v) for k, v in value.items()}
+            if out.get("kind") == "binary":
+                op = out.get("op")
+                lf, rf = const_fraction(out.get("lhs")), const_fraction(out.get("rhs"))
+                if lf is not None and rf is not None:
+                    folded: Fraction | None = None
+                    if op == "add":
+                        folded = lf + rf
+                    elif op == "sub":
+                        folded = lf - rf
+                    elif op == "mul":
+                        folded = lf * rf
+                    elif op == "div" and rf != 0:
+                        folded = lf / rf
+                    if folded is not None:
+                        return const_node(folded)
+                if op in ("add", "mul"):
+                    args: list[Any] = []
+                    for side in (out.get("lhs"), out.get("rhs")):
+                        if isinstance(side, dict) and side.get("kind") == "nary" and side.get("op") == op:
+                            args.extend(side.get("args") or [])
+                        else:
+                            args.append(side)
+                    args.sort(key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")))
+                    return {"kind": "nary", "op": op, "args": args}
+            if out.get("kind") == "call" and out.get("fn") == "log":
+                out["fn"] = "ln"
+            return out
+        if isinstance(value, list):
+            return [canon(x) for x in value]
+        return value
+    return json.dumps(canon(node), sort_keys=True, separators=(",", ":"))
 
 
 def _check_nodes(n: Mapping[str, Any]) -> None:

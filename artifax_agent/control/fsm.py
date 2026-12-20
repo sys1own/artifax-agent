@@ -165,13 +165,18 @@ class ArtifaxFSM:
         from ..extensions.shbt.router import route_shbt_context
         pack = self._get_shbt_pack()
         bn_text = " ".join(b.summary for b in bns[:3])
+        escalation_text = " ".join(
+            [str(self.ctx.get("standard_infeasibility_reason") or "")]
+            + [str(x) for x in (self.ctx.get("standard_infeasibility_mus") or [])]
+            + [str(x) for x in (self.ctx.get("standard_infeasibility_conflicting_component_ids") or [])]
+        )
         return route_shbt_context(
             pack,
             goal_text=self.task.raw_goal_text,
             physical_regime=self.task.physical_regime,
             subsystems=self.task.required_subsystems,
             bottleneck_text=bn_text,
-            infeasibility_reason=str(self.ctx.get("standard_infeasibility_reason") or ""),
+            infeasibility_reason=escalation_text,
         )
 
     # -------------------------------------------------------------------------------------------- persistence
@@ -550,10 +555,10 @@ class ArtifaxFSM:
             if not vals:
                 continue
             hi_val = max(vals)
-            bound = hi_val * 1.25 + 1e-3 if hi_val >= 0.0 else hi_val + max(abs(hi_val) * 0.25, 1e-3)
+            bound = hi_val * 1.25 + 1e-3 * abs(hi_val) if hi_val >= 0.0 else hi_val + 0.25 * abs(hi_val)
             bound_str = f"{bound:.6g}"
             if float(bound_str) < hi_val:
-                bound_str = f"{bound * 1.05 + 1e-3:.6g}"
+                bound_str = f"{bound * 1.05:.6g}"
             range_desc = ", ".join(f"{n} in [{dvs[n].lo:.6g}, {dvs[n].hi:.6g}] {dvs[n].unit_expr}" for n in searched_names)
             form = {
                 "schema_version": "invar.form.sweep.v1",
@@ -698,6 +703,12 @@ class ArtifaxFSM:
             self.diagnostic("INFEASIBILITY_PROOF_WITHHELD", {"reason": n[:400]})
         if cert is None:
             return False
+        if (self.ctx.get("shbt_frontier_active")
+                and cert.certificate_blake3 == self.ctx.get("standard_infeasibility_cert")):
+            self.diagnostic("ARCHIVED_STANDARD_INFEASIBILITY_RECURRENCE", {
+                "digest": cert.certificate_blake3,
+                "detail": "the archived classical 0x17 recurred before conditional supersession; it is not a new conditional-terminal certificate"})
+            return False
         self._store_certificate(cert)
         return True
 
@@ -805,19 +816,57 @@ class ArtifaxFSM:
             "design_variables": [d.name for d in self.task.design_variables], "outputs": outputs})
 
     def _inventory(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> dict[str, Any]:
+        superseded_required: dict[str, list[str]] = {}
+        if ir is not None:
+            for cid in self.ctx.get("standard_infeasibility_conflicting_component_ids") or ():
+                comp = ir.get_component(str(cid))
+                if comp is not None:
+                    superseded_required[str(cid)] = sorted(self._consumed_output_ports(ir, comp))
         return {"bottleneck_ids": [b.bottleneck_id for b in bns],
                 "subsystems": list(self.task.required_subsystems),
                 "active_component_ids": [c.component_id for c in (ir.components if ir else ())],
                 "design_variables": {d.name: [d.lo, d.hi, d.unit_expr] for d in self.task.design_variables},
                 "metric_ports": sorted({o.metric_port for o in self.task.objectives}
                                        | {k.metric_port for k in self.task.constraints}),
+                "metric_definitions": {str(o.metric_port): str(o.definition_expr)
+                                       for o in (*self.task.objectives, *self.task.constraints)
+                                       if getattr(o, "definition_expr", None)},
                 "active_ports": sorted(f"{c.component_id}.{p.name}" for c in (ir.components if ir else ())
                                        for p in c.ports),
                 "certified_outputs": sorted(f"{c.component_id}.{p.name}" for c in (ir.components if ir else ())
                                             for p in c.ports if is_producing_port(p.role)),
                 "epistemic_scope": str(self.ctx.get("epistemic_scope") or "STANDARD_PHYSICS"),
                 "locked_constants": sorted(self.task.global_constants),
-                "locked_constant_values": {n: [v[0], v[1]] for n, v in sorted(self.task.global_constants.items())}}
+                "locked_constant_values": {n: [v[0], v[1]] for n, v in sorted(self.task.global_constants.items())},
+                "standard_infeasibility_mus": list(self.ctx.get("standard_infeasibility_mus") or []),
+                "conflicting_classical_component_ids": list(
+                    self.ctx.get("standard_infeasibility_conflicting_component_ids") or []),
+                "conflicting_constraint_ids": list(
+                    self.ctx.get("standard_infeasibility_conflicting_constraint_ids") or []),
+                "superseded_required_output_ports": superseded_required,
+                "superseded_required_output_port_units": {
+                    cid: {p.name: p.unit_expr for c in (ir.components if ir else ()) if c.component_id == cid
+                          for p in c.ports if p.name in superseded_required.get(cid, ())}
+                    for cid in superseded_required}}
+
+    def _consumed_output_ports(self, ir: SystemModelIR, component: Any) -> set[str]:
+        """Output ports of `component` that remain semantically consumed by locked metrics, definitions,
+        governing equations or wires. Superseding the component removes the whole law, so a replacement must
+        preserve this exact interface."""
+        from ..composition.rhs_expr import rhs_symbols
+        outputs = {port.name for port in component.ports if is_producing_port(port.role)}
+        task = self.task
+        consumed: set[str] = set()
+        specs = list(getattr(task, "objectives", ()) or ()) + list(getattr(task, "constraints", ()) or ())
+        consumed.update(str(o.metric_port) for o in getattr(task, "objectives", ()) or ())
+        consumed.update(str(k.metric_port) for k in getattr(task, "constraints", ()) or ())
+        for eq in getattr(task, "governing_equations", ()) or ():
+            consumed.update(rhs_symbols(eq.lhs_expr) | rhs_symbols(eq.rhs_expr))
+        for spec in specs:
+            if getattr(spec, "definition_expr", None):
+                consumed.update(rhs_symbols(spec.definition_expr))
+        consumed.update(w.src_port for w in ir.wires if w.src_component == component.component_id)
+        return outputs & consumed
 
     def _validate_proposal(self, ir: SystemModelIR | None, bns: list[Bottleneck], *, rotated: str | None = None):
         ids = {b.bottleneck_id for b in bns}
@@ -836,6 +885,83 @@ class ArtifaxFSM:
             ):
                 return ("CERTIFY_PHYSICAL_UPPER_BOUND is only valid when a B5 upper-bound bottleneck is present; "
                         "use NEW_SUBSYSTEM_MODEL")
+            ctx = getattr(self, "ctx", {}) or {}
+            active_conflicts = sorted(set(ctx.get("standard_infeasibility_conflicting_component_ids") or []) & active)
+            component_producing = p.hypothesis_intent in ("NEW_SUBSYSTEM_MODEL", "EXTEND_VALIDITY_DOMAIN", "UPGRADE_MODEL_FIDELITY")
+            if active_conflicts and component_producing:
+                if not p.supersedes_component_id:
+                    return ("a constructive hypothesis in the escalated conditional branch must supersede exactly one "
+                            f"conflicting classical component from the standard MUS {active_conflicts}; set "
+                            "supersedes_component_id rather than re-proving the archived classical law")
+                if p.supersedes_component_id not in active_conflicts:
+                    return ("supersedes_component_id for a conditional SHBT escalation must be one of the active "
+                            f"conflicting classical components {active_conflicts}")
+                if ir is not None and isinstance(p.structured_target_form, dict):
+                    old = ir.get_component(str(p.supersedes_component_id))
+                    form = p.structured_target_form
+                    formulas = form.get("formulas") if isinstance(form.get("formulas"), list) else []
+                    produced = {str(f.get("name")) for f in formulas if isinstance(f, dict) and f.get("name")}
+                    if old is not None and produced:
+                        required = self._consumed_output_ports(ir, old)
+                        missing = sorted(required - produced)
+                        if missing:
+                            return (f"conditional replacement form cannot supersede {old.component_id}: it produces "
+                                    f"{sorted(produced)} but the replacement must preserve consumed metric port(s) {missing}")
+                        from ..composition.rhs_expr import canonical_expr_key, rhs_ast
+                        classical = {str(eq.get("target")): canonical_expr_key(eq.get("expr"))
+                                     for eq in old.equations
+                                     if isinstance(eq, dict) and eq.get("kind") == "assign" and isinstance(eq.get("expr"), dict)}
+                        law_conflicted = {item.split(".", 1)[1]
+                                          for item in (ctx.get("standard_infeasibility_mus") or [])
+                                          if str(item).startswith(f"law:{old.component_id}.") and "." in str(item)}
+                        constraint_ids = {str(item).split(":", 1)[1]
+                                          for item in (ctx.get("standard_infeasibility_mus") or [])
+                                          if str(item).startswith("constraint:") and ":" in str(item)}
+                        constraint_metrics = {str(k.metric_port) for k in getattr(self.task, "constraints", ())
+                                              if str(getattr(k, "constraint_id", "")) in constraint_ids}
+                        conflicted = (law_conflicted & constraint_metrics) or law_conflicted
+                        candidate_keys: dict[str, str] = {}
+                        candidate_exprs: dict[str, str] = {}
+                        for f in formulas:
+                            if not isinstance(f, dict):
+                                continue
+                            try:
+                                expr_text = str(f.get("expr") or "")
+                                candidate_exprs[str(f.get("name"))] = expr_text
+                                candidate_keys[str(f.get("name"))] = canonical_expr_key(rhs_ast(expr_text))
+                            except Exception:
+                                continue
+
+                        def inherited_constitutive_change(expr_text: str, seen: frozenset[str] = frozenset()) -> bool:
+                            """True when an identical assignment now depends on a locally changed constitutive assignment."""
+                            from ..composition.rhs_expr import rhs_symbols
+                            try:
+                                symbols = rhs_symbols(expr_text)
+                            except Exception:
+                                return False
+                            for sym in symbols:
+                                if sym in seen or sym not in classical or sym not in candidate_keys:
+                                    continue
+                                if candidate_keys[sym] != classical[sym]:
+                                    return True
+                                if inherited_constitutive_change(candidate_exprs.get(sym, ""), seen | {sym}):
+                                    return True
+                            return False
+
+                        for f in formulas:
+                            if not isinstance(f, dict):
+                                continue
+                            name = str(f.get("name"))
+                            if name not in conflicted or name not in classical:
+                                continue
+                            expr_text = str(f.get("expr") or "")
+                            candidate_key = candidate_keys.get(name)
+                            if candidate_key is None:
+                                continue
+                            if candidate_key == classical[name] and not inherited_constitutive_change(expr_text, frozenset({name})):
+                                return (f"conditional replacement for {old.component_id} re-proves the archived classical "
+                                        f"law for {name} exactly; change the conflict-driving constitutive relation under "
+                                        "CONDITIONAL_SHBT_MODEL rather than restating it")
             if p.shbt_law_id is not None:
                 routed = sorted(getattr(self.agent, "shbt_laws", {}) or {})
                 if p.shbt_law_id not in routed:
@@ -850,6 +976,17 @@ class ArtifaxFSM:
                         return f"shbt_domain_box[{n}] must lie inside the law's own box {orig}"
                 if p.hypothesis_intent in ("CERTIFY_PHYSICAL_UPPER_BOUND", "TEST_GLOBAL_INFEASIBILITY"):
                     return "shbt_law_id is only valid with NEW_SUBSYSTEM_MODEL / EXTEND_VALIDITY_DOMAIN / UPGRADE_MODEL_FIDELITY"
+                if p.supersedes_component_id and ir is not None:
+                    old = ir.get_component(p.supersedes_component_id)
+                    if old is not None:
+                        required = self._consumed_output_ports(ir, old)
+                        law_outputs = {port.name for port in law.ports if is_producing_port(port.role)}
+                        missing = sorted(required - law_outputs)
+                        if missing:
+                            return (f"shbt_law_id {p.shbt_law_id} cannot supersede {old.component_id}: it produces "
+                                    f"{sorted(law_outputs)} but the replacement must preserve consumed metric port(s) "
+                                    f"{missing}. Choose a law that produces them, or set shbt_law_id=null and propose "
+                                    "a custom conditional replacement law for exactly those metric(s)")
             if p.hypothesis_intent == "TEST_GLOBAL_INFEASIBILITY":
                 ok, why = self._infeasibility_gate(ir, bns)
                 if not ok:
@@ -882,7 +1019,9 @@ class ArtifaxFSM:
                      "and a self-contained claim stating ONE inequality (<= or >=) against a plain numeric bound (never a "
                      "chain a <= x <= b). The claim must be TRUE on the whole box: derive a safe envelope bound from the box "
                      "corners with margin, never the hard-constraint limit itself. Factor correlated denominator differences "
-                     "A(x) - B(x) into sums of manifestly positive terms. "
+                     "A(x) - B(x) into sums of manifestly positive terms. If a downstream quotient algebraically cancels a "
+                     "searched input, certify the upstream searched-sensitive quantity and let the locked definition compute "
+                     "the quotient downstream; never make the insensitive cancelled ratio the sweep claim. "
                      "RULES: (1) every dimensional parameter must be a locked constant (use its exact locked name and value) "
                      "or a design variable; never pin an unlocked physical quantity such as a wall temperature, a heat load "
                      "or a fluid property as a fixed number, and never fix an unknown state variable that another law should "
@@ -914,12 +1053,42 @@ class ArtifaxFSM:
             directive += " EXCLUDED (already tried or refuted): " + " | ".join(self.ctx["exclusion_cards"])
         sl = self._shbt_slice(bns)
         self.agent.shbt_laws = {l.law_id: l for l in sl.laws} if sl is not None else {}
+        priority: list[str] = []
         if self.agent.shbt_laws:
-            directive += (" SHBT PACK: the brief lists pre-verified shbt_pack.v1 laws. When one of them models the open "
-                          "bottleneck, name it by its exact law id as shbt_law_id (optionally narrow its box with "
-                          "shbt_domain_box) and leave falsum_mode MODE_B_STRUCTURED: the application instantiates its "
-                          "sealed form and the verifier re-proves it; do not re-derive it. Results stay CONDITIONAL on the "
-                          "pack.")
+            priority.append("SHBT PACK: the brief lists pre-verified shbt_pack.v1 laws with their exact searched symbols, "
+                            "units, boxes, parameters, formulas and condition templates. When one of them models the open "
+                            "bottleneck, name it by its exact law id as shbt_law_id (optionally narrow its box with "
+                            "shbt_domain_box) and leave falsum_mode MODE_B_STRUCTURED: the application instantiates its "
+                            "sealed form and the verifier re-proves it; do not re-derive it. Results stay CONDITIONAL on the "
+                            "pack.")
+        conflicting = list(self.ctx.get("standard_infeasibility_conflicting_component_ids") or [])
+        if conflicting:
+            interfaces = []
+            if ir is not None:
+                for cid in conflicting:
+                    comp = ir.get_component(str(cid))
+                    if comp is not None:
+                        ports = sorted(self._consumed_output_ports(ir, comp))
+                        interfaces.append(f"{cid} must be replaced by output port(s) {ports}")
+            priority.append("CONFLICTING CLASSICAL COMPONENTS from the archived standard infeasibility MUS: "
+                            + ", ".join(conflicting)
+                            + ". To address that conflict, set supersedes_component_id to exactly one of them and replace it: "
+                            "the structured form must produce every consumed objective/constraint metric port under the EXACT "
+                            "same names/units"
+                            + (" (" + "; ".join(interfaces) + ")" if interfaces else "")
+                            + "; if a locked constraint metric is computed from those outputs by a governing equality and no active "
+                            "component produces it, declare that downstream metric too, then compare one declared formula in the "
+                            "conditions. Use only locked constants, searched design "
+                            "variables and numeric literals; endpoint/helper symbols and invented dimensional normalization "
+                            "constants are invalid. If no sealed law has the required interface, set shbt_law_id=null and write a "
+                            "custom replacement; a listed law may still supply an exact dimensionless constitutive coefficient. "
+                            "If that law has the shape scaled_output=coefficient*input and its input is the unmodified classical "
+                            "form of the required metric, write required_output=coefficient*classical_rhs with the exact required "
+                            "name. Prefer a simple constant-factor or power-law expression. The constraint-driving output must differ "
+                            "mathematically from its archived classical assignment; exact re-proof is rejected.")
+        if priority:
+            # Escalation mechanics must survive the fixed Block E cap: put them before the generic formulation rules.
+            directive = " ".join(priority) + " " + directive
         brief = self._brief(ir, bns, self.record.phase, directive)
         self.diagnostic("CYCLE_BRIEF", {"tokens": brief.tokens, "blocks": {k: len(v) for k, v in brief.blocks.items()}})
         load_state = getattr(self.agent, "load_mode_state", None)
@@ -1341,8 +1510,14 @@ class ArtifaxFSM:
         workdir = self.sim_dir() / "gate"
         parent_complete = ir is not None and not open_metrics(ir, self.task)
         if p.supersedes_component_id:
+            extra_wires: tuple[PortWire, ...] = ()
+            if p.addresses_bottleneck_id.startswith("B1:"):
+                # Supersession must close the same open metric path as additive integration, including when the certified
+                # output is physically the metric but carries a different symbol name (exact Q7 dimension, never a guess).
+                extra_wires = self._bind_addressed_metric((), cand, p.addresses_bottleneck_id.split(":", 1)[1])
             out = supersede(ir, self.task, cand, p.supersedes_component_id, cycle_id=self.cycle_id, workdir=workdir,
-                            target_dir=self.target_dir, parent_binary=self._active_binary(ir) if parent_complete else None)
+                            target_dir=self.target_dir, parent_binary=self._active_binary(ir) if parent_complete else None,
+                            extra_wires=extra_wires)
             return self._after_gate(out, cand)
         wires, unresolved = extend_wiring(self.task, ir.components if ir else (), ir.wires if ir else (), cand)
         # If this candidate specifically addresses an open B1 metric whose symbol name differs (e.g. d_sum vs d_tot)
@@ -1499,7 +1674,16 @@ class ArtifaxFSM:
         if open_metrics(cir, self.task):
             self.ctx["last_opt"], self.ctx["last_sens"] = None, []
             return "EVALUATE_TERMINATION"
-        opt = run_simulator(binary, OPT_REQUEST)
+        opt_req = dict(OPT_REQUEST)
+        hv_frame = self.ctx.get("hv_reference_frame")
+        if (isinstance(hv_frame, list) and len(hv_frame) == len(self.task.objectives)
+                and all(isinstance(v, (int, float)) for v in hv_frame)):
+            opt_req["hypervolume_ref"] = hv_frame
+        opt = run_simulator(binary, opt_req)
+        eff_frame = opt.get("hypervolume_ref") if isinstance(opt, dict) else None
+        if (isinstance(eff_frame, list) and len(eff_frame) == len(self.task.objectives)
+                and all(isinstance(v, (int, float)) for v in eff_frame)):
+            self.ctx["hv_reference_frame"] = [float(v) for v in eff_frame]
         self.ctx["last_opt"] = opt
         front = certified_front(opt)
         sens: list[dict] = []
@@ -1527,6 +1711,17 @@ class ArtifaxFSM:
                                              canonical_json(cert.payload())))
         self.ctx["infeasibility_cert"] = cert.certificate_blake3
         self.ctx["infeasibility_scope"] = cert.scope
+        mus = list(cert.mus or ())
+        law_ids: list[str] = []
+        for label in mus:
+            if label.startswith("law:"):
+                cid = label[4:].split(".", 1)[0]
+                if cid and cid not in law_ids:
+                    law_ids.append(cid)
+        self.ctx["infeasibility_mus"] = mus
+        self.ctx["infeasibility_conflicting_component_ids"] = law_ids
+        self.ctx["infeasibility_conflicting_constraint_ids"] = [
+            label.split(":", 1)[1] for label in mus if label.startswith("constraint:")]
         self.diagnostic("INFEASIBILITY_CERTIFICATE", {"digest": cert.certificate_blake3, **cert.payload()})
 
     def _evaluate(self) -> str:
@@ -1598,6 +1793,10 @@ class ArtifaxFSM:
                               no_progress_streak=self.ctx["no_progress"], duplicate_cycles=self.ctx["duplicate_cycles"],
                               stall_causes=dict(self.ctx.get("stall_causes") or {}),
                               current_cycle=self.cycle_id, coverage_ok=True if cov is None or cov.get("error") else bool(cov["ok"]),
+                              open_bottlenecks=len(bns),
+                              hv_ref_valid=(opt or {}).get("hv_ref_valid") if isinstance(opt, dict) else None,
+                              anchors_polished=(opt or {}).get("anchors_polished") if isinstance(opt, dict) else None,
+                              endpoint_verified=(opt or {}).get("endpoint_verified") if isinstance(opt, dict) else None,
                               recovery_pending=bool(bns) and not self.loop.halt)
         ps = self._ps()
         ok_front, note = ps.frontier_exhausted(bns)
@@ -1636,8 +1835,13 @@ class ArtifaxFSM:
             and not self.ctx.get("shbt_frontier_active")
         ):
             std_cert = self.ctx.get("infeasibility_cert")
+            conflicting = list(self.ctx.get("infeasibility_conflicting_component_ids") or [])
             self.ctx["standard_infeasibility_cert"] = std_cert
             self.ctx["standard_infeasibility_reason"] = reason
+            self.ctx["standard_infeasibility_mus"] = list(self.ctx.get("infeasibility_mus") or [])
+            self.ctx["standard_infeasibility_conflicting_component_ids"] = conflicting
+            self.ctx["standard_infeasibility_conflicting_constraint_ids"] = list(
+                self.ctx.get("infeasibility_conflicting_constraint_ids") or [])
             self.ctx["infeasibility_cert"] = None
             self.ctx["shbt_frontier_active"] = True
             self.ctx["empty_streak"] = 0
@@ -1649,6 +1853,8 @@ class ArtifaxFSM:
                 "standard_reason": reason,
                 "epistemic_scope": "CONDITIONAL_SHBT_MODEL",
                 "shbt_pack_blake3": pack.pack_blake3,
+                "conflicting_classical_component_ids": conflicting,
+                "standard_infeasibility_mus": self.ctx.get("standard_infeasibility_mus") or [],
             })
             self.record.epistemic_scope = "CONDITIONAL_SHBT_MODEL"
             self.record.shbt_pack_blake3 = pack.pack_blake3

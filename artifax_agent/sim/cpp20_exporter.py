@@ -51,17 +51,32 @@ def emit_cpp20(ir: SystemModelIR) -> dict[str, str]:
              f"{_d(w['scale'])}, {_d(w['offset'])}, {'true' if w['torn'] else 'false'}}});" for w in spec["wires"]]
     blocks = [f"    s.blocks.push_back({{{{{', '.join(_s(i) for i in b['ids'])}}}, {_s(b['strategy'])}}});" for b in spec["blocks"]]
     consts = [f"    s.constants[{_s(k)}] = {_d(v)};" for k, v in spec["constants"].items()]
+    objectives = [
+        f"    s.objectives.push_back(am::Metric{{{_s(o['id'])}, {_s(o['src_c'])}, {_s(o['src_p'])}, \"\", \"\", \"\", 0.0}});"
+        for o in spec["objectives"]
+    ]
+    constraints = [
+        f"    s.constraints.push_back(am::Metric{{{_s(k['id'])}, {_s(k['src_c'])}, {_s(k['src_p'])}, "
+        f"{_s(k['comparator'])}, {_s(k.get('rhs_c') or '')}, {_s(k.get('rhs_p') or '')}, {_d(k['threshold'])}}});"
+        for k in spec["constraints"]
+    ]
     dvs = ", ".join(_s(d["name"]) for d in spec["design_vars"])
+    dv_lo = ", ".join(_d(d["lo"]) for d in spec["design_vars"])
+    dv_hi = ", ".join(_d(d["hi"]) for d in spec["design_vars"])
     parts.append("am::System build() {\n    am::System s;\n" + f"    s.dv_names = {{{dvs}}};\n"
-                 + "\n".join(consts + comps + wires + blocks) + "\n    return s;\n}\n}  // namespace gen\n\n")
+                 + f"    s.dv_lo = {{{dv_lo}}};\n    s.dv_hi = {{{dv_hi}}};\n"
+                 + "\n".join(consts + comps + wires + blocks + objectives + constraints)
+                 + "\n    return s;\n}\n}  // namespace gen\n\n")
     parts.append("int main() {\n    am::System s = gen::build();\n    std::string line;\n"
                  "    while (std::getline(std::cin, line)) {\n        std::istringstream in(line); am::Vec x; double v;\n"
                  "        while (in >> v) x.push_back(v);\n        if (x.size() != s.dv_names.size()) { std::cerr << \"bad point\\n\"; return 2; }\n"
                  "        std::cout << s.evaluate(x) << \"\\n\";\n    }\n    return 0;\n}\n")
     runtime = Path(__file__).with_name("cpp20_runtime.hpp").read_text(encoding="utf-8")
-    readme = ("artifax-agent C++20 simulator export\n\nBuild: c++ -std=c++20 -O2 simulator.cpp -o simulator\n"
+    readme = ("artifax-agent C++20 simulator export\n\nBuild: c++ -std=c++20 -O2 -fno-fast-math simulator.cpp -o simulator\n"
               "Run:   echo '<x1> <x2> ...' | ./simulator   (design variables in this order: "
-              + ", ".join(d["name"] for d in spec["design_vars"]) + ")\n\n"
+              + ", ".join(d["name"] for d in spec["design_vars"]) + ")\n"
+              "Output: one canonical point-result JSON object per input line (status, design, objectives, constraints,\n"
+              "slacks, thresholds, ports, violations, min_margin; out_of_bounds when outside the locked design box).\n\n"
               "Model digest: " + ir.model_blake3 + "\nThe certified simulator is the Rust crate; this export uses <cmath>.\n")
     return {"simulator.cpp": "".join(parts), "artifax_runtime.hpp": runtime, "README.txt": readme,
             "system.json": json.dumps(spec, indent=1, sort_keys=True) + "\n"}

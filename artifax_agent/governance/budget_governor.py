@@ -24,6 +24,54 @@ from ..storage.state_db import StateDB, utc_now
 Scope = Literal["OUTER_AGENT", "FALSUM_MODE_A", "FALSUM_MODE_B"]
 _CHARGED = ("COMMITTED", "CRASH_CHARGED", "PROVIDER_ERROR")
 
+REASONING_MIN_SAFE_OUTPUT_TOKENS = 1024
+FAST_MIN_SAFE_OUTPUT_TOKENS = 512
+# Conservative fixed prompt-template allowance used only for preflight budgeting. The exact wire estimate is still
+# recomputed from the final messages inside reserve-before-socket; this floor exists to reject impossible caps early.
+INIT_LOCK_REASONING_TEMPLATE_CHARS = 5_500
+INIT_LOCK_TRANSLATION_TEMPLATE_CHARS = 12_000
+
+
+def _rate(pricing: Mapping[str, ModelPricingRate], model_id: str) -> ModelPricingRate:
+    rate = pricing.get(model_id)
+    if rate is None:
+        raise UnknownModelPricingError(model_id)
+    return rate
+
+
+def _reservation_cost(rate: ModelPricingRate, prompt_tokens: int, output_tokens: int, multiplier: float) -> float:
+    return multiplier * ((prompt_tokens / 1_000_000.0) * rate.input_usd_per_1m
+                         + (output_tokens / 1_000_000.0) * rate.output_usd_per_1m)
+
+
+def estimate_min_lock_budget_usd(
+    pricing: Mapping[str, ModelPricingRate],
+    reasoning_model: str,
+    fast_model: str,
+    prompt_chars: int,
+    *,
+    pricing_safety_multiplier: float = 1.10,
+) -> float:
+    """Minimum worst-case reservation floor for one clamped INIT_LOCK reasoning call plus one translation call.
+
+    `prompt_chars` is the user's goal/directive length. Fixed template/schema overhead is included conservatively; the
+    result is deliberately a floor for admission preflight, while every actual wire request remains governed by the
+    exact reserve-before-socket estimate."""
+    def est_tokens(chars: int) -> int:
+        return max(1, int(chars) // 3 + 16)
+
+    goal_chars = max(0, int(prompt_chars))
+    r_rate = _rate(pricing, reasoning_model)
+    f_rate = _rate(pricing, fast_model)
+    reasoning_prompt = est_tokens(goal_chars + INIT_LOCK_REASONING_TEMPLATE_CHARS)
+    # Call 2 carries the schema/inventory and normally the reasoning artifact. Use the safe minimum artifact size rather
+    # than the full 4096-token default: this is the floor of a clamped successful lock, not a forecast of a full run.
+    fast_prompt = est_tokens(goal_chars + INIT_LOCK_TRANSLATION_TEMPLATE_CHARS + 4 * REASONING_MIN_SAFE_OUTPUT_TOKENS)
+    exact = (_reservation_cost(r_rate, reasoning_prompt, REASONING_MIN_SAFE_OUTPUT_TOKENS, pricing_safety_multiplier)
+             + _reservation_cost(f_rate, fast_prompt, FAST_MIN_SAFE_OUTPUT_TOKENS, pricing_safety_multiplier))
+    # Report a stable centi-millcent value and round upward rather than hiding a marginal shortfall in binary error.
+    return round(exact + 5e-7, 6)
+
 
 class BudgetGovernor:
     """Satisfies `BudgetHookProtocol` (artifax_agent.schemas.falsum_envelope) and Falsum's duck-typed budget hook."""
@@ -67,6 +115,45 @@ class BudgetGovernor:
     def actual_cost(self, model_id: str, input_tokens: int, output_tokens: int) -> float:
         rate = self._lookup_rate_fail_closed(model_id)
         return (input_tokens / 1_000_000.0) * rate.input_usd_per_1m + (output_tokens / 1_000_000.0) * rate.output_usd_per_1m
+
+    def affordable_max_output_tokens(
+        self,
+        model_id: str,
+        prompt_tokens: int,
+        requested_max_tokens: int,
+        min_safe_tokens: int = 0,
+        *,
+        cycle_id: int | None = None,
+    ) -> int:
+        """Largest output-token request currently reservable on the cost/token axes (advisory, zero network).
+
+        Pending reservations are counted at worst case, exactly as `reserve()` counts them. The return value is only a
+        clamping input: callers use it when it reaches `min_safe_tokens`, and `reserve()` remains the sole enforcement
+        point immediately before any socket opens."""
+        del min_safe_tokens  # the floor is a caller policy; this helper reports the pure affordability ceiling
+        requested = max(0, int(requested_max_tokens))
+        if requested == 0:
+            return 0
+        rate = self._lookup_rate_fail_closed(model_id)
+        usage = self.usage(cycle_id=cycle_id)
+        remaining_cost = self.limits.max_cost_usd - usage.total_cost
+        prompt_worst = self.limits.pricing_safety_multiplier * (
+            (max(0, int(prompt_tokens)) / 1_000_000.0) * rate.input_usd_per_1m)
+        output_room_usd = remaining_cost - prompt_worst
+        if output_room_usd <= 0.0:
+            return 0
+        if rate.output_usd_per_1m <= 0.0:
+            by_cost = requested
+        else:
+            usd_per_token = self.limits.pricing_safety_multiplier * rate.output_usd_per_1m / 1_000_000.0
+            # One token of slack avoids a binary-rounding reservation that lands a few nanodollars above the cap.
+            by_cost = max(0, int(output_room_usd / usd_per_token) - 1)
+        by_output_axis = max(0, self.limits.max_total_output_tokens - usage.total_out)
+        affordable = min(requested, by_cost, by_output_axis)
+        if cycle_id is not None:
+            cycle_room = max(0, self.limits.max_tokens_per_cycle - usage.cycle_tok - max(0, int(prompt_tokens)))
+            affordable = min(affordable, cycle_room)
+        return max(0, int(affordable))
 
     def _sum_usage_and_pending(self, cur, *, cycle_id: int | None = None) -> BudgetUsage:
         rows = cur.execute(

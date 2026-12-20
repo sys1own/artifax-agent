@@ -50,7 +50,7 @@ def _fit(text: str, cap: int) -> str:
     for line in lines:
         if estimate_tokens("\n".join(out + [line, marker])) > cap:
             room = (cap - 2) * 3 - len("\n".join(out + [marker])) - 2  # chars still free for a partial line
-            if room > 60 and not out[1:]:  # never drop a whole over-long line (the directive): cut it instead
+            if room > 60:  # never drop a whole over-long line (the directive): cut it instead
                 out.append(line[:room].rstrip())
             break
         out.append(line)

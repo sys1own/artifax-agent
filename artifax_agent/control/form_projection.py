@@ -13,12 +13,14 @@ MODE_B_STRUCTURED, Call 2 (`fast` tier) projects that derivation directly into F
 """
 from __future__ import annotations
 
+import copy
 import json
 import itertools
 import math
 import re
 import shutil
 import tempfile
+from decimal import Decimal
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -36,7 +38,8 @@ from ..sim.lowering import INTRINSICS
 from .capability_preflight import divisor_floor_findings
 
 __all__ = ["binding_from_inventory", "pinned_parameter_diagnostic", "target_schema", "expected_schema_version", "form_guidance", "preflight_form", "FormPreflightError",
-    "FormDiagnostic", "CancellingFormula", "DenominatorProbe", "probe_denominators", "MODE_B_TARGETS", "disambiguate_case_collisions"]
+    "FormDiagnostic", "CancellingFormula", "DenominatorProbe", "probe_denominators", "MODE_B_TARGETS", "disambiguate_case_collisions",
+    "merge_repair_skeleton", "prune_unknown_form_fields"]
 
 MODE_B_TARGETS = tuple(t for t in TargetId.__args__ if t in FORM_BY_TARGET)  # type: ignore[attr-defined]
 
@@ -44,12 +47,11 @@ _COMMON = (
     "Encode ONLY what the engineer concluded; add no physics, numbers or names. ASCII infix expressions over declared "
     "names; operators + - * / ^ (fractional exponents such as (M_0 - 1)^1.35 are fine); functions: {funcs}. "
     "Units are SI labels such as 'K', 'W', 'm', 'm^2', 'W/(m^2*K)', 'Pa', or '1' for dimensionless, and every formula's "
-    "`unit` must be the unit its expression really has. Numeric fields are plain decimal strings in the stated unit "
-    "(never '1e5' or '10,000'). `source_quote` is ONE self-contained sentence that restates the claim with its "
+    "`unit` must be the unit its expression really has. Numeric fields are decimal strings in the stated unit. `source_quote` is ONE self-contained sentence that restates the claim with its "
     "numeric bound and every searched range; `claim_unit` is the claim bound's unit. Every `searched` input "
     "MUST feed a formula that the claim depends on (an unused searched input fails identifiability), and the quote states "
     "the single numeric bound only, never a value range of an output (no 'a <= pi <= b'). A claim is a "
-    "bound TRUE on the whole box: evaluate the formulas at the box corners and state the tightest true bound, in one unit. Write a fractional exponent as a literal decimal (x^1.35), never "
+    "bound TRUE on the whole box: evaluate the formulas at the box corners and state the tightest true bound, in one unit. Use identical plain decimals in `source_quote` and numeric fields (1000000000, never 10^9 or 1e9). Write a fractional exponent as a literal decimal (x^1.35), never "
     "a named parameter. A dimensional base to a rational power keeps an exact rational unit ((T_b - T_a)^1.25 is "
     "K^(5/4), coefficient 'W/(m^2*K^(5/4))'); keep such a base positive (dT_lo > 0). exp()/ln() take a dimensionless "
     "argument (alpha*dT, alpha in 'K^-1'). Intervals bound each occurrence of a variable INDEPENDENTLY: denominators "
@@ -149,6 +151,82 @@ def render_repair_feedback(problem: Any, *, limit: int = 8000) -> str:
     return (body + ("\n" if body else "") + "VERIFIER DIAGNOSTIC: " + text)[:limit]
 
 
+def merge_repair_skeleton(previous: Mapping[str, Any] | None, candidate: Mapping[str, Any], field_path: str,
+                            implicated_symbols: Sequence[str] = (),
+                            additional_repair_fields: Sequence[str] = ()) -> dict[str, Any]:
+    """Preserve already accepted skeleton fields while a retry repairs only the verifier-named field.
+
+    The merge is deliberately structural and domain-neutral: scalar/top-level sections not implicated by `field_path`
+    come from the previous attempt; for a list entry diagnostic such as `formulas[2].expr`, every other list entry is
+    preserved when the shape is unchanged, while the named entry remains the model's new repair. This prevents a Flash
+    retry from regenerating (and often breaking) locked symbol/unit tables that the verifier did not reject."""
+    merged = copy.deepcopy(dict(candidate))
+    if not isinstance(previous, Mapping) or not field_path:
+        return merged
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\[([^\]]+)\])?", str(field_path))
+    raw_root = m.group(1) if m else str(field_path).split(".", 1)[0].split("[", 1)[0]
+    token = m.group(2) if m else None
+    # Compiler diagnostics name lowered collections (`equations`, `intent_items`), while Call 2 authors the source
+    # collections (`formulas`/`balances`, `conditions`). Translate the collection before deciding what is implicated;
+    # otherwise preserving "everything except equations" would re-copy the broken source `formulas` wholesale.
+    root = raw_root
+    if root not in previous and root not in candidate:
+        aliases = {
+            "equations": ("formulas", "balances"),
+            "intent_items": ("conditions",),
+            "claims": ("conditions",),
+        }
+        for alias in aliases.get(root, ()):
+            if alias in previous or alias in candidate:
+                root = alias
+                break
+
+    def item_index(items: Any, tok: str | None) -> int | None:
+        if tok is None or not isinstance(items, list):
+            return None
+        if str(tok).isdigit():
+            return int(tok)
+        stem = re.sub(r"^(eq|equation|claim|intent)_", "", str(tok))
+        for i, item in enumerate(items):
+            if not isinstance(item, Mapping):
+                continue
+            names = {str(item.get(k)) for k in ("name", "target", "unknown", "lhs") if item.get(k) is not None}
+            if str(tok) in names or stem in names:
+                return i
+        numbered = re.fullmatch(r"(?:claim|intent|item)_(\d+)", str(tok))
+        if numbered:
+            return max(0, int(numbered.group(1)) - 1)
+        return None
+
+    before_list, after_list = previous.get(root), candidate.get(root)
+    implicated_index = item_index(after_list if isinstance(after_list, list) else before_list, token)
+    def mentions_implicated_symbol(value: Any) -> bool:
+        if not implicated_symbols:
+            return False
+        try:
+            text = json.dumps(value, sort_keys=True, ensure_ascii=True)
+        except (TypeError, ValueError):
+            text = str(value)
+        return any(re.search(r"(?<![A-Za-z0-9_])" + re.escape(str(sym)) + r"(?![A-Za-z0-9_])", text)
+                   for sym in implicated_symbols if str(sym))
+
+    extra_repair_fields = set(additional_repair_fields or ())
+    for key, value in previous.items():
+        # A repair that renames or removes a pinned symbol may coherently update expressions outside the named root.
+        # Those referencing sections are part of the repair surface, not immutable skeleton, so keep the candidate's.
+        if key != root and key not in extra_repair_fields and not mentions_implicated_symbol(value):
+            merged[key] = copy.deepcopy(value)
+    if root in previous and root in candidate and implicated_index is not None:
+        before, after = before_list, after_list
+        if isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
+            fixed = copy.deepcopy(after)
+            for idx in range(len(fixed)):
+                if idx != implicated_index:
+                    fixed[idx] = copy.deepcopy(before[idx])
+            merged[root] = fixed
+    return merged
+
+
 _RESERVED_FORM_SYMBOLS = RESERVED_SYMBOLS  # the one definition lives in schemas.engine_contract (shared with the lock)
 _NO_RENAME_KEYS = frozenset({"schema_version", "unit", "claim_unit", "scientific_domain", "quantifier", "op", "kind"})
 
@@ -216,6 +294,82 @@ def expected_schema_version(target_id: str) -> str:
 
 def target_schema(target_id: str) -> dict[str, Any]:
     return form_wire_schema(target_id)
+
+
+def _annotation_model(annotation: Any) -> type | None:
+    from pydantic import BaseModel
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation
+    return None
+
+
+def _annotation_list_model(annotation: Any) -> type | None:
+    from typing import get_args, get_origin
+    if get_origin(annotation) is list and get_args(annotation):
+        return _annotation_model(get_args(annotation)[0])
+    return None
+
+
+def _prune_model_extra(obj: Any, model: type, path: str, extra: list[str]) -> Any:
+    if not isinstance(obj, Mapping):
+        return obj
+    fields = model.model_fields
+    out: dict[str, Any] = {}
+    for key, value in dict(obj).items():
+        key = str(key)
+        if key not in fields:
+            extra.append(f"{path}.{key}" if path else key)
+            continue
+        info = fields[key]
+        child_model = _annotation_model(info.annotation)
+        list_model = _annotation_list_model(info.annotation)
+        if child_model is not None:
+            value = _prune_model_extra(value, child_model, f"{path}.{key}" if path else key, extra)
+        elif list_model is not None and isinstance(value, list):
+            value = [_prune_model_extra(v, list_model, f"{path}.{key}[]" if path else f"{key}[]", extra) for v in value]
+        out[key] = value
+    return out
+
+
+_SCIENTIFIC_TOKEN = re.compile(r"(?<![A-Za-z0-9_.])((?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+)(?![A-Za-z0-9_.])")
+
+
+def _plain_decimal(token: str) -> str:
+    out = format(Decimal(token), "f")
+    if "." in out:
+        out = out.rstrip("0").rstrip(".")
+    return out or "0"
+
+
+def canonicalize_scientific_literals(obj: Any) -> Any:
+    """Expand scientific-notation tokens in every string of a target form to plain decimal notation.
+
+    Mode B schemas carry numbers as strings and the frozen fidelity checker compares literals textually. Expanding both
+    source quotes and numeric/expression fields to the same plain decimal representation removes a spurious fidelity
+    mismatch without changing any numeric value (``5e-26`` and its expansion are exactly the same number).
+    """
+    if isinstance(obj, str):
+        return _SCIENTIFIC_TOKEN.sub(lambda m: _plain_decimal(m.group(1)), obj)
+    if isinstance(obj, list):
+        return [canonicalize_scientific_literals(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(canonicalize_scientific_literals(v) for v in obj)
+    if isinstance(obj, Mapping):
+        return {k: canonicalize_scientific_literals(v) for k, v in obj.items()}
+    return obj
+
+
+def prune_unknown_form_fields(form: Mapping[str, Any], target_id: str) -> tuple[dict[str, Any], list[str]]:
+    """Drop keys outside the target's wire schema before verifier preflight.
+
+    Extra narrative metadata (for example `claim_unit_note`) carries no mathematical content; spending a metered retry
+    only to delete it is pure yield loss. Fields that do carry form semantics are schema-declared and are never pruned.
+    """
+    model = FORM_BY_TARGET.get(target_id)
+    if model is None or not isinstance(form, Mapping):
+        return dict(form), []
+    extra: list[str] = []
+    return _prune_model_extra(dict(form), model, "", extra), sorted(set(extra))
 
 
 def form_guidance(target_id: str) -> str:
@@ -911,13 +1065,18 @@ def _fastpath_dry_run_text(form: dict[str, Any], *, refutation_ok: bool = False,
                 code="VERIFIED_FALSIFICATION",
             )
         why = raw.get("reason_code") or raw.get("failure_reason") or verdict
-        if str(why) == "IDENTIFIABILITY_FAILED":
-            return ("the verifier could not certify this form (IDENTIFIABILITY_FAILED): a `searched` input or a formula "
-                    "is not exercised by the claim. Keep in `searched` ONLY the inputs the claimed quantity depends on, "
-                    "move every other quantity to `parameters` with its fixed value, and make the claim a comparison on "
-                    "one formula that uses every searched input")
         detail = _planning_detail(raw)
         combined = f"{why} {detail}"
+        insensitive = str(why) == "IDENTIFIABILITY_FAILED" or "CLAIM_OBSERVABLE_INSENSITIVE_TO_INPUTS" in combined
+        if insensitive:
+            return (f"the verifier could not certify this form ({why}): a `searched` input or a formula "
+                    "is not exercised by the claim. Keep in `searched` ONLY the inputs the claimed quantity depends on, "
+                    "move every other quantity to `parameters` with its fixed value, and make the claim a comparison on "
+                    "one formula that uses every searched input. If a downstream quotient algebraically cancels the "
+                    "searched input, do not claim a bound on that cancelled quotient: claim the upstream quantity that "
+                    "still depends on the searched input and leave the quotient as a derived formula or locked definition. "
+                    "For a product M=x*E, certify a bound on M itself using x (for example M <= x*E_limit), not on E=M/x "
+                    "while sweeping x")
         if "DERIVED_DOMAIN_UNBOUNDED" in combined:
             return _unbounded_diagnostic(form, combined, detail, code="DERIVED_DOMAIN_UNBOUNDED")
         if "FORMAL_EVIDENCE_UNVERIFIED" in combined and "nonzero denominator" in combined.lower():
@@ -991,7 +1150,9 @@ def pinned_parameter_diagnostic(form: Any, binding: Mapping[str, Any]) -> "FormD
             "Repair by ONE of: (a) replace the parameter by the locked constant of the same dimension (use its exact name "
             "and value); (b) if it is a dimensionless or derived quantity, write it as a numeric literal inside a formula "
             "or compute it from locked constants; (c) declare it in `searched` over a physically justified box (it is then "
-            "an input wired from a design variable or an upstream certified output), never as a fixed parameter.")
+            "an input wired from a design variable or an upstream certified output), never as a fixed parameter. Never "
+            "invent endpoint parameters such as x_min/x_max: a searched design variable already owns its endpoints; use x "
+            "itself in the formula whose endpoint bound is being certified.")
     return FormDiagnostic(f"L1_UNBOUND_PINNED_PARAMETER: {pins} is not a locked TaskSpec constant, a universal constant or a "
                           f"design variable. {hint}", code="L1_UNBOUND_PINNED_PARAMETER", field=f"parameters[{bad[0].name}]",
                           expression=f"{bad[0].name}={bad[0].value:g} {bad[0].unit}", hint=hint,
@@ -1025,10 +1186,16 @@ def preflight_form(form: Any, *, target_id: str | None = None, deep: bool = Fals
                           for d in cand.compile.diagnostics[:4])
         if diags:
             first = cand.compile.diagnostics[0]
+            extra = dimensional_repair_hint(diags, form)
+            if str(first.error_code) == "E_UNDEFINED_SYMBOL":
+                extra += (" Every symbol used in a condition/extremum must be declared exactly once as a `formula`, "
+                          "`searched` input or `parameter` with that exact spelling. If it is a derived quantity, add a "
+                          "formula entry for that exact name and unit before referencing it; do not reference "
+                          "formula-name_min/name_max helper symbols unless you declare them as formulas too.")
             return FormDiagnostic(
-                f"compile pass '{cand.compile.failed_pass}' rejected the form: {diags}" + dimensional_repair_hint(diags, form),
+                f"compile pass '{cand.compile.failed_pass}' rejected the form: {diags}" + extra,
                 code=str(first.error_code), field=f"{first.offending_collection}[{first.offending_id}]",
-                hint=dimensional_repair_hint(diags, form).strip())
+                hint=extra.strip())
     if cand.compile is not None and cand.compile.early_verdict:
         return f"the form was classified {cand.compile.early_verdict}; it must be a formalised claim (verdict FORMALISED)"
     digest = structured_error_digest([cand])

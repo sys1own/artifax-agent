@@ -266,11 +266,10 @@ def _z3_proof(ir: SystemModelIR | None, task: TaskSpec, timeout_ms: int) -> Infe
     produced_ports = {p.name for c in comps for p in c.ports}
     metric_used = {f"metric.{k.metric_port}" for k in task.constraints if k.constraint_id not in srcs}
     defined: set[str] = set()
-    for spec in (*task.constraints, *task.objectives):
-        expr = getattr(spec, "definition_expr", None)
-        port = str(spec.metric_port)
+
+    def assert_metric_definition(port: str, expr: str | None) -> None:
         if not expr or port in defined or port in produced_ports or f"metric.{port}" not in metric_used:
-            continue
+            return
         env_d: dict[str, Any] = {}
         side_bounds.clear()
         try:
@@ -286,9 +285,21 @@ def _z3_proof(ir: SystemModelIR | None, task: TaskSpec, timeout_ms: int) -> Infe
                     env_d[sym] = var(f"{cands[0][0]}.{cands[0][1]}")
             rhs_d = tr(rhs_ast(expr), env_d)
         except (_NotBoundable, ZeroDivisionError, RhsError, KeyError):
-            continue
+            return
         defined.add(port)
         tracked.append((f"definition:{port}", z3.And(var(f"metric.{port}") == rhs_d, *side_bounds), f"{port} = {expr}"))
+
+    for spec in (*task.constraints, *task.objectives):
+        assert_metric_definition(str(spec.metric_port), getattr(spec, "definition_expr", None))
+
+    # A bare-symbol locked governing equality is the same kind of sealed metric definition even when the objective or
+    # constraint does not repeat it in `definition_expr`. Omitting it here would force a needless extra reasoning cycle
+    # (and often an uncertifiable cancelled-ratio sweep) before the classical 0x17/AUTO_FRONTIER escalation can fire.
+    import re as _re
+    for eq in getattr(task, "governing_equations", ()) or ():
+        m = _re.fullmatch(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*", eq.lhs_expr or "")
+        if m:
+            assert_metric_definition(m.group(1), eq.rhs_expr)
 
     cons: list[tuple[str, Any, str]] = []
     for k in task.constraints:

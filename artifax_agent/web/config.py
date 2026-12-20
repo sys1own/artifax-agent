@@ -119,6 +119,7 @@ class WebConfig:
     provider: str | None = None
     reasoning_model: str | None = None
     fast_model: str | None = None
+    init_max_output_tokens: int | None = None
     pricing_path: Path | None = None
     pricing: Mapping[str, ModelPricingRate] = field(default_factory=dict)
     cargo_target_dir: Path | None = None
@@ -143,6 +144,7 @@ class WebConfig:
         provider: str | None = None,
         reasoning_model: str | None = None,
         fast_model: str | None = None,
+        init_max_output_tokens: int | None = None,
         pricing_path: str | Path | None = None,
         cargo_target_dir: str | Path | None = None,
         runner: Literal["process", "thread"] = "process",
@@ -172,6 +174,7 @@ class WebConfig:
             provider=provider,
             reasoning_model=reasoning_model,
             fast_model=fast_model,
+            init_max_output_tokens=(int(init_max_output_tokens) if init_max_output_tokens is not None else None),
             pricing_path=p_path,
             pricing=loaded_pricing,
             cargo_target_dir=ctd,

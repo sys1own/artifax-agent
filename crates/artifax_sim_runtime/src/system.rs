@@ -105,7 +105,8 @@ pub struct Objective {
     pub src_c: String,
     pub src_p: String,
     pub direction: String,
-    pub hv_ref: f64,
+    #[serde(default)]
+    pub hv_ref: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -165,6 +166,9 @@ pub struct PointResult {
     pub thresholds: BTreeMap<String, f64>,
     pub ports: BTreeMap<String, f64>,
     pub violations: Vec<DomainViolation>,
+    /// Locked design-variable names whose probe coordinate is outside the sealed design box (omitted when empty).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub out_of_bounds: Vec<String>,
     pub min_margin: f64,
 }
 
@@ -524,7 +528,11 @@ impl<'a> System<'a> {
             None if !violations.is_empty() => EvalStatus::UnverifiedExtrapolation,
             None => EvalStatus::CertifiedInDomain,
         };
-        PointResult { status, design: x, objectives, constraints, slacks, thresholds, ports, violations,
+        let out_of_bounds: Vec<String> = self.spec.design_vars.iter()
+            .filter(|d| x.get(&d.name).is_some_and(|v| *v < d.lo || *v > d.hi))
+            .map(|d| d.name.clone())
+            .collect();
+        PointResult { status, design: x, objectives, constraints, slacks, thresholds, ports, violations, out_of_bounds,
                       min_margin: if min_margin.is_finite() { min_margin } else { 1.0 } }
     }
 

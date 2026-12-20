@@ -117,6 +117,7 @@ def _assemble(ws: Path, db: Any, run_row: Any, args: argparse.Namespace, pricing
         fast_model=args.fast_model,
         cargo_target_dir=getattr(args, "cargo_target_dir", None),
         pricing=pricing,
+        init_max_output_tokens=getattr(args, "init_max_output_tokens", None),
     )
 
 
@@ -164,6 +165,24 @@ def cmd_run(args: argparse.Namespace) -> int:
     else:
         goal = args.goal if args.goal is not None else Path(args.goal_file).read_text(encoding="utf-8")
 
+    if goal is not None:
+        # Admission preflight: adaptive clamping can make tight caps viable, but a cap below the floor of one
+        # reasoning call plus one translation call is impossible. Fail before creating a doomed provisional run.
+        from .control.llm_agent import resolve_tier_config
+        from .governance.budget_governor import estimate_min_lock_budget_usd
+
+        tiers = resolve_tier_config(provider=args.provider, reasoning_model=args.reasoning_model,
+                                    fast_model=args.fast_model)
+        min_required = estimate_min_lock_budget_usd(
+            pricing, tiers.reasoning_model, tiers.fast_model, len(goal),
+            pricing_safety_multiplier=limits.pricing_safety_multiplier)
+        if float(limits.max_cost_usd) < min_required:
+            exc = BudgetExceededAbort(
+                "cost_usd", min_required, float(limits.max_cost_usd),
+                f"budget cap below INIT_LOCK minimum: min_required_usd={min_required:.6f}")
+            exc.min_required_usd = min_required  # type: ignore[attr-defined]
+            raise exc
+
     def _cli_assembler(w, db, row, **kw):
         return _assemble(w, db, row, args, kw["pricing"])
 
@@ -181,6 +200,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         assembler=_cli_assembler,
         log=_err,
         tech_spec=_tech_spec_options(args, pricing),
+        init_max_output_tokens=getattr(args, "init_max_output_tokens", None),
     )
     return _emit_outcome(outcome, ws)
 
@@ -214,6 +234,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
         assembler=_cli_assembler,
         log=_err,
         tech_spec=_tech_spec_options(args, pricing),
+        init_max_output_tokens=getattr(args, "init_max_output_tokens", None),
     )
     return _emit_outcome(outcome, ws)
 
@@ -340,6 +361,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         provider=args.provider,
         reasoning_model=args.reasoning_model,
         fast_model=args.fast_model,
+        init_max_output_tokens=getattr(args, "init_max_output_tokens", None),
         pricing_path=args.pricing,
         cargo_target_dir=args.cargo_target_dir,
         runner=args.runner,
@@ -375,6 +397,8 @@ def _llm_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--provider", help="LLM provider (else ARTIFAX_LLM_PROVIDER / HYPO_LLM_PROVIDER)")
     p.add_argument("--reasoning-model", help="Call-1 reasoning tier model (else ARTIFAX_LLM_TIER_REASONING)")
     p.add_argument("--fast-model", help="Call-2 translation tier model (else ARTIFAX_LLM_TIER_FAST)")
+    p.add_argument("--init-max-output-tokens", type=int,
+                   help="explicit per-call output-token ceiling for INIT_LOCK (adaptive budget clamping may lower it)")
     p.add_argument(
         "--pricing",
         help="JSON pricing file {model_id: {input_usd_per_1m, output_usd_per_1m}} "
@@ -502,9 +526,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         _emit_error(exc.code, exc.message, int(exc.exit_code))
         return int(exc.exit_code)
     except BudgetExceededAbort as exc:  # only reachable before the FSM exists (INIT_LOCK); the FSM checkpoints itself
-        _err(f"budget cap reached on axis {exc.axis} before the TaskSpec was locked")
-        _emit_error("BUDGET_EXHAUSTED_BEFORE_LOCK", f"budget cap reached on axis {exc.axis} before the TaskSpec was "
-                    "locked", int(ExitCode.EXIT_BUDGET_EXHAUSTED))
+        detail = f"budget cap reached on axis {exc.axis} before the TaskSpec was locked"
+        min_required = getattr(exc, "min_required_usd", None)
+        if min_required is not None:
+            detail += f"; min_required_usd={float(min_required):.6f}"
+        elif str(exc):
+            detail += f"; {str(exc)}"
+        _err(detail)
+        _emit_error("BUDGET_EXHAUSTED_BEFORE_LOCK", detail, int(ExitCode.EXIT_BUDGET_EXHAUSTED))
         return int(ExitCode.EXIT_BUDGET_EXHAUSTED)
     except TranslationFailed as exc:
         # P2-10: a failed INIT_LOCK is a configuration/goal problem, not a stalled design loop; never exit silently

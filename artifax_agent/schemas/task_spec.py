@@ -5,6 +5,7 @@ strongly typed end to end; `system_ir.py` imports them.
 """
 from __future__ import annotations
 
+import math
 from fractions import Fraction
 from typing import Any, Literal, Sequence
 
@@ -131,13 +132,15 @@ class ObjectiveSpec(BaseModel):
     direction: Literal["MAXIMIZE", "MINIMIZE"]
     unit_expr: str
     target_value: float | None = None
-    hypervolume_ref: float
+    hypervolume_ref: float | None = None
     definition_expr: str | None = Field(default=None, max_length=400)
 
     @model_validator(mode="after")
     def _non_blank_def(self) -> "ObjectiveSpec":
         if self.definition_expr is not None and not self.definition_expr.strip():
             raise ValueError(f"objective {self.objective_id}: definition_expr must not be blank")
+        if self.hypervolume_ref is not None and not math.isfinite(float(self.hypervolume_ref)):
+            raise ValueError(f"objective {self.objective_id}: hypervolume_ref must be finite when explicitly given")
         return self
 
     @model_serializer(mode="wrap")
@@ -145,6 +148,8 @@ class ObjectiveSpec(BaseModel):
         out = handler(self)
         if out.get("definition_expr") is None:
             out.pop("definition_expr", None)
+        if out.get("hypervolume_ref") is None:
+            out.pop("hypervolume_ref", None)
         return out
 
 

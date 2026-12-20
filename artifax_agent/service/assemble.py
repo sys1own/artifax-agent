@@ -46,6 +46,7 @@ def assemble_fsm(
     cancel_check: Callable[[], str | None] | None = None,
     inherited: Any = None,
     reporter: Any = None,
+    init_max_output_tokens: int | None = None,
 ) -> tuple[Any, Any, Any]:
     """Build (ArtifaxFSM, OuterLLMAgent, BudgetGovernor) for an existing run row."""
     from ..control.fsm import ArtifaxFSM
@@ -82,6 +83,8 @@ def assemble_fsm(
     agent_kw: dict[str, Any] = {"diagnostics": diag}
     if cancel_check is not None:
         agent_kw["cancel_check"] = cancel_check
+    if init_max_output_tokens is not None:
+        agent_kw["init_max_output_tokens"] = int(init_max_output_tokens)
     agent = OuterLLMAgent(tiers, gov, **agent_kw)
     seam_budget = CancelAwareBudgetHook(gov, cancel_check) if cancel_check is not None else gov
     seam_client = FalsumSeam(

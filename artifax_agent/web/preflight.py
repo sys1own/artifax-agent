@@ -155,6 +155,8 @@ class Preflight:
         require_reasoning: bool = True,
         require_cargo: bool = True,
         physics_profile: str = "standard",
+        budget_limits: Any = None,
+        prompt_chars: int | None = None,
     ) -> list[Blocker]:
         blockers: list[Blocker] = []
         prov, tiers, key_present, key_env = self.resolve_provider_and_tiers()
@@ -214,6 +216,24 @@ class Preflight:
                     fix="Select the Standard physics profile or reinstall the verified package data.",
                 )
             )
+
+        if budget_limits is not None and prompt_chars is not None:
+            r_model = tiers["reasoning"].model
+            f_model = tiers["fast"].model
+            if r_model in self.config.pricing and f_model in self.config.pricing:
+                from ..governance.budget_governor import estimate_min_lock_budget_usd
+
+                min_required = estimate_min_lock_budget_usd(
+                    self.config.pricing, str(r_model), str(f_model), int(prompt_chars),
+                    pricing_safety_multiplier=budget_limits.pricing_safety_multiplier)
+                if float(budget_limits.max_cost_usd) < min_required:
+                    blockers.append(
+                        Blocker(
+                            code="BUDGET_BELOW_INIT_LOCK_MINIMUM",
+                            message=f"Budget cap is below the minimum INIT_LOCK reservation floor; min_required_usd={min_required:.6f}.",
+                            fix="Raise max_cost_usd or lower prompt/output requirements; reserve-before-socket is never weakened.",
+                        )
+                    )
         return blockers
 
     def health_snapshot(self, *, active_runs: int) -> HealthOut:

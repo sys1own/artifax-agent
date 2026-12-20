@@ -226,6 +226,7 @@ def start_run(
     emit_web_phases: bool = False,
     log: Callable[[str], None] | None = None,
     tech_spec: Any = None,
+    init_max_output_tokens: int | None = None,
 ) -> RunOutcome:
     """Start a new run or re-enter a provisional INIT_LOCK row (G3).
 
@@ -303,6 +304,8 @@ def start_run(
                 agent_kw: dict[str, Any] = {"diagnostics": _init_diagnostic}
                 if cancel_check is not None:
                     agent_kw["cancel_check"] = cancel_check
+                if init_max_output_tokens is not None:
+                    agent_kw["init_max_output_tokens"] = int(init_max_output_tokens)
                 init_agent = OuterLLMAgent(tiers, gov0, **agent_kw)
                 _log("INIT_LOCK: two-stage reasoning -> translation of the goal into a locked TaskSpec")
                 if existing_provisional_run_id is None:
@@ -421,6 +424,7 @@ def start_run(
                 pricing=pricing,
                 cancel_check=cancel_check,
                 inherited=inherited,
+                init_max_output_tokens=init_max_output_tokens,
             )
             verdict = fsm.run()
             if verdict not in TERMINAL_STATES:
@@ -448,6 +452,7 @@ def resume_run(
     emit_web_phases: bool = False,
     log: Callable[[str], None] | None = None,
     tech_spec: Any = None,
+    init_max_output_tokens: int | None = None,
 ) -> RunOutcome:
     """Resume an existing run from its last committed SQLite state (`tech_spec`: see `start_run`)."""
     from ..control.fsm import TERMINAL_STATES
@@ -500,6 +505,7 @@ def resume_run(
                 pricing=pricing,
                 cancel_check=cancel_check,
                 inherited=inherited,
+                init_max_output_tokens=init_max_output_tokens,
             )
             promoted = gov.recover_orphaned_reservations()
             if promoted:

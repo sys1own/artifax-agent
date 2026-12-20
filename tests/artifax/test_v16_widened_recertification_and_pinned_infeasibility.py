@@ -353,6 +353,45 @@ def _hull_task():
     return draft_to_task_spec(draft, "hull range and mass")
 
 
+def test_small_scale_direct_definition_bound_is_scale_aware(tmp_path: Path, sim_target_dir: Path) -> None:
+    """A picoscale envelope must not become a vacuous 1e-3-unit claim: the deterministic margin is relative, not absolute."""
+    from artifax_agent.schemas.llm_io import GoverningEquationDraft
+
+    draft = TaskSpecDraft(
+        task_id="landauer_direct_small_scale", physical_regime="cryogenic memory reset", required_subsystems=("reset",),
+        design_variables=(DesignVariableDraft(name="f_bit", unit_expr="1/s", lo=1e9, hi=1e11),),
+        objectives=(ObjectiveDraft(objective_id="minimize_visible_dissipation_power", metric_port="P_vis",
+                                   direction="MINIMIZE", unit_expr="W",
+                                   definition_expr=f"f_bit * k_B * T * {_LN2}"),),
+        constraints=(ConstraintDraft(constraint_id="reset_energy_limit", description="reset energy cap",
+                                     metric_port="E_reset", comparator="<=", threshold=5e-26, unit_expr="J"),),
+        global_constants=(ConstantDraft(name="k_B", value=1.380649e-23, unit_expr="J/K"),
+                          ConstantDraft(name="T", value=0.010, unit_expr="K")),
+        governing_equations=(GoverningEquationDraft(equation_id="landauer_power", lhs_expr="P_vis",
+                                                    rhs_expr=f"f_bit * k_B * T * {_LN2}", unit_expr="W"),
+                             GoverningEquationDraft(equation_id="reset_energy", lhs_expr="E_reset",
+                                                    rhs_expr="P_vis / f_bit", unit_expr="J")))
+    task = draft_to_task_spec(draft, "Landauer reset with tiny visible power")
+    ws = tmp_path / "small_scale"
+    db, _, gov = _init_ws(ws, task, "run_small_scale", BudgetLimits(max_cycles=2, max_cost_usd=1.0))
+    fsm = ArtifaxFSM(ws, db=db, governor=gov, task=task, run_id="run_small_scale", agent=_NoCallAgent(),
+                     falsum=FalsumSeam(ws / ".artifax" / "falsum", budget_hook=gov), cargo_target_dir=sim_target_dir)
+    prop = fsm._try_deterministic_proposal(None, fsm._bottlenecks(None))
+    assert prop is not None and prop.structured_target_form["formulas"][0]["name"] == "P_vis"
+    assert 9.5e-15 < float(prop.structured_target_form["conditions"][0]["rhs"]) < 2e-14
+
+    fsm.ctx["direct_def_attempted"] = []  # the inspection above must not consume the one-shot deterministic route
+    assert fsm._diagnose() == "RUN_FALSUM"
+    assert fsm._run_falsum() == "PROPOSE_WIRING"
+    fsm._post_falsum()
+    from artifax_agent.consistency.infeasibility import prove_infeasibility
+
+    cert = prove_infeasibility(fsm.active_ir(), task)
+    assert cert is not None and "definition:E_reset" in cert.mus
+    assert any(label.startswith("law:def_minimize_visible_dissipation_power.P_vis") for label in cert.mus)
+    db.close()
+
+
 def test_chained_definitions_and_the_builtin_pi_are_certified_by_the_deterministic_route(tmp_path: Path, sim_target_dir: Path) -> None:
     """Live C2: `M_hull = rho_hull * pi * D * L * t_wall` (builtin pi) and `R = E_batt / P_tot * v` (a chain over three locked
     equations) were never bound deterministically, so every run spent reasoning cycles on them (and one stalled)."""

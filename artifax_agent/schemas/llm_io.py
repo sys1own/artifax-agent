@@ -1,6 +1,7 @@
 """Minimal outer-LLM output contracts (Layer 0). Every schema forbids unknown fields and carries no code."""
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Literal
 
@@ -196,12 +197,19 @@ class ObjectiveDraft(BaseModel):
                      "derived quantity (e.g. d_tot) and a certified component will later produce it"))
     direction: Literal["MAXIMIZE", "MINIMIZE"]
     unit_expr: str = "1"
-    hypervolume_ref: float = 0.0
+    hypervolume_ref: float | None = None
     target_value: float | None = None
     definition_expr: str | None = Field(
         default=None, max_length=400,
         description=("Optional exact formula defining this objective metric when the goal states one explicitly "
                      "(e.g. 'M^2 * R_n' or '(T_base - T_in) / Q_heat'). Must have exactly this objective's unit_expr."))
+
+    @field_validator("hypervolume_ref")
+    @classmethod
+    def _finite_hv_ref(cls, v: float | None) -> float | None:
+        if v is not None and not math.isfinite(float(v)):
+            raise ValueError("hypervolume_ref must be finite when explicitly given")
+        return v
 
 
 class ConstraintDraft(BaseModel):

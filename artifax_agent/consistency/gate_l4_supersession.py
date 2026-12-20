@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
-from ..composition.system_ir import build_system_ir
+from ..composition.system_ir import build_system_ir, extend_wiring
 from ..schemas.system_ir import CertifiedComponent, PortWire, SlotRole, SystemModelIR
 from ..schemas.task_spec import TaskSpec
 from ..sim.cargo_driver import run_simulator
@@ -68,6 +68,10 @@ def swap_component(parent: SystemModelIR, task: TaskSpec, new_comp: CertifiedCom
     have = {(w.dst_component, w.dst_port) for w in wires}
     wires += [w for w in extra_wires if (w.dst_component, w.dst_port) not in have]
     comps = [c for c in parent.components if c.component_id != old_id] + [new_comp]
+    # Repointing preserves the consumed interface, but it does not create wires for newly supplied metric outputs (nor for
+    # inputs whose source was not already wired through the replaced component). Re-run the same deterministic unique-source
+    # wiring used for additive integration; ambiguous or absent inputs are simply left open, exactly as there.
+    wires = list(extend_wiring(task, [c for c in comps if c.component_id != new_id], wires, new_comp)[0])
     return build_system_ir(task, comps, wires, snapshot_seq=parent.snapshot_seq + 1, parent_digest=parent.model_blake3,
                            superseded_lineage=tuple(parent.superseded_lineage) + ((old_id, new_id, cycle_id),))
 

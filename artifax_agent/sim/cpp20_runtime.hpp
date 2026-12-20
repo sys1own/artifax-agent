@@ -65,9 +65,38 @@ struct Component {
 };
 struct Wire { std::string src_c, src_p, dst_c, dst_p; double scale, offset; bool torn; };
 struct Block { std::vector<std::string> ids; std::string strategy; };
-struct Metric { std::string id, src_c, src_p, comparator; double threshold; };
+struct Metric { std::string id, src_c, src_p, comparator, rhs_c, rhs_p; double threshold; };
+struct Violation { std::string component_id, port_name; double observed, certified_lo, certified_hi, signed_margin; };
 
 struct Fail { std::string kind; };
+
+inline std::string jescape(const std::string& s) {
+    std::string out;
+    for (unsigned char ch : s) {
+        switch (ch) {
+        case '"': out += '\\'; out += '"'; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (ch < 0x20) { char buf[8]; std::snprintf(buf, sizeof buf, "\\u%04x", ch); out += buf; }
+            else out += char(ch);
+        }
+    }
+    return out;
+}
+inline std::string jstr(const std::string& s) { return std::string(1, '"') + jescape(s) + std::string(1, '"'); }
+inline std::string jnum(double v) {
+    if (!std::isfinite(v)) return "null";
+    char buf[64]; std::snprintf(buf, sizeof buf, "%.17g", v); return buf;
+}
+inline double signed_margin(double v, double lo, double hi) {
+    const double w = hi > lo ? hi - lo : 1.0;
+    return std::min(v - lo, hi - v) / w;
+}
 
 inline double norm_inf(const Vec& v) { double m = 0; for (double x : v) { if (isn(x)) return NaN; m = std::max(m, std::fabs(x)); } return m; }
 
@@ -147,7 +176,7 @@ inline Vec rk4(const std::function<Vec(double, const Vec&)>& f, double t0, doubl
 }
 
 struct System {
-    std::vector<std::string> dv_names; std::map<std::string, double> constants; std::vector<Component> comps;
+    std::vector<std::string> dv_names; std::vector<double> dv_lo, dv_hi; std::map<std::string, double> constants; std::vector<Component> comps;
     std::vector<Wire> wires; std::vector<Block> blocks; std::vector<Metric> objectives, constraints;
     using Vars = std::map<std::string, Vec>;
     const Component& c(const std::string& id) const { for (auto& x : comps) if (x.id == id) return x; throw Fail{"Unknown"}; }
@@ -184,7 +213,9 @@ struct System {
                                             catch (const Fail&) { return Vec(y.size(), NaN); } }, y0);
         pass(sol, vars); }
     std::string evaluate(const Vec& design) const {
-        std::map<std::string, double> x; for (size_t i = 0; i < dv_names.size(); ++i) x[dv_names[i]] = design[i];
+        std::map<std::string, double> x; std::vector<std::string> out_of_bounds;
+        for (size_t i = 0; i < dv_names.size(); ++i) { x[dv_names[i]] = design[i];
+            if (i < dv_lo.size() && i < dv_hi.size() && (design[i] < dv_lo[i] || design[i] > dv_hi[i])) out_of_bounds.push_back(dv_names[i]); }
         Vars vars; for (auto& d : comps) { Vec v(d.vars.size(), NaN); for (auto& i : d.inputs) if (std::isfinite(i.def)) v[i.var] = i.def; vars[d.id] = v; }
         std::string status = "CertifiedInDomain";
         try {
@@ -203,14 +234,61 @@ struct System {
                 else close(b, x, vars, false);
             }
         } catch (const Fail& f) { status = f.kind == "Diverged" ? "SccSolverDiverged" : "NonFiniteNumeric"; }
-        std::string out = "{\"ports\":{"; bool first = true, nonfinite = false, viol = false;
+        std::map<std::string, double> ports;
+        std::vector<Violation> violations;
+        double min_margin = std::numeric_limits<double>::infinity();
+        bool nonfinite = false;
         for (auto& d : comps) { const Vec& v = vars[d.id];
-            for (size_t k = 0; k < d.vars.size(); ++k) { if (int(k) == d.time_var) continue; char buf[64];
-                if (std::isfinite(v[k])) std::snprintf(buf, sizeof buf, "%.17g", v[k]); else { std::snprintf(buf, sizeof buf, "null"); nonfinite = true; }
-                out += (first ? "\"" : ",\"") + d.id + "." + d.vars[k] + "\":" + buf; first = false; }
-            for (auto& i : d.inputs) if (std::isfinite(i.lo) && std::isfinite(i.hi) && (v[i.var] < i.lo || v[i.var] > i.hi)) viol = true;
-            for (auto& u : d.unknowns) if (v[u.var] < u.lo || v[u.var] > u.hi) viol = true; }
-        if (status == "CertifiedInDomain") status = nonfinite ? "NonFiniteNumeric" : viol ? "UnverifiedExtrapolation" : status;
-        return out + "},\"status\":\"" + status + "\"}"; }
+            for (size_t k = 0; k < d.vars.size(); ++k) { if (int(k) == d.time_var) continue;
+                ports[d.id + "." + d.vars[k]] = v[k];
+                if (!std::isfinite(v[k])) nonfinite = true; }
+            for (auto& i : d.inputs) if (std::isfinite(i.lo) && std::isfinite(i.hi)) {
+                const double m = signed_margin(v[i.var], i.lo, i.hi);
+                if (!isn(m)) { min_margin = std::min(min_margin, m);
+                    if (m < 0.0) violations.push_back({d.id, i.name, v[i.var], i.lo, i.hi, m}); } }
+            for (auto& u : d.unknowns) {
+                const double m = signed_margin(v[u.var], u.lo, u.hi);
+                if (!isn(m)) { min_margin = std::min(min_margin, m);
+                    if (m < 0.0) violations.push_back({d.id, u.name, v[u.var], u.lo, u.hi, m}); } } }
+        auto metric_value = [&](const std::string& comp, const std::string& port) {
+            if (comp == "$DESIGN_VAR") { auto it = x.find(port); return it == x.end() ? NaN : it->second; }
+            auto it = ports.find(comp + "." + port); return it == ports.end() ? NaN : it->second; };
+        std::map<std::string, double> objectives, constraints, slacks, thresholds;
+        for (auto& o : this->objectives) objectives[o.id] = metric_value(o.src_c, o.src_p);
+        for (auto& k : this->constraints) {
+            const double val = metric_value(k.src_c, k.src_p);
+            const double rhs = k.rhs_c.empty() ? k.threshold : metric_value(k.rhs_c, k.rhs_p);
+            constraints[k.id] = val; thresholds[k.id] = rhs;
+            slacks[k.id] = !k.comparator.empty() && k.comparator[0] == '<' ? rhs - val : val - rhs; }
+        for (auto& kv : objectives) if (!std::isfinite(kv.second)) nonfinite = true;
+        for (auto& kv : constraints) if (!std::isfinite(kv.second)) nonfinite = true;
+        for (auto& kv : thresholds) if (!std::isfinite(kv.second)) nonfinite = true;
+        if (status == "CertifiedInDomain") status = nonfinite ? "NonFiniteNumeric" : !violations.empty() ? "UnverifiedExtrapolation" : status;
+
+        auto map_json = [](const std::map<std::string, double>& m) {
+            std::string out = "{"; bool first = true;
+            for (auto& kv : m) { if (!first) out += ","; first = false; out += jstr(kv.first) + ":" + jnum(kv.second); }
+            return out + "}"; };
+        auto violations_json = [](const std::vector<Violation>& vv) {
+            std::string out = "["; bool first = true;
+            for (auto& v : vv) { if (!first) out += ","; first = false;
+                out += "{\"component_id\":" + jstr(v.component_id) + ",\"port_name\":" + jstr(v.port_name)
+                     + ",\"observed\":" + jnum(v.observed) + ",\"certified_lo\":" + jnum(v.certified_lo)
+                     + ",\"certified_hi\":" + jnum(v.certified_hi) + ",\"signed_margin\":" + jnum(v.signed_margin) + "}"; }
+            return out + "]"; };
+        const std::string vjson = violations_json(violations);
+        std::string ob_json = "["; for (size_t i = 0; i < out_of_bounds.size(); ++i) { if (i) ob_json += ","; ob_json += jstr(out_of_bounds[i]); }
+        ob_json += "]";
+        std::string out = "{\"status\":" + jstr(status)
+            + ",\"design\":" + map_json(x)
+            + ",\"objectives\":" + map_json(objectives)
+            + ",\"constraints\":" + map_json(constraints)
+            + ",\"slacks\":" + map_json(slacks)
+            + ",\"thresholds\":" + map_json(thresholds)
+            + ",\"ports\":" + map_json(ports)
+            + ",\"violations\":" + vjson;
+        if (!out_of_bounds.empty()) out += ",\"out_of_bounds\":" + ob_json;
+        out += ",\"min_margin\":" + jnum(std::isfinite(min_margin) ? min_margin : 1.0) + "}";
+        return out; }
 };
 }  // namespace am

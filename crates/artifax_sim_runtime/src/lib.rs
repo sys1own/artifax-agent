@@ -53,7 +53,10 @@ fn to_pareto(r: &PointResult) -> ParetoPoint {
 fn optimize(sys: &System, req: &Value) -> Value {
     let seed = req.get("seed").and_then(|v| v.as_u64()).unwrap_or(20260101);
     let pop = req.get("population").and_then(|v| v.as_u64()).unwrap_or(32) as usize;
-    let gens = req.get("generations").and_then(|v| v.as_u64()).unwrap_or(25) as usize;
+    let gens = req
+        .get("generations")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(25) as usize;
     let (lo, hi) = sys.bounds();
     let mut evals = 0usize;
     let mut extrapolated: Vec<PointResult> = Vec::new();
@@ -66,33 +69,102 @@ fn optimize(sys: &System, req: &Value) -> Value {
         }
         (f, cv)
     };
-    let mut final_pop = optimizer::nsga2_polished(&mut eval, &lo, &hi, pop, gens, seed);
+    let optimization = optimizer::nsga2_polished_with_report(&mut eval, &lo, &hi, pop, gens, seed);
+    let polish = optimization.polish;
+    let mut final_pop = optimization.population;
     // single-objective local refinement (Nelder-Mead then projected L-BFGS) from the best certified point
     if sys.spec.objectives.len() == 1 {
         if let Some(best) = optimizer::pareto_front(&final_pop).first().cloned() {
             let mut pen = |x: &[f64]| {
                 let (f, cv) = eval(x);
-                if cv > 0.0 { f64::INFINITY } else { f[0] }
+                if cv > 0.0 {
+                    f64::INFINITY
+                } else {
+                    f[0]
+                }
             };
             let (x1, _) = optimizer::nelder_mead(&mut pen, &best.x, &lo, &hi, 400);
             let (x2, _) = optimizer::lbfgs_box(&mut pen, &x1, &lo, &hi, 60);
             for x in [x1, x2] {
                 let (f, cv) = eval(&x);
-                final_pop.push(optimizer::Evaluated { x, f, cv, rank: 0, crowd: 0.0 });
+                final_pop.push(optimizer::Evaluated {
+                    x,
+                    f,
+                    cv,
+                    rank: 0,
+                    crowd: 0.0,
+                });
             }
         }
     }
     let front = optimizer::pareto_front(&final_pop);
-    let refs: Vec<f64> = sys.spec.objectives.iter()
-        .map(|o| if o.direction == "MAXIMIZE" { -o.hv_ref } else { o.hv_ref }).collect();
+    let mut requested: Vec<f64> = sys
+        .spec
+        .objectives
+        .iter()
+        .map(|o| {
+            o.hv_ref
+                .map(|r| if o.direction == "MAXIMIZE" { -r } else { r })
+                .unwrap_or(f64::NAN)
+        })
+        .collect();
+    // The control layer pins the first effective reference frame of a run and passes it back in objective coordinates.
+    // Treat it as an optional request-level anchor: if a later feasible nadir is worse, effective_reference expands that
+    // coordinate conservatively; otherwise cross-cycle plateau deltas stay in exactly the same reference frame.
+    if let Some(arr) = req.get("hypervolume_ref").and_then(|v| v.as_array()) {
+        for (k, (slot, value)) in requested.iter_mut().zip(arr.iter()).enumerate() {
+            if let Some(r) = value.as_f64().filter(|r| r.is_finite()) {
+                let direction = sys
+                    .spec
+                    .objectives
+                    .get(k)
+                    .map(|o| o.direction.as_str())
+                    .unwrap_or("MINIMIZE");
+                *slot = if direction == "MAXIMIZE" { -r } else { r };
+            }
+        }
+    }
     let fvals: Vec<Vec<f64>> = front.iter().map(|e| e.f.clone()).collect();
+    let (refs, hv_ref_valid) = optimizer::effective_reference(&fvals, &requested);
     let hv = optimizer::hypervolume(&fvals, &refs);
-    let points: Vec<ParetoPoint> = front.iter().map(|e| to_pareto(&sys.evaluate(&e.x))).collect();
+    let refs_original: Vec<f64> = refs
+        .iter()
+        .zip(&sys.spec.objectives)
+        .map(|(r, o)| if o.direction == "MAXIMIZE" { -r } else { *r })
+        .collect();
+    let mut anchor_values_original: Vec<Option<f64>> = vec![None; sys.spec.objectives.len()];
+    for (value, k) in polish.anchor_values.iter().zip(&polish.anchor_objectives) {
+        let o = &sys.spec.objectives[*k];
+        anchor_values_original[*k] = Some(if o.direction == "MAXIMIZE" { -value } else { *value });
+    }
+    let anchor_points: Vec<Value> = polish
+        .anchor_values
+        .iter()
+        .zip(&polish.anchor_designs)
+        .zip(&polish.anchor_objectives)
+        .map(|((value, x), k)| {
+            let o = &sys.spec.objectives[*k];
+            let original_value = if o.direction == "MAXIMIZE" { -value } else { *value };
+            json!({"objective_id": o.id, "objective_value": original_value,
+                   "design": sys.spec.design_vars.iter().zip(x).map(|(d, v)| (d.name.clone(), *v)).collect::<BTreeMap<_, _>>()})
+        })
+        .collect();
+    let pareto_hv_valid = hv_ref_valid && hv.map(|v| v.is_finite() && v > 0.0).unwrap_or(false);
+    let points: Vec<ParetoPoint> = front
+        .iter()
+        .map(|e| to_pareto(&sys.evaluate(&e.x)))
+        .collect();
     // extrapolation alerts: uncertified probes that dominate at least one certified front point
     let mut alerts: Vec<(f64, Value)> = Vec::new();
     for r in &extrapolated {
         let (f, _) = sys.penalized(r);
-        let probe = optimizer::Evaluated { x: vec![], f: f.clone(), cv: 0.0, rank: 0, crowd: 0.0 };
+        let probe = optimizer::Evaluated {
+            x: vec![],
+            f: f.clone(),
+            cv: 0.0,
+            rank: 0,
+            crowd: 0.0,
+        };
         if front.is_empty() || front.iter().any(|p| optimizer::dominates(&probe, p)) {
             alerts.push((r.min_margin, json!({"design": r.design, "objectives": r.objectives,
                                                "violations": r.violations, "min_margin": r.min_margin})));
@@ -101,6 +173,16 @@ fn optimize(sys: &System, req: &Value) -> Value {
     alerts.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     alerts.truncate(5);
     json!({"pareto": points, "hypervolume": hv, "evaluations": evals,
+           "hypervolume_ref": refs_original, "hypervolume_ref_minimization": refs,
+           "hv_ref_valid": hv_ref_valid, "pareto_hv_valid": pareto_hv_valid,
+           "anchors_polished": polish.anchors_polished,
+           "polish_improved_endpoints": polish.polish_improved_endpoints,
+           "endpoint_verified": polish.endpoint_verified,
+           "anchor_values": anchor_values_original,
+           "anchor_points": anchor_points, "polished_points": polish.polished_points,
+           "polish_evaluations": {"nsga": polish.nsga_evaluations, "anchors": polish.anchor_evaluations,
+                                  "endpoint_verification": polish.endpoint_verification_evaluations,
+                                  "continuation": polish.continuation_evaluations},
            "extrapolation_alerts": alerts.into_iter().map(|a| a.1).collect::<Vec<_>>()})
 }
 
@@ -232,7 +314,7 @@ mod tests {
         SystemSpec { model_digest: "0".repeat(64), design_vars: vec![DesignVar { name: "x".into(), lo: 0.0, hi: 20.0 }],
                      constants: BTreeMap::new(), wires, blocks,
                      objectives: vec![Objective { id: "zmax".into(), src_c: "bb".into(), src_p: "z".into(),
-                                                  direction: "MAXIMIZE".into(), hv_ref: 0.0 }],
+                                                  direction: "MAXIMIZE".into(), hv_ref: Some(0.0) }],
                      constraints: vec![Constraint { id: "ylim".into(), src_c: "aa".into(), src_p: "y".into(),
                                                     comparator: "<=".into(), threshold: 16.0,
                                                     rhs_c: None, rhs_p: None }] }

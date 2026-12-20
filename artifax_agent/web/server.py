@@ -641,16 +641,6 @@ def create_app(
             err = ArtifaxError("INTENT_NOT_ALLOWED", f"cannot start a run in status {status}")
             err.allowed = ALLOWED_INTENTS.get(status, [])  # type: ignore[attr-defined]
             raise err
-        blockers = preflight.check(
-            require_reasoning=(body.directive_mode == "goal"),
-            require_cargo=(config.runner == "process"),
-            physics_profile=body.physics_profile,
-        )
-        if blockers:
-            err = ArtifaxError("PREFLIGHT_BLOCKED", blockers[0].message)
-            err.blockers = [b.model_dump() for b in blockers]  # type: ignore[attr-defined]
-            raise err
-
         limits = resolve_budget_limits(
             body.budget.preset,
             max_cost_usd=body.budget.max_cost_usd,
@@ -661,6 +651,18 @@ def create_app(
             max_tokens_per_cycle=body.budget.max_tokens_per_cycle,
             ceiling_usd=config.max_run_cost_usd,
         )
+        blockers = preflight.check(
+            require_reasoning=(body.directive_mode == "goal"),
+            require_cargo=(config.runner == "process"),
+            physics_profile=body.physics_profile,
+            budget_limits=limits if body.directive_mode == "goal" else None,
+            prompt_chars=len(body.directive) if body.directive_mode == "goal" else None,
+        )
+        if blockers:
+            err = ArtifaxError("PREFLIGHT_BLOCKED", blockers[0].message)
+            err.blockers = [b.model_dump() for b in blockers]  # type: ignore[attr-defined]
+            raise err
+
         task_spec_raw = None
         if body.directive_mode == "task_spec_draft":
             assert body.task_spec_draft is not None
@@ -687,6 +689,7 @@ def create_app(
             "provider": config.provider,
             "reasoning_model": config.reasoning_model,
             "fast_model": config.fast_model,
+            "init_max_output_tokens": config.init_max_output_tokens,
             "cargo_target_dir": str(config.cargo_target_dir) if config.cargo_target_dir else None,
             **_resolve_job_pricing(),
         }
@@ -764,6 +767,7 @@ def create_app(
             "provider": config.provider,
             "reasoning_model": config.reasoning_model,
             "fast_model": config.fast_model,
+            "init_max_output_tokens": config.init_max_output_tokens,
             "cargo_target_dir": str(config.cargo_target_dir) if config.cargo_target_dir else None,
             **_resolve_job_pricing(),
         }
@@ -899,6 +903,7 @@ def create_app(
             "provider": config.provider,
             "reasoning_model": config.reasoning_model,
             "fast_model": config.fast_model,
+            "init_max_output_tokens": config.init_max_output_tokens,
             "cargo_target_dir": str(config.cargo_target_dir) if config.cargo_target_dir else None,
             **_resolve_job_pricing(),
         }

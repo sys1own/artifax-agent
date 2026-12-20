@@ -47,6 +47,10 @@ class TerminationState:
     current_cycle: int = 0
     coverage_ok: bool = True  # v1.5: nothing constraint-feasible lies outside the certified region (sim.coverage)
     coverage_note: str = ""
+    open_bottlenecks: int = 0
+    hv_ref_valid: bool | None = None
+    anchors_polished: bool | None = None
+    endpoint_verified: bool | None = None
     stall_causes: Mapping[str, int] = field(default_factory=dict)  # zero-progress cycles of the current streak by cause
     recovery_pending: bool = False
     #: problem-space map (optional, defaults keep every existing caller unchanged)
@@ -102,6 +106,25 @@ def stall_breakdown_text(causes: Mapping[str, int]) -> str:
     return text
 
 
+def _multiobjective_pareto_sound(s: TerminationState) -> bool:
+    """Soundness gate for numerical multi-objective Pareto certification.
+
+    A plateau is evidence only when it is measured against a valid nonzero strictly dominating reference, after the
+    deterministic anchor/continuation polish and endpoint verification completed on the committed model. Missing metadata
+    is fail-closed: legacy or malformed optimizer output cannot silently certify a front."""
+    if len(s.task.objectives) < 2:
+        return True
+    hv = [float(h) for h in s.hv_history if h is not None and math.isfinite(float(h))]
+    return (
+        s.open_bottlenecks == 0
+        and bool(hv)
+        and hv[-1] > 0.0
+        and s.hv_ref_valid is True
+        and s.anchors_polished is True
+        and s.endpoint_verified is True
+    )
+
+
 def evaluate_termination(s: TerminationState) -> tuple[str | None, str]:
     pol = s.task.stopping_policy
     if s.infeasibility_certificate:
@@ -123,7 +146,7 @@ def evaluate_termination(s: TerminationState) -> tuple[str | None, str]:
         if (s.limits_certified >= 1 and s.frontier_open == 0 and s.frontier_all_terminal and covered and s.coverage_ok):
             return "FRONTIER_EXHAUSTED_CERTIFIED", (s.frontier_note or f"{s.limits_certified} proven physical limit(s); "
                                                     "every other bottleneck resolved")
-        if s.dominating_alerts == 0 and covered and s.coverage_ok:
+        if s.dominating_alerts == 0 and covered and s.coverage_ok and _multiobjective_pareto_sound(s):
             gaps = []
             for o in objs:
                 b, u = _best(s.front, o.objective_id, o.direction), s.certified_bounds.get(o.objective_id)

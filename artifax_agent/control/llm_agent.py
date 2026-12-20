@@ -33,15 +33,17 @@ from hypo_verify.llm.budget import estimate_prompt_tokens
 from hypo_verify.llm.clients import ChatLLMClient
 from hypo_verify.llm.deepseek import DeepSeekChatClient
 from hypo_verify.llm.structured import call_structured_llm
+from hypo_verify.llm.nl_routing import resolve_nl_stage_route
 from hypo_verify.llm.telemetry import llm_call_context
 
 from ..governance import provider_errors as _pe
+from ..governance.budget_governor import FAST_MIN_SAFE_OUTPUT_TOKENS, REASONING_MIN_SAFE_OUTPUT_TOKENS
 from ..schemas.errors import ConfigError
 from ..falsum_seam.client import MODE_A_FALLBACK_MAX_TOKENS
 from .repair_guard import CALL1_EMPTY_REASONING, COMPACT_RETRY_DIRECTIVE, RepairGuard
 from .form_projection import (
     MODE_B_TARGETS, binding_from_inventory, diagnostic_fields, disambiguate_case_collisions, expected_schema_version, form_guidance, preflight_form,
-    render_repair_feedback, target_schema,
+    merge_repair_skeleton, prune_unknown_form_fields, canonicalize_scientific_literals, render_repair_feedback, target_schema,
 )
 from ..schemas.llm_io import (
     SLUG_PATTERN, AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, NlBriefOut, ReasoningArtifact,
@@ -70,7 +72,8 @@ _DIRECT_LOCK_CONSTRAINTS = (
     "use its stated value and unit as the threshold (keep the constant locked); do not eliminate the physical output "
     "or replace it with a synthetic algebraic bound. Use rhs_expr only when the stated right-hand side depends on a "
     "variable or coupled expression. For every rhs_expr, check that the metric and expression both have the exact "
-    "declared SI dimension and scale, with dimensional literals referenced by locked constant name."
+    "declared SI dimension and scale, with dimensional literals referenced by locked constant name. Objective and "
+    "constraint ids preserve the goal's full physical noun phrases rather than abbreviating them."
 )
 MAX_PROJECTION_ATTEMPTS = 4
 MODE_A_FALLBACK_AFTER = 2  # exhausted Mode B projections on one (target, bottleneck) before a per-cycle Mode A fallback
@@ -98,6 +101,10 @@ TRANSLATOR_SYSTEM = (
 def hypothesis_guidance(inventory: Mapping[str, Any]) -> str:
     """Identifier rules appended to every HypothesisProposal translation prompt (Call 2 only; Call 1 stays free prose)."""
     taken = sorted(str(i) for i in (inventory.get("active_component_ids") or ()))
+    conflicting = sorted(str(i) for i in (inventory.get("conflicting_classical_component_ids") or ()))
+    shbt_rule = (f"- CONDITIONAL SHBT SUPERSESSION: conflicting classical component ids are {json.dumps(conflicting)}. "
+                 "When translating a proposal that replaces one with a listed shbt_law_id, copy that exact id into "
+                 "supersedes_component_id.\n" if conflicting else "")
     return (
         "IDENTIFIER RULES\n"
         f"- target_subsystem and candidate_component_id must each match {SLUG_PATTERN} "
@@ -106,6 +113,7 @@ def hypothesis_guidance(inventory: Mapping[str, Any]) -> str:
         f"supersedes_component_id when you intentionally supersede that component): {json.dumps(taken)}.\n"
         "- candidate_component_id must be a NEW id that is not in that list.\n"
         "- addresses_bottleneck_id must be copied verbatim from bottleneck_ids; leave structured_target_form null.\n"
+        + shbt_rule +
         "- Factor correlated denominator subtractions A(x) - B(x) into sums/products of manifestly positive terms.")
 
 
@@ -220,6 +228,7 @@ class OuterLLMAgent:
     projection_memory: dict[str, list[str]] = field(default_factory=dict)  # (target:bottleneck) -> failure fingerprints
     mode_a_cooldown: dict[str, int] = field(default_factory=dict)  # (target:bottleneck) -> last inclusive cooldown cycle
     last_projection_failure: TranslationFailed | None = None
+    init_max_output_tokens: int | None = None  # explicit per-call INIT_LOCK ceiling; adaptive affordability may lower it
 
     # --------------------------------------------------------------------------- deterministic Mode B -> Mode A state
     def export_mode_state(self) -> dict[str, Any]:
@@ -257,6 +266,45 @@ class OuterLLMAgent:
         except Exception:  # noqa: BLE001 - planning input only; enforcement stays in reserve()
             return None
 
+    def _init_output_override(self, step: str, requested: int) -> int:
+        """Explicit user ceiling for INIT_LOCK output calls (constructor first, then environment)."""
+        if step != "INIT_LOCK":
+            return int(requested)
+        raw: Any = getattr(self, "init_max_output_tokens", None)
+        if raw is None:
+            raw = os.environ.get("ARTIFAX_INIT_MAX_OUTPUT_TOKENS")
+        if raw in (None, ""):
+            return int(requested)
+        try:
+            override = int(raw)
+        except (TypeError, ValueError):
+            return int(requested)
+        return max(1, min(int(requested), override))
+
+    def _adaptive_output_tokens(self, *, model_id: str, messages: list[dict[str, str]], requested: int,
+                                min_safe_tokens: int, step: str, cycle_id: int, role: str) -> int:
+        """Clamp the wire max_tokens to what the remaining budget can reserve, never below the caller's safe floor.
+
+        If even the floor is unaffordable the request is left unchanged and the normal `reserve()` denial fires before a
+        socket opens. That deliberate fail-closed path is what the preflight minimum budget diagnostic is designed to
+        explain before a doomed run is created."""
+        req = self._init_output_override(step, requested)
+        gov = getattr(self, "governor", None)
+        affordable_fn = getattr(gov, "affordable_max_output_tokens", None)
+        if not callable(affordable_fn):
+            return req
+        try:
+            affordable = int(affordable_fn(model_id, estimate_prompt_tokens(messages), req, min_safe_tokens,
+                                           cycle_id=cycle_id))
+        except Exception:  # noqa: BLE001 - affordability is advisory; reserve() remains authoritative
+            return req
+        if affordable < req and affordable >= min_safe_tokens:
+            self._emit("OUTPUT_TOKEN_CLAMPED", {"step": step, "role": role, "model": model_id,
+                                                "requested_max_tokens": req, "max_tokens": affordable,
+                                                "min_safe_tokens": min_safe_tokens})
+            return affordable
+        return req
+
     # --------------------------------------------------------------------------------------------------- clients
     def _client(self, model: str, tier: Tier, role: str, cycle_id: int) -> Any:
         hook = _RoleHook(self.governor, role, cycle_id, cancel_check=self.cancel_check)
@@ -285,6 +333,10 @@ class OuterLLMAgent:
 
     def _generate(self, messages: list[dict[str, str]], step: str, cycle_id: int, max_tokens: int) -> tuple[Any, str]:
         """One Call-1 wire request. A connection failure (nothing sent) is refunded and retried with backoff."""
+        max_tokens = self._adaptive_output_tokens(
+            model_id=self.tiers.reasoning_model, messages=messages, requested=max_tokens,
+            min_safe_tokens=REASONING_MIN_SAFE_OUTPUT_TOKENS, step=step, cycle_id=cycle_id, role="reasoning")
+
         def attempt() -> tuple[Any, str]:
             client = self._client(self.tiers.reasoning_model, Tier.REASONING, "reasoning", cycle_id)
             try:
@@ -337,15 +389,34 @@ class OuterLLMAgent:
         self._emit("REASONING_ARTIFACT", art.model_dump(mode="json"))
         return art
 
+    def _call_structured(self, *, step: str, **kwargs: Any) -> Any:
+        """Call the structured stage while keeping the subclass-compatible `_structured` signature unchanged."""
+        prior = getattr(self, "_active_structured_step", None)
+        self._active_structured_step = step
+        try:
+            return self._structured(**kwargs)
+        finally:
+            if prior is None:
+                self.__dict__.pop("_active_structured_step", None)
+            else:
+                self._active_structured_step = prior
+
     def _structured(self, *, stage: str, messages: list[dict[str, str]], schema: dict[str, Any], schema_name: str,
                     cycle_id: int) -> Any:
         """One structured Call-2 request; a connection failure (nothing sent) is refunded and retried with backoff."""
+        step = str(getattr(self, "_active_structured_step", "") or "")
+        route = resolve_nl_stage_route(stage, provider=self.tiers.provider)
+        max_tokens = self._adaptive_output_tokens(
+            model_id=self.tiers.fast_model, messages=messages, requested=route.max_tokens,
+            min_safe_tokens=FAST_MIN_SAFE_OUTPUT_TOKENS, step=step, cycle_id=cycle_id, role="fast")
+        routing_overrides = {stage: {"max_tokens": max_tokens}} if max_tokens != route.max_tokens else None
         attempt = 0
         while True:
             client = self._client(self.tiers.fast_model, Tier.FAST, "fast", cycle_id)
             res = call_structured_llm(stage=stage, messages=messages, schema=schema, schema_name=schema_name,
                                       provider=self.tiers.provider, api_key=self.tiers.api_key or "",
-                                      tier_overrides={"fast": self.tiers.fast_model}, injected_client=client)
+                                      tier_overrides={"fast": self.tiers.fast_model}, injected_client=client,
+                                      routing_overrides=routing_overrides)
             if res.ok or not _pe.is_unsent_connection_text(res.error):
                 return res
             self._refund(client)
@@ -377,8 +448,8 @@ class OuterLLMAgent:
                     + (f"\n\nPREVIOUS ATTEMPT WAS REJECTED: {error}{draft_inventory}\nThis was attempt {attempt - 1} of {attempts}. Fix "
                        "exactly this problem and return the complete corrected JSON object." if error else ""))
             messages = [{"role": "system", "content": TRANSLATOR_SYSTEM}, {"role": "user", "content": user}]
-            res = self._structured(stage=TRANSLATION_STAGE, messages=messages, schema=schema,
-                                   schema_name=model.__name__, cycle_id=cycle_id)
+            res = self._call_structured(step=step, stage=TRANSLATION_STAGE, messages=messages, schema=schema,
+                                        schema_name=model.__name__, cycle_id=cycle_id)
             self.calls.append(CallRecord(step, "fast", self.tiers.fast_model, res.input_tokens, res.output_tokens,
                                          model.__name__))
             if not res.ok or res.parsed is None:
@@ -469,7 +540,7 @@ class OuterLLMAgent:
                  "equilibrium wall temperature T_wall in q_aero = eps*sigma*T_wall^4 + ...) is NEVER a design variable or "
                  "constant—it is an output produced by a component; (6) every independent free physical input the goal gives "
                  "a search range for (or limits without a governing equation determining it) is declared as a design variable "
-                 "with its physical range, so a model can bind to it, and its limit is a constraint on that variable; (7) whenever the "
+                 "with its physical range, so a model can bind to it. A hard performance constraint is not a search range and never by itself promotes a constrained or derived metric into a design variable; (7) whenever the "
                  "goal explicitly defines a formula for an objective or constraint metric (for example D_proxy = M^2 * "
                  "R_n or R_th = (T_base - T_in) / Q), lock that exact infix formula in definition_expr, and whenever "
                  "the goal states an explicit physical equality balance that must hold identically (for example "
@@ -479,7 +550,7 @@ class OuterLLMAgent:
                  "makes a cross-section, a derived dimension or a denominator zero (a ratio whose lower bound 0 means zero "
                  "wall thickness), and never an endpoint at which a strict inequality such as a derived cavity size > 0 "
                  "collapses (an upper bound of 0.5 for a ratio entering 1 - 2*ratio); give it a strictly positive floor and an "
-                 "upper bound strictly inside every collapse limit. " + _DIRECT_LOCK_CONSTRAINTS + " Use prose only.")
+                 "upper bound strictly inside every collapse limit; (9) use exactly the design variables the goal explicitly lists or clearly marks as independently swept, and do not invent auxiliary sectors, mechanisms, or physics to evade an explicitly stated classical infeasibility—lock the stated model faithfully even when it is impossible. Objective and constraint ids must preserve the goal's full physical noun phrases rather than abbreviating them (for example maximize_operating_current and minimize_total_mass, not maximize_current or minimize_mass). " + _DIRECT_LOCK_CONSTRAINTS + " Use prose only.")
         try:
             return self.two_stage("INIT_LOCK", brief, TaskSpecDraft, inventory, cycle_id=cycle_id, validate=validate,
                                   max_attempts=INIT_LOCK_TRANSLATION_ATTEMPTS, guidance=_DIRECT_LOCK_CONSTRAINTS,
@@ -510,18 +581,27 @@ class OuterLLMAgent:
     def propose_hypothesis(self, brief: str, inventory: Mapping[str, Any], *, cycle_id: int,
                            validate: Callable[[HypothesisProposal], str | None] | None = None) -> HypothesisProposal:
         self.last_projection_failure = None
+
+        def final_validated(out: HypothesisProposal) -> HypothesisProposal:
+            if validate is not None:
+                problem = validate(out)
+                if problem:
+                    raise TranslationFailed("HYPOTHESIS_VALIDATE", problem, fingerprint=problem[:170],
+                                            code="HYPOTHESIS_VALIDATION")
+            return out
+
         taken = frozenset(str(i) for i in (inventory.get("active_component_ids") or ()))
         proposal, art = self.two_stage(
             "PROPOSE_HYPOTHESIS", brief, HypothesisProposal, inventory, cycle_id=cycle_id, validate=validate,
             max_attempts=HYPOTHESIS_TRANSLATION_ATTEMPTS, guidance=hypothesis_guidance(inventory),
             repair=lambda p: disambiguate_candidate_id(p, taken, cycle_id))
         if proposal.shbt_law_id:
-            return self._instantiate_shbt_law(proposal)
+            return final_validated(self._instantiate_shbt_law(proposal))
         if proposal.hypothesis_intent in _FORMLESS_INTENTS:
-            return proposal
+            return final_validated(proposal)
         was_mode_a = proposal.falsum_mode == "MODE_A_NL"
         if was_mode_a and proposal.falsum_target_id not in MODE_B_TARGETS:
-            return proposal  # no structured form exists for this target: prose verification is the only route
+            return final_validated(proposal)  # no structured form exists for this target: prose verification is the only route
         # Structured targets always preflight/project through Mode B first, even when the prose brief must be generated
         # only if the deterministic fallback is later selected.
         form = proposal.structured_target_form if not was_mode_a else None
@@ -531,7 +611,7 @@ class OuterLLMAgent:
                                              refutation_ok=True, binding=binding_from_inventory(inventory))
             if initial_problem is None:
                 getattr(self, "mode_a_cooldown", {}).pop(self._mode_key(proposal), None)
-                return proposal  # the translation already produced a form that dry-compiles: no extra call
+                return final_validated(proposal)  # the translation already produced a form that dry-compiles: no extra call
         key = self._mode_key(proposal)
         try:
             form = self.project_target_form(
@@ -542,7 +622,14 @@ class OuterLLMAgent:
                 emit_failure=False)
         except TranslationFailed as exc:
             # Projection failures persist by (target, bottleneck), never by the component id or subsystem tag.
-            self.projection_failures[key] = self.projection_failures.get(key, 0) + 1
+            prior_memory = [str(m)[:170] for m in self.projection_memory.get(key, [])]
+            repeated_exact = bool(exc.fingerprint) and str(exc.fingerprint)[:170] in prior_memory
+            # One deterministic Mode A fallback may still be the correct escalation after a repeated formulation failure;
+            # what must not happen is spending further Mode A retries because the identical preflight fingerprint keeps
+            # returning after a fallback brief has already been spent on this bottleneck.
+            mode_a_already_spent = bool(self.mode_a_attempts.get(key))
+            if not (repeated_exact and mode_a_already_spent):
+                self.projection_failures[key] = self.projection_failures.get(key, 0) + 1
             if exc.fingerprint:
                 mem = [m for m in self.projection_memory.get(key, []) if m != exc.fingerprint]
                 self.projection_memory[key] = (mem + [exc.fingerprint])[-PROJECTION_MEMORY_PER_KEY:]
@@ -558,12 +645,12 @@ class OuterLLMAgent:
                 self._emit("MODE_B_FALLBACK_MODE_A", {"target": proposal.falsum_target_id, "key": key,
                                                       "attempt": len(self.mode_a_attempts.get(key, ()))})
                 self.last_projection_failure = exc
-                return fallback
+                return final_validated(fallback)
             raise
         self.projection_failures.pop(key, None)
         self.projection_memory.pop(key, None)
         getattr(self, "mode_a_cooldown", {}).pop(key, None)
-        return proposal.model_copy(update={"falsum_mode": "MODE_B_STRUCTURED", "structured_target_form": form})
+        return final_validated(proposal.model_copy(update={"falsum_mode": "MODE_B_STRUCTURED", "structured_target_form": form}))
 
     def _mode_a_fallback(self, proposal: HypothesisProposal, reasoning_text: str, inventory: Mapping[str, Any], key: str,
                          cycle_id: int) -> HypothesisProposal | None:
@@ -648,8 +735,28 @@ class OuterLLMAgent:
         inv = json.dumps(inventory, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
         problem = initial_problem
         error = render_repair_feedback(problem) if problem else ""
-        previous = json.dumps(initial_form, ensure_ascii=True, separators=(",", ":"))[:3000] if problem else ""
+        previous_obj: dict[str, Any] | None = dict(initial_form) if isinstance(initial_form, dict) and problem else None
+        previous = json.dumps(previous_obj, ensure_ascii=True, separators=(",", ":"))[:3000] if previous_obj else ""
         seen: set[str] = set()
+        rejection_entries: dict[str, str] = {}
+
+        def remember_rejection(attempt_no: int, rej: Any) -> None:
+            f = diagnostic_fields(rej)
+            key = "|".join((f["code"], f["field"], f["expression"], str(rej)[:220]))
+            if key in rejection_entries:
+                return
+            bits = [f"attempt {attempt_no}", f"ERROR CODE {f['code'] or 'E_UNCLASSIFIED'}"]
+            if f["field"]:
+                bits.append(f"FIELD {f['field']}")
+            if f["expression"]:
+                bits.append(f"EXPRESSION {f['expression']}")
+            if f["diagnosis"]:
+                bits.append(f"DIAGNOSIS {f['diagnosis']}")
+            bits.append("VERIFIER " + " ".join(str(rej).split())[:260])
+            rejection_entries[key] = "; ".join(bits)
+
+        if problem:
+            remember_rejection(0, problem)
         prior_projection_diagnosis = ""
         if problem:
             initial_diagnosis = diagnostic_fields(problem)["diagnosis"]
@@ -668,16 +775,21 @@ class OuterLLMAgent:
                 self._emit("TARGET_FORM_REPAIR_STOPPED", {"attempt": attempt - 1, "target": target_id,
                                                           "reason": "CYCLE_HEADROOM", "reserve_tokens": int(reserve_tokens)})
                 break
+            rejection_inventory = ""
+            if rejection_entries:
+                rejection_inventory = ("\n\nACCUMULATED VERIFIER REJECTIONS (exact deduplicated inventory; none may be "
+                                       "repeated):\n" + "\n".join(f"{i + 1}. {entry}" for i, entry in enumerate(
+                                           rejection_entries.values())))
             user = (f"ENGINEER CONCLUSION\n{reasoning_text}\n\nVALID INVENTORY (locked design variables and constants)\n"
                     f"{inv}\n\nSTRUCTURE GUIDANCE\n{form_guidance(target_id)}{avoid_txt}\n\nTARGET SCHEMA {version}"
                     + (f"\n\nYOUR PREVIOUS ATTEMPT (repair it, change only what the diagnostics name):\n{previous}"
                        f"\n\nIT FAILED THE VERIFIER DRY COMPILE (attempt {attempt - 1} of {MAX_PROJECTION_ATTEMPTS}):\n"
-                       f"{error}\n(When told a claim is false, keep the formulas "
+                       f"{error}{rejection_inventory}\n(When told a claim is false, keep the formulas "
                        "and restate only the numeric bound of the condition and the source_quote to a value that is true on "
-                       "the whole box.)" if error else ""))
+                       "the whole box. Preserve every already valid symbol/unit table entry exactly.)" if error else ""))
             messages = [{"role": "system", "content": TRANSLATOR_SYSTEM}, {"role": "user", "content": user}]
-            res = self._structured(stage=PROJECTION_STAGE, messages=messages, schema=schema,
-                                   schema_name=FORM_SCHEMA_NAME, cycle_id=cycle_id)
+            res = self._call_structured(step="PROJECT_TARGET_FORM", stage=PROJECTION_STAGE, messages=messages,
+                                        schema=schema, schema_name=FORM_SCHEMA_NAME, cycle_id=cycle_id)
             self.calls.append(CallRecord("PROJECT_TARGET_FORM", "fast", self.tiers.fast_model, res.input_tokens,
                                          res.output_tokens, version))
             last_tokens = max(1, int(res.input_tokens or 0) + int(res.output_tokens or 0))
@@ -688,10 +800,22 @@ class OuterLLMAgent:
                 continue
             form = dict(res.parsed)
             form.setdefault("schema_version", version)
+            form, pruned_fields = prune_unknown_form_fields(form, target_id)
+            form = canonicalize_scientific_literals(form)
+            if pruned_fields:
+                self._emit("TARGET_FORM_EXTRA_FIELDS_PRUNED", {"attempt": attempt, "target": target_id,
+                                                               "fields": pruned_fields})
             protected = set(inventory.get("design_variables") or ()) | set(inventory.get("locked_constants") or ())
             form, renamed = disambiguate_case_collisions(form, protected)
             if renamed:
                 self._emit("TARGET_FORM_CASE_DISAMBIGUATED", {"renamed": renamed})
+            if previous_obj is not None and problem:
+                diag = diagnostic_fields(problem)
+                compile_fidelity_error = str(diag.get("code") or "").startswith("E_")
+                form = merge_repair_skeleton(previous_obj, form, diag["field"],
+                                             tuple(getattr(problem, "symbols", ()) or ()),
+                                             ("source_quote",) if compile_fidelity_error else ())
+            previous_obj = dict(form)
             previous = json.dumps(form, ensure_ascii=True, separators=(",", ":"))[:3000]
             problem = preflight_form(form, target_id=target_id, deep=True, binding=binding_from_inventory(inventory))
             if problem:
@@ -699,15 +823,23 @@ class OuterLLMAgent:
                 if diagnosis in ("INTERVAL_DEPENDENCY_OVERAPPROXIMATION", "DENOMINATOR_POLE"):
                     prior_projection_diagnosis = diagnosis
                 error = render_repair_feedback(problem)
+                remember_rejection(attempt, problem)
                 sig = f"{diagnostic_fields(problem)['code']}|{diagnostic_fields(problem)['field']}|{str(problem)[:160]}"
+                fp_now = (problem.fingerprint() if hasattr(problem, "fingerprint") else sig)[:170]
+                repeated_cross_cycle = bool(fp_now) and fp_now in {str(a)[:170] for a in avoid}
                 # `final` marks the rejection after which no further attempt is made (attempts exhausted, the same
-                # diagnostic repeating, or the cycle unable to pay another attempt plus the Mode A reserve), so the web log
-                # never promises a retry that will not happen
-                final = attempt >= MAX_PROJECTION_ATTEMPTS or sig in seen or not affordable()
+                # diagnostic repeating, an exact cross-cycle repeat, or the cycle unable to pay another attempt plus the
+                # Mode A reserve), so the web log never promises a retry that will not happen.
+                final = attempt >= MAX_PROJECTION_ATTEMPTS or sig in seen or repeated_cross_cycle or not affordable()
                 self._emit("TARGET_FORM_PREFLIGHT_REJECTED", {"attempt": attempt, "max_attempts": MAX_PROJECTION_ATTEMPTS,
                                                               "final": final, "target": target_id, "error": error,
+                                                              "repeated_cross_cycle": repeated_cross_cycle,
                                                               **{k: v for k, v in diagnostic_fields(problem).items() if v
                                                                  and k != "hint"}})
+                if repeated_cross_cycle:
+                    self._emit("TARGET_FORM_REPEATED_REJECTION", {"attempt": attempt, "target": target_id,
+                                                                  "fingerprint": fp_now})
+                    break
                 if sig in seen:      # the same compiler diagnostic twice: the repair is not converging, stop spending
                     self._emit("TARGET_FORM_REPAIR_STALLED", {"attempt": attempt, "target": target_id})
                     break

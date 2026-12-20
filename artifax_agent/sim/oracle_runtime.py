@@ -663,8 +663,14 @@ class System:
         status = {"Diverged": "SccSolverDiverged", "HighIndex": "UnsupportedHighIndexDae",
                   "NonFinite": "NonFiniteNumeric"}.get(failure) if failure else (
             "NonFiniteNumeric" if nonfinite else "UnverifiedExtrapolation" if violations else "CertifiedInDomain")
-        return {"status": status, "design": x, "objectives": objectives, "constraints": constraints, "slacks": slacks,
-                "thresholds": thresholds, "ports": ports, "violations": violations, "min_margin": min_margin if math.isfinite(min_margin) else 1.0}
+        out = {"status": status, "design": x, "objectives": objectives, "constraints": constraints, "slacks": slacks,
+               "thresholds": thresholds, "ports": ports, "violations": violations,
+               "min_margin": min_margin if math.isfinite(min_margin) else 1.0}
+        bounds = [d["name"] for d in self.spec["design_vars"]
+                  if x.get(d["name"], NAN) < d["lo"] or x.get(d["name"], NAN) > d["hi"]]
+        if bounds:
+            out["out_of_bounds"] = bounds
+        return out
 
 
 def _jsonable(obj):

@@ -89,7 +89,8 @@ def refresh_documents(workspace: Path, db: StateDB, run_id: str, *, verdict: str
                        standard_infeasibility_cert=ctx.get("standard_infeasibility_cert"),
                        problem_space=ctx.get("problem_space"),
                        coverage=(lambda c: c if c and ir is not None and c.get("model_blake3") == ir.model_blake3 else None)(
-                           ctx.get("last_cov")))
+                           ctx.get("last_cov")),
+                       optimizer=ctx.get("last_opt") if isinstance(ctx.get("last_opt"), dict) else None)
     write_dossier(ws / DOSSIER, render_dossier(data))
     manifest = build_manifest(run_id=run_id, task_lock_digest=run["task_lock_digest"],
                               active_model_digest=ir.model_blake3 if ir else None,

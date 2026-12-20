@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
-from ..composition.rhs_expr import eval_rhs_ast, rhs_ast, rhs_symbols
+from ..composition.rhs_expr import canonical_expr_key, eval_rhs_ast, rhs_ast, rhs_symbols
 from ..composition.slot_roles import is_producing_port
 from ..schemas.system_ir import CONSTRAINT, OBJECTIVE, SlotRole, SystemModelIR
 from ..schemas.task_spec import ConservationLawCheck, TaskSpec
@@ -115,23 +115,49 @@ def _probe_env(ir: SystemModelIR, pt: Sequence[float], r: dict[str, Any]) -> dic
     return env
 
 
+_canonical_expr_key = canonical_expr_key
+
+def superseded_metric_definition_exprs(parent_ir: SystemModelIR | None, supersedes: str | None) -> dict[str, frozenset[str]]:
+    """Map a superseded component's produced port -> structural keys of the classical assignment laws it encoded.
+
+    Some goals state a classical law where a metric definition would normally live. Superseding the classical component
+    must replace that same law even when INIT_LOCK carried it in `definition_expr`; every non-matching locked definition
+    remains enforced exactly.
+    """
+    if not parent_ir or not supersedes:
+        return {}
+    old = parent_ir.get_component(supersedes)
+    if old is None:
+        return {}
+    out: dict[str, set[str]] = {}
+    for eq in old.equations:
+        if eq.get("kind") == "assign" and eq.get("target") and eq.get("expr") is not None:
+            out.setdefault(str(eq["target"]), set()).add(_canonical_expr_key(eq["expr"]))
+    return {k: frozenset(v) for k, v in out.items()}
+
+
 def metric_definition_mismatches(task: TaskSpec, ir: SystemModelIR, points, results,
-                                 *, tol: float = DEFINITION_EQUIV_TOL) -> list[dict[str, Any]]:
+                                 *, tol: float = DEFINITION_EQUIV_TOL,
+                                 superseded_law_exprs: dict[str, frozenset[str]] | None = None) -> list[dict[str, Any]]:
     """Verify every bound objective/constraint carrying a locked definition_expr matches it across the LHS probes."""
     wire_to_obj = {w.dst_port: w for w in ir.wires if w.dst_component == OBJECTIVE}
     wire_to_con = {w.dst_port: w for w in ir.wires if w.dst_component == CONSTRAINT}
-    checks: list[tuple[str, str, str, Any]] = []
+    checks: list[tuple[str, str, str, str, Any]] = []
     for o in task.objectives:
         if o.definition_expr and o.objective_id in wire_to_obj:
-            checks.append(("objective", o.objective_id, o.definition_expr, wire_to_obj[o.objective_id]))
+            checks.append(("objective", o.objective_id, o.metric_port, o.definition_expr, wire_to_obj[o.objective_id]))
     for k in task.constraints:
         if k.definition_expr and k.constraint_id in wire_to_con:
-            checks.append(("constraint", k.constraint_id, k.definition_expr, wire_to_con[k.constraint_id]))
+            checks.append(("constraint", k.constraint_id, k.metric_port, k.definition_expr, wire_to_con[k.constraint_id]))
     if not checks:
         return []
+    superseded_law_exprs = superseded_law_exprs or {}
     failures: list[dict[str, Any]] = []
-    for kind, mid, expr_text, wire in checks:
+    for kind, mid, metric_port, expr_text, wire in checks:
         ast = rhs_ast(expr_text)
+        if (ir.epistemic_scope == "CONDITIONAL_SHBT_MODEL"
+                and _canonical_expr_key(ast) in superseded_law_exprs.get(metric_port, frozenset())):
+            continue
         syms = rhs_symbols(expr_text)
         worst_rel, worst_wit, worst_pair = 0.0, None, None
         for pt, r in zip(points, results):
@@ -163,14 +189,24 @@ def metric_definition_mismatches(task: TaskSpec, ir: SystemModelIR, points, resu
     return failures
 
 
-def governing_equation_mismatches(task: TaskSpec, ir: SystemModelIR, points, results) -> list[dict[str, Any]]:
-    """Verify every locked governing_equations equality lhs_expr == rhs_expr on converged LHS probe states."""
+def governing_equation_mismatches(task: TaskSpec, ir: SystemModelIR, points, results, *,
+                                  superseded_law_exprs: dict[str, frozenset[str]] | None = None) -> list[dict[str, Any]]:
+    """Verify every locked governing_equations equality lhs_expr == rhs_expr on converged LHS probe states.
+
+    AUTO_FRONTIER/conditional SHBT supersession is the one explicit exception, and it is exact: only a bare-symbol
+    locked equality whose RHS is structurally the same assignment law encoded by the superseded classical component is
+    replaced. Every other governing equality, constraint, metric definition, constant and box remains enforced.
+    """
     eqs = getattr(task, "governing_equations", ()) or ()
     if not eqs:
         return []
     failures: list[dict[str, Any]] = []
+    superseded_law_exprs = superseded_law_exprs or {}
     for eq in eqs:
         lhs_ast, rhs_node = rhs_ast(eq.lhs_expr), rhs_ast(eq.rhs_expr)
+        if (ir.epistemic_scope == "CONDITIONAL_SHBT_MODEL" and lhs_ast.get("kind") == "sym"
+                and _canonical_expr_key(rhs_node) in superseded_law_exprs.get(str(lhs_ast.get("name")), frozenset())):
+            continue
         syms = rhs_symbols(eq.lhs_expr) | rhs_symbols(eq.rhs_expr)
         worst_rel, worst_wit, worst_pair = 0.0, None, None
         for pt, r in zip(points, results):
@@ -302,7 +338,8 @@ def monotonicity_violations(task: TaskSpec, ir: SystemModelIR, binary: Path, poi
 
 
 def check_l3(ir: SystemModelIR, candidate_id: str, task: TaskSpec, *, build_dir: Path, oracle_dir: Path,
-             target_dir: Path | None = None, n_probes: int = N_PROBES) -> L3Outcome:
+             target_dir: Path | None = None, n_probes: int = N_PROBES,
+             supersedes: str | None = None, parent_ir: SystemModelIR | None = None) -> L3Outcome:
     binary = build_simulator(ir, build_dir, target_dir=target_dir).binary
     diff = differential_check(ir, binary, write_oracle(ir, oracle_dir))
     if not diff.passed:
@@ -324,7 +361,9 @@ def check_l3(ir: SystemModelIR, candidate_id: str, task: TaskSpec, *, build_dir:
                                  + ", ".join(f"{k}={v:.6g}" for k, v in wit.items() if "." not in k),
                                  {"profile": profile, "absolute_discrepancy": a - b})
         return out
-    def_fail = metric_definition_mismatches(task, ir, points, results)
+    superseded_law_exprs = superseded_metric_definition_exprs(parent_ir, supersedes)
+    def_fail = metric_definition_mismatches(task, ir, points, results,
+                                            superseded_law_exprs=superseded_law_exprs)
     if def_fail:
         worst = max(def_fail, key=lambda f: f["max_rel_discrepancy"])
         out.worst_witness = worst["witness"]
@@ -336,7 +375,8 @@ def check_l3(ir: SystemModelIR, candidate_id: str, task: TaskSpec, *, build_dir:
             {"failures": def_fail[:8], "witness": worst["witness"]},
         )
         return out
-    gov_fail = governing_equation_mismatches(task, ir, points, results)
+    gov_fail = governing_equation_mismatches(task, ir, points, results,
+                                             superseded_law_exprs=superseded_law_exprs)
     if gov_fail:
         worst = max(gov_fail, key=lambda f: f["max_rel_residual"])
         out.worst_witness = worst["witness"]

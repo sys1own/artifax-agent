@@ -142,6 +142,16 @@ def test_a_form_that_already_dry_compiles_costs_no_extra_call(env, monkeypatch):
     assert len(mock.requests) == 2 and out.structured_target_form == SWEEP_OK
 
 
+def test_final_projected_form_is_revalidated_before_verification(env, monkeypatch):
+    def validate(prop):
+        return "archived classical re-proof" if prop.structured_target_form is not None else None
+
+    agent, flash, mock, _, _ = _agent(env, monkeypatch, [proposal(), SWEEP_OK])
+    with pytest.raises(TranslationFailed) as err:
+        agent.propose_hypothesis("## brief", INV, cycle_id=2, validate=validate)
+    assert err.value.step == "HYPOTHESIS_VALIDATE" and "archived classical re-proof" in err.value.error
+
+
 def test_fixed_point_target_projects_into_its_own_micro_schema(env, monkeypatch):
     agent, flash, mock, _, _ = _agent(env, monkeypatch, [proposal(target="FIXED_POINT_STABILITY"), FIXED_POINT_OK])
     out = agent.propose_hypothesis("## brief", INV, cycle_id=2)
@@ -162,7 +172,8 @@ def test_prose_fallback_only_after_a_second_failed_projection_of_the_same_claim(
     out = agent.propose_hypothesis("## brief", INV, cycle_id=3)  # second failure of the same component: prose route
     assert out.falsum_mode == "MODE_A_NL" and out.structured_target_form is None
     assert any(k == "MODE_B_FALLBACK_MODE_A" for k, _ in diags)
-    assert len(mock.requests) == 2 * (2 + stalled)  # bounded: never an unbounded repair loop
+    # the second cycle stops on the first exact cross-cycle repeat (one projection call, not two)
+    assert len(mock.requests) == 2 * (2 + stalled) - 1  # bounded: never an unbounded repair loop
     assert any(k == "TARGET_FORM_REPAIR_STALLED" for k, _ in diags)
 
 

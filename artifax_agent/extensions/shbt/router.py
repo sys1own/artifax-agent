@@ -7,6 +7,7 @@ Also supports zero-LLM Mode B instantiation of `ShbtLawEntry.mode_b_target_form_
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -46,6 +47,16 @@ def route_shbt_context(
     """Deterministically route only the minimal relevant SHBT slice within `max_tokens`."""
     haystack = " ".join([goal_text, physical_regime, " ".join(subsystems), bottleneck_text, infeasibility_reason]).lower()
 
+    generic_signature_tokens = {
+        "classical", "infeasibility", "deficit", "violation", "constraint", "ceiling", "limit", "floor",
+        "conflict", "exceeded", "sub", "thermal", "energy", "power",
+    }
+    haystack_tokens = set(re.findall(r"[a-z0-9]+", haystack))
+
+    def signature_tokens(text: str) -> list[str]:
+        return [t for t in re.findall(r"[a-z0-9]+", text.lower())
+                if len(t) >= 4 and t not in generic_signature_tokens]
+
     scored: list[tuple[int, str, Any]] = []
     for rule in pack.index:
         score = 0
@@ -54,6 +65,10 @@ def route_shbt_context(
                 score += 2
         for sig in rule.infeasibility_signatures:
             if sig.lower() in haystack:
+                score += 4
+                continue
+            specific = signature_tokens(sig)
+            if specific and all(t in haystack_tokens for t in specific):
                 score += 4
         if score > 0:
             scored.append((score, rule.domain, rule))
@@ -78,9 +93,37 @@ def route_shbt_context(
             if nid not in nogo_ids:
                 nogo_ids.append(nid)
 
+    def metric_tokens(name: str) -> tuple[str, ...]:
+        return tuple(re.findall(r"[a-z0-9]+", name.lower()))
+
+    conflict_metrics = {
+        metric_tokens(m.group(1))
+        for m in re.finditer(r"(?:^|\s)(?:law|definition):[^\s.]+\.([A-Za-z_][A-Za-z0-9_]*)", infeasibility_reason)
+    }
+
+    def port_metric_affinity(port_name: str) -> bool:
+        port = metric_tokens(port_name)
+        return bool(port) and any(
+            port == metric or (len(metric) > 1 and port[:len(metric)] == metric)
+            for metric in conflict_metrics
+        )
+
+    def law_relevance(law: ShbtLawEntry) -> tuple[int, int, str]:
+        output_hits = sum(1 for pt in law.ports if pt.role == "output_port" and port_metric_affinity(pt.name))
+        input_hits = sum(1 for pt in law.ports if pt.role == "input_port" and port_metric_affinity(pt.name))
+        searchable = " ".join(
+            [law.law_id, law.description, law.domain, law.regime_tier, str((law.mode_b_target_form_template or {}).get("scientific_domain") or "")]
+            + [pt.name for pt in law.ports]
+            + [str(x) for x in ((law.mode_b_target_form_template or {}).get("formulas") or ())]
+        ).lower()
+        overlap = sum(1 for tok in set(re.findall(r"[a-z0-9]+", searchable)) if len(tok) >= 4 and tok in haystack_tokens)
+        return (20 * output_hits + 8 * input_hits, overlap, law.law_id)
+
     nogo_by_id = {n.invariant_id: n for n in pack.no_go_invariants}
     constants = tuple(pack.constants[s] for s in const_syms[:12])
-    laws = tuple(pack.laws[lid] for lid in law_ids[:6])
+    selected_laws = [pack.laws[lid] for lid in law_ids if lid in pack.laws]
+    selected_laws.sort(key=lambda law: (-law_relevance(law)[0], -law_relevance(law)[1], law.law_id))
+    laws = tuple(selected_laws[:6])
     nogos = tuple(nogo_by_id[nid] for nid in nogo_ids[:6] if nid in nogo_by_id)
 
     lines = [
@@ -94,8 +137,28 @@ def route_shbt_context(
         )
     if laws:
         lines.append("SHBT Mode-B laws:")
-        for law in laws:
-            lines.append(f"- {law.law_id} [{law.regime_tier}]: {law.description[:140]}")
+        for idx, law in enumerate(laws):
+            if idx < 3:
+                tpl = law.mode_b_target_form_template or {}
+                searched = "; ".join(
+                    f"{it.get('name')}[{it.get('unit')}]=({it.get('low')},{it.get('high')})"
+                    for it in (tpl.get("searched") or ())[:8])
+                params = "; ".join(
+                    f"{it.get('name')}[{it.get('unit')}]={it.get('value')}"
+                    for it in (tpl.get("parameters") or ())[:8])
+                formulas = "; ".join(
+                    f"{it.get('name')}[{it.get('unit')}]={it.get('expr')}"
+                    for it in (tpl.get("formulas") or ())[:8])
+                conds = "; ".join(
+                    f"{it.get('lhs')}{it.get('op')}{it.get('rhs')}"
+                    for it in (tpl.get("conditions") or ())[:6])
+                ports = "; ".join(f"{pt.name}[{pt.unit_expr}]" for pt in law.ports[:8])
+                lines.append(
+                    f"- {law.law_id} [{law.regime_tier}] claim_unit={tpl.get('claim_unit')}; "
+                    f"ports: {ports}; searched: {searched}; parameters: {params}; formulas: {formulas}; "
+                    f"conditions: {conds}. Use shbt_law_id={law.law_id}; narrow only inside these searched boxes.")
+            else:
+                lines.append(f"- {law.law_id} [{law.regime_tier}]: {law.description[:140]}")
     if nogos:
         lines.append(
             "Active SHBT No-Go gates: "
@@ -107,7 +170,7 @@ def route_shbt_context(
     for line in lines:
         cand = "\n".join(out_lines + [line])
         if _est_tokens(cand) > max_tokens:
-            break
+            continue  # a long exact-binding line must not hide shorter law ids/no-go gates that still fit
         out_lines.append(line)
     summary = "\n".join(out_lines)
     return RoutedShbtSlice(

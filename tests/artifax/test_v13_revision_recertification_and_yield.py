@@ -166,7 +166,7 @@ def test_mode_a_fallback_per_run_token_cap_enforced(tmp_path: Path) -> None:
     task = draft_to_task_spec(draft, "min x")
     limits = BudgetLimits(max_tokens_per_falsum_run=45_000, max_tokens_per_cycle=100_000, max_cost_usd=2.0)
     db, ledger, gov = _init_ws(tmp_path / "ws", task, "run_cap", limits)
-    assert MODE_A_FALLBACK_MAX_TOKENS == 36_000
+    assert MODE_A_FALLBACK_MAX_TOKENS == 45_000
 
     cost_gov = BudgetGovernor(db, ledger, "run_cap", limits.model_copy(update={"max_cost_usd": 0.000001}), gov.pricing)
     with cost_gov.falsum_invocation(max_tokens=MODE_A_FALLBACK_MAX_TOKENS):
@@ -181,13 +181,13 @@ def test_mode_a_fallback_per_run_token_cap_enforced(tmp_path: Path) -> None:
                               prompt_tokens_est=101, max_output_tokens=0)
         assert total_ei.value.axis == "total_input_tokens"
 
-    outer = gov.reserve(scope="OUTER_AGENT", cycle_id=1, model_id="m", prompt_tokens_est=28_000,
-                        max_output_tokens=10_000)
-    gov.reconcile(outer, actual_input_tokens=28_000, actual_output_tokens=10_000, status="COMMITTED")
+    outer = gov.reserve(scope="OUTER_AGENT", cycle_id=1, model_id="m", prompt_tokens_est=30_000,
+                        max_output_tokens=16_000)
+    gov.reconcile(outer, actual_input_tokens=30_000, actual_output_tokens=16_000, status="COMMITTED")
     assert gov.usage().total_in + gov.usage().total_out > MODE_A_FALLBACK_MAX_TOKENS
     with gov.falsum_invocation(max_tokens=MODE_A_FALLBACK_MAX_TOKENS):
-        rid = gov.reserve(scope="FALSUM_MODE_A", cycle_id=1, model_id="m", prompt_tokens_est=30_000, max_output_tokens=6_000)
-        gov.reconcile(rid, actual_input_tokens=30_000, actual_output_tokens=6_000, status="COMMITTED")
+        rid = gov.reserve(scope="FALSUM_MODE_A", cycle_id=1, model_id="m", prompt_tokens_est=35_000, max_output_tokens=10_000)
+        gov.reconcile(rid, actual_input_tokens=35_000, actual_output_tokens=10_000, status="COMMITTED")
         with pytest.raises(BudgetExceededAbort) as ei:
             gov.reserve(scope="FALSUM_MODE_A", cycle_id=1, model_id="m", prompt_tokens_est=1, max_output_tokens=0)
         assert ei.value.axis == "tokens_per_falsum_run"

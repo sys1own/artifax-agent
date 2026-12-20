@@ -92,7 +92,7 @@ def integrate(candidate_ir: SystemModelIR, task: TaskSpec, candidate_id: str, *,
         return _outcome(True, None, f"L1-L2 passed ({l2_class}); L3 deferred", l1=True, l2_class=l2_class, gaps=gaps,
                         **common)
     l3 = check_l3(candidate_ir, candidate_id, task, build_dir=workdir / "candidate", oracle_dir=workdir / "candidate_oracle",
-                  target_dir=target_dir)
+                  target_dir=target_dir, supersedes=supersedes, parent_ir=parent_ir)
     if not l3.result.passed:
         return _outcome(False, l3.result.code, l3.result.summary, l1=True, l2_class=l2_class, gaps=gaps, l3=l3,
                         details=l3.result.details, **common)
