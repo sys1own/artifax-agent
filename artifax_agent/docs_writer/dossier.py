@@ -294,9 +294,21 @@ def _problem_space_section(ps: Mapping[str, Any] | None) -> list[str]:
     for k, st in reopened:
         out.append(f"- `{k}`: a previously certified limit was superseded by a fidelity upgrade (historical: "
                    f"{', '.join(str(x.get('vault_run_id')) for x in st['superseded_limits'])}).")
-    partial = [k for k, st in sorted(bns.items()) if st.get("status") in ("PARTIALLY_BOUNDED", "BLOCKED_FORMULATION")]
+    partial = [(k, st) for k, st in sorted(bns.items()) if st.get("status") in ("PARTIALLY_BOUNDED", "BLOCKED_FORMULATION")]
     if partial:
-        out += ["", "Still open (bounded or blocked): " + ", ".join(f"`{k}`" for k in partial)]
+        out += ["", "Still open (bounded or blocked):", ""]
+        for k, st in partial:
+            hints = st.get("hints") or ()
+            if hints and isinstance(hints[-1], Mapping):
+                h = hints[-1]
+                h_kind = str(h.get("kind") or "UNKNOWN")
+                h_code = str(h.get("code") or "")
+                h_dir = " ".join(str(h.get("directive") or "").split())[:180]
+                code_part = f" / `{h_code}`" if h_code else ""
+                dir_part = f" — {h_dir}" if h_dir else ""
+                out.append(f"- `{k}` ({st.get('status')}): `{h_kind}`{code_part}{dir_part}")
+            else:
+                out.append(f"- `{k}` ({st.get('status')})")
     return out
 
 

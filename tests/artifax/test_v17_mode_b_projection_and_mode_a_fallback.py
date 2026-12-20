@@ -363,8 +363,8 @@ def test_fsm_remembers_suppressed_projection_failure_in_the_next_brief(tmp_path)
 
 
 def test_mode_a_needs_cycle_headroom_and_projection_retries_stop_early_to_keep_it(monkeypatch) -> None:
-    # Leave enough headroom for two repair attempts plus the 36k Mode A reservation, but not a third attempt.
-    room = [40_000]
+    # Leave enough headroom for two repair attempts plus the Mode A reservation, but not a third attempt.
+    room = [llm_agent.MODE_A_FALLBACK_MAX_TOKENS + 4_000]
     agent, events, prompts = _fake_agent(monkeypatch, [FormDiagnostic("bad A", code="E_SCHEMA"), FormDiagnostic("bad B", code="E_SCHEMA"),
                                                        FormDiagnostic("bad C", code="E_SCHEMA")], headroom=room)
     with pytest.raises(TranslationFailed):

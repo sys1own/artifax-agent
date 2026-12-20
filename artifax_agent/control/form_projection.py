@@ -648,7 +648,7 @@ def probe_denominators(form: Any, name: str) -> DenominatorProbe | None:
     if not isinstance(form, Mapping):
         return None
     try:
-        parameter_values: dict[str, float] = {}
+        parameter_values: dict[str, float] = {"pi": math.pi}
         for item in form.get("parameters") or ():
             value = float(item["value"])
             if not math.isfinite(value):
@@ -769,10 +769,20 @@ def probe_denominators(form: Any, name: str) -> DenominatorProbe | None:
         return None
 
 
-def _unbounded_diagnostic(form: Any, combined: str, detail: str) -> FormDiagnostic:
-    """DERIVED_DOMAIN_UNBOUNDED with the offending formula, its field path and the denominator chain behind it."""
+def _unbounded_diagnostic(form: Any, combined: str, detail: str, *, code: str = "DERIVED_DOMAIN_UNBOUNDED") -> FormDiagnostic:
+    """DERIVED_DOMAIN_UNBOUNDED / nonzero-denominator diagnostic with offending formula, field path and denominator chain."""
     m = _UNBOUNDED_NAME_RE.search(combined)
     name = m.group(1) if m else ""
+    if not name and isinstance(form, Mapping):
+        for key in ("formulas", "balances"):
+            for item in reversed(list(form.get(key) or ())):
+                if isinstance(item, Mapping) and "/" in str(item.get("expr") or ""):
+                    cand = str(item.get("name") or item.get("unknown") or "")
+                    if cand:
+                        name = cand
+                        break
+            if name:
+                break
     field, expr = _formula_entry(form, name) if name else ("", "")
     chain = _denominator_chain(form, name) if name else []
     where = (f" The verifier names formula '{name}' ({field}: {expr})" + (f"; it divides by: {'; '.join(chain)}" if chain else "")
@@ -822,9 +832,9 @@ def _unbounded_diagnostic(form: Any, combined: str, detail: str) -> FormDiagnost
                 "finite" + _fractional_base_hint(form))
     if probe is not None:
         hint += _fractional_base_hint(form)
-    text = ("the verifier could not bound an intermediate formula (DERIVED_DOMAIN_UNBOUNDED: division crosses zero over the "
+    text = (f"the verifier could not bound an intermediate formula ({code}: division crosses zero over the "
             "searched box)." + where + " " + hint)
-    return FormDiagnostic(text, code="DERIVED_DOMAIN_UNBOUNDED", field=field, expression=expr, hint=hint,
+    return FormDiagnostic(text, code=code, field=field, expression=expr, hint=hint,
                           diagnosis=probe.diagnosis if probe else "")
 
 
@@ -894,9 +904,12 @@ def _fastpath_dry_run_text(form: dict[str, Any], *, refutation_ok: bool = False,
         if verdict == "VERIFIED_FALSIFICATION" and refutation_ok:
             return None  # a hypothesis the engineer deliberately asserted: its refutation is evidence for the 0x15 ledger
         if verdict == "VERIFIED_FALSIFICATION":
-            return ("the verifier FALSIFIED this claim: it fails at some point of the stated box. A law is certified by a "
-                    "bound that holds on the WHOLE box, not by a design limit; restate the condition with the tightest "
-                    "bound that is true everywhere (evaluate the formula at the box corners), keeping the formulas")
+            return FormDiagnostic(
+                "the verifier FALSIFIED this claim: it fails at some point of the stated box. A law is certified by a "
+                "bound that holds on the WHOLE box, not by a design limit; restate the condition with the tightest "
+                "bound that is true everywhere (evaluate the formula at the box corners), keeping the formulas",
+                code="VERIFIED_FALSIFICATION",
+            )
         why = raw.get("reason_code") or raw.get("failure_reason") or verdict
         if str(why) == "IDENTIFIABILITY_FAILED":
             return ("the verifier could not certify this form (IDENTIFIABILITY_FAILED): a `searched` input or a formula "
@@ -906,7 +919,9 @@ def _fastpath_dry_run_text(form: dict[str, Any], *, refutation_ok: bool = False,
         detail = _planning_detail(raw)
         combined = f"{why} {detail}"
         if "DERIVED_DOMAIN_UNBOUNDED" in combined:
-            return _unbounded_diagnostic(form, combined, detail)
+            return _unbounded_diagnostic(form, combined, detail, code="DERIVED_DOMAIN_UNBOUNDED")
+        if "FORMAL_EVIDENCE_UNVERIFIED" in combined and "nonzero denominator" in combined.lower():
+            return _unbounded_diagnostic(form, combined, detail, code="FORMAL_EVIDENCE_UNVERIFIED")
         if "NATIVE_HEALING_DOMAIN_MISMATCH" in combined:
             return _healing_floor_diagnostic(form, str(why))
         if "E_DIMENSIONAL_MISMATCH" in combined:

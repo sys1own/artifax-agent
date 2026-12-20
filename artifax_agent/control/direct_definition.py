@@ -66,6 +66,21 @@ def definition_of(task: Any, symbol: str) -> tuple[str, str, str] | None:
     return _definitions(task).get(symbol)
 
 
+_DIFF_ONE_POW4 = re.compile(r"\(\s*1\s*-\s*([A-Za-z_][A-Za-z0-9_]*)\s*\^\s*4\s*\)")
+_DIFF_ONE_POW2 = re.compile(r"\(\s*1\s*-\s*([A-Za-z_][A-Za-z0-9_]*)\s*\^\s*2\s*\)")
+_DIFF_SYM_POW4 = re.compile(r"\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\^\s*4\s*-\s*([A-Za-z_][A-Za-z0-9_]*)\s*\^\s*4\s*\)")
+_DIFF_SYM_POW2 = re.compile(r"\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\^\s*2\s*-\s*([A-Za-z_][A-Za-z0-9_]*)\s*\^\s*2\s*\)")
+
+
+def factor_power_differences(expr: str) -> str:
+    """Exact algebraic factoring of common difference-of-powers terms so interval arithmetic avoids dependency cancellation."""
+    out = _DIFF_ONE_POW4.sub(r"((1 - \1) * (1 + \1) * (1 + \1^2))", expr)
+    out = _DIFF_ONE_POW2.sub(r"((1 - \1) * (1 + \1))", out)
+    out = _DIFF_SYM_POW4.sub(r"((\1 - \2) * (\1 + \2) * (\1^2 + \2^2))", out)
+    out = _DIFF_SYM_POW2.sub(r"((\1 - \2) * (\1 + \2))", out)
+    return out
+
+
 def build_definition_sweep_form(task: Any, symbol: str) -> tuple[dict[str, Any], str] | None:
     """`(sweep form, source id)` certifying `symbol <= bound` over the locked box from the symbol's locked definition."""
     defs = _definitions(task)
@@ -81,6 +96,7 @@ def build_definition_sweep_form(task: Any, symbol: str) -> tuple[dict[str, Any],
     text = _inline(expr, other, keep)
     if text is None:
         return None
+    text = factor_power_differences(text)
     try:
         syms = rhs_symbols(text)
         ast = rhs_ast(text)

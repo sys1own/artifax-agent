@@ -66,6 +66,14 @@ def translation_failure_reason(error: Any) -> str:
     # output-format failures: name the class, never the model's own text
     if "derived_domain_unbounded" in text:
         return "the verifier could not bound a formula (a denominator can cross zero)"
+    if "formal_evidence_unverified" in text or "nonzero denominator" in text:
+        return "the verifier could not prove a denominator stays nonzero (FORMAL_EVIDENCE_UNVERIFIED)"
+    if "verified_falsification" in text or "verifier falsified" in text:
+        return "the stated bound did not hold across the full box (VERIFIED_FALSIFICATION)"
+    if "l1_unbound_pinned_parameter" in text:
+        return "an unlocked parameter was pinned as a fixed number (L1_UNBOUND_PINNED_PARAMETER)"
+    if "native_healing_domain_mismatch" in text:
+        return "a swept divisor fell below the verifier floor (NATIVE_HEALING_DOMAIN_MISMATCH)"
     if "dimensional_mismatch" in text or "dimension_mismatch" in text:
         return "a formula's units did not balance"
     if "identifiability_failed" in text:
@@ -481,10 +489,12 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
             attempt, max_attempts = 0, 0
         final = (kind == "BOUND_FORM_PREFLIGHT_REJECTED" or bool(line_obj.get("final"))
                  or (max_attempts > 0 and attempt >= max_attempts))
+        raw_code = str(line_obj.get("code") or line_obj.get("diagnosis") or "").strip()
+        code_tag = f": {raw_code[:48]}" if raw_code and re.fullmatch(r"[A-Z0-9_]+", raw_code) else ""
         return [
             _log_frame(
                 ts,
-                "Verification target rejected locally (no cost)" + ("" if final else "; retrying"),
+                f"Verification target rejected locally (no cost{code_tag})" + ("" if final else "; retrying"),
                 level="warn",
                 phase="verify",
                 cycle=cycle,

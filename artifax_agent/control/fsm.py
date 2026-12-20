@@ -500,16 +500,16 @@ class ArtifaxFSM:
             mid = b.bottleneck_id.split(":", 1)[1]
             if mid in direct_tried:
                 continue
-            spec = next((o for o in self.task.objectives if o.objective_id == mid and o.definition_expr), None)
+            spec = next((o for o in self.task.objectives if o.objective_id == mid), None)
             if spec is None:
-                spec = next((k for k in self.task.constraints if k.constraint_id == mid and k.definition_expr), None)
-            if spec is None or not spec.definition_expr:
+                spec = next((k for k in self.task.constraints if k.constraint_id == mid), None)
+            if spec is None:
                 continue
             from ..composition.rhs_expr import eval_rhs_ast, rhs_ast, rhs_symbols
-            syms = rhs_symbols(spec.definition_expr)
-            if not syms or not all(s in dvs or s in consts for s in syms) or not any(s in dvs for s in syms):
-                # v1.6: a definition that is CHAINED (`R = E_batt / P_tot * v` with `E_batt`, `P_tot` defined by their own locked
-                # equations) or uses the builtin `pi` is inlined down to design variables and constants by the same builder
+            syms = rhs_symbols(spec.definition_expr) if spec.definition_expr else set()
+            if not spec.definition_expr or not syms or not all(s in dvs or s in consts for s in syms) or not any(s in dvs for s in syms):
+                # v1.6+: a metric defined by a locked governing equation or chained definitions (`R = E_batt / P_tot * v`)
+                # or using builtin `pi` is inlined down to design variables and constants by `build_definition_sweep_form`
                 built = build_definition_sweep_form(self.task, str(spec.metric_port))
                 cid_chain = f"def_{mid}"[:48]
                 if built is None or cid_chain in active_ids:
@@ -518,7 +518,8 @@ class ArtifaxFSM:
                 self.ctx["direct_def_attempted"] = direct_tried
                 if preflight_form(built[0], target_id="PARAM_SWEEP_UNIVERSAL", deep=True) is None:
                     self.diagnostic("DIRECT_DEFINITION_BINDING", {
-                        "metric_id": mid, "component_id": cid_chain, "definition_expr": spec.definition_expr, "chained": True,
+                        "metric_id": mid, "component_id": cid_chain,
+                        "definition_expr": spec.definition_expr or built[1], "chained": True,
                     })
                     return HypothesisProposal(
                         target_subsystem=normalize_slug(self.task.required_subsystems[0] if self.task.required_subsystems else "core"),
