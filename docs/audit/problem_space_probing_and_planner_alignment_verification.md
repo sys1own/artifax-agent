@@ -47,7 +47,23 @@ Not touched: `hypo_verify/`, `tests/frozen_core_manifest.json` (empty `git diff 
 
 ## 4. Offline gates
 
-GATES_PLACEHOLDER
+Run after `git pull --rebase origin main` (origin/main had no newer commits) on the final tree:
+
+| Gate | Result |
+| --- | --- |
+| `cargo test --workspace --release` | 95 passed, 0 failed (20 + 75, plus two empty harnesses) |
+| `maturin develop --release` | installed |
+| `ruff check hypo_verify artifax_agent tests --select F821,PLW1514` | all checks passed |
+| `pytest -m "not live and not serial" -n 4` (UTF-8 mode unset) | 2370 passed, 6 skipped, 0 failed |
+| `pytest -m "serial and not live" -n 0` (UTF-8 mode unset) | 144 passed, 5 skipped, 0 failed |
+| `test_import_dag.py`, `test_frozen_core.py`, `web/test_layering.py` | 93 passed |
+| `git diff --stat -- hypo_verify/ tests/frozen_core_manifest.json` | empty |
+
+New tests: `test_problem_space_probing.py` holds T1 to T14 (T12 is a static check that the audit pointer code is present and
+additive; the tamper-and-fail path is exercised only by the live audits that passed), `test_b6_attainability_mixed_si_units`,
+`test_certified_laws_limit_reopens_on_supersession`, `test_frontier_exhausted_requires_empty_live_rank`, three FSM wiring tests for
+B6 and PL-1, and the regression tests listed in section 5. `test_planner_engine_alignment.py` holds P1 to P11 and
+`test_planner_s9_open_ended_delegated_prompt`. Together 52 test cases (parametrised cases counted), all passing.
 
 ## 5. Live verification (DeepSeek, `deepseek-v4-pro` reasoning, `deepseek-flash` fast; cap USD 1.50 total, USD 0.45 per scenario)
 
