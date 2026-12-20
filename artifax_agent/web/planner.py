@@ -40,6 +40,7 @@ from ..service.expression_preflight import (
     parse_orchestration_rhs,
 )
 from ..service.lineage import build_inherited_context
+from ..service.lock import check_variable_bound_fidelity
 from ..service.readonly import latest_run, open_db
 from ..storage.billing_ledger import BillingLedger
 from ..storage.state_db import StateDB, utc_now
@@ -221,6 +222,72 @@ def _sync_text_with_draft(text: str, old: Any, new: Any) -> str:
         moved = "; ".join(f"{n} in [{newdv[n].lo:g}, {newdv[n].hi:g}]" for n in dict.fromkeys(missing))
         out = out[:max(0, 3300 - len(moved) - 60)].rstrip() + f"\n\nBounds adjusted for a well-posed box (SI): {moved}."
     return out
+
+
+def _structured_auto_text(source: str, draft: TaskSpecDraft) -> str:
+    bounds = "; ".join(f"{d.name} in [{d.lo}, {d.hi}] {d.unit_expr}" for d in draft.design_variables)
+    objectives = "; ".join(
+        f"{o.direction.title()} {o.metric_port} [{o.unit_expr}]"
+        + (f" (target {o.target_value} {o.unit_expr})" if o.target_value is not None else "")
+        for o in draft.objectives
+    )
+    constraints = "; ".join(
+        f"{c.metric_port} {c.comparator} "
+        + (f"{c.rhs_expr}" if c.rhs_expr else f"{c.threshold} {c.unit_expr}") for c in draft.constraints
+    )
+    constants = "; ".join(f"{c.name} = {c.value} {c.unit_expr}" for c in draft.global_constants)
+    return f"{source}\n\nDesign bounds: {bounds}.\nObjectives: {objectives}.\nConstraints: {constraints}.\nFixed constants: {constants}.".strip()
+
+
+_FIXED_TRADEOFF = re.compile(
+    r"\b(?:at|for|subject to|with)\s+(?:(?:a|the)\s+)?(?:fixed|given|specified|constant)\s+([^.;]+)"
+    r"|\b(?:hold(?:ing)?|keep(?:ing)?)\s+(?:the\s+)?([^.;]+?)\s+(?:fixed|constant)\b", re.I,
+)
+
+
+def _objective_answer_errors(cand: PlannerDirectiveLLM, answers: tuple[str, ...]) -> list[str]:
+    definitions = {o.metric_port: o.definition_expr for o in (*cand.objectives, *cand.constraints) if o.definition_expr}
+    definitions.update({e.lhs_expr.strip(): e.rhs_expr for e in cand.governing_equations if e.lhs_expr.strip().isidentifier()})
+
+    def dependencies(symbol: str) -> set[str]:
+        found, todo = set(), [symbol]
+        while todo:
+            name = todo.pop()
+            if name in found:
+                continue
+            found.add(name)
+            if expr := definitions.get(name):
+                try:
+                    todo.extend(orchestration_rhs_symbols(expr) - found)
+                except ValueError:
+                    pass
+        return found
+
+    def words(text: str) -> list[str]:
+        return re.findall(r"[a-z]+", re.sub(r"\([^)]*\)", "", text.lower()))
+
+    errors = []
+    for answer in answers:
+        fixed = _FIXED_TRADEOFF.search(answer)
+        if fixed is None:
+            continue
+        quantity = fixed.group(1) or fixed.group(2)
+        subject = re.split(r"\s+(?:of|at|to|using|and|while|equal)\s+|[=,]", quantity, maxsplit=1, flags=re.I)[0]
+        names = words(subject)
+        preference = re.search(r"\b(minimi[sz]\w*|maximi[sz]\w*)\s+(.+)", answer[:fixed.start()], re.I)
+        direction = ("MINIMIZE" if preference[1].lower().startswith("min") else "MAXIMIZE") if preference else None
+        goal = words(preference[2]) if preference else []
+        fixed_symbols = {c.name for c in cand.constants if names and names[-1] in words(c.name)}
+        if not any((not direction or o.direction == direction)
+                   and (not goal or goal[-1] in words(o.metric_port + "_" + o.objective_id))
+                   and dependencies(o.metric_port) & fixed_symbols for o in cand.objectives):
+            errors.append(
+                f"AUTO_COMPLETE_OBJECTIVE_TRADEOFF_NOT_BOUND: selected answer {answer!r} requires '{subject.strip()}' "
+                f"to be fixed. Use an SI constant named `{'_'.join(names)}` in a closed-form relation for the selected "
+                f"objective (include `{'_'.join(goal)}` in its ID). Substitute out a dependent design variable "
+                "so the fixed quantity holds at every design point."
+            )
+    return errors
 
 
 def open_ended_closure_lint(d: Any) -> list[str]:
@@ -428,13 +495,25 @@ def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "") -> lis
     errors: list[str] = []
     direct = {dv.name for dv in cand.design_variables} | {c.name for c in cand.constants}
     backing: dict[str, str] = {}
+    signatures: dict[str, tuple[str, str]] = {}
     unbacked: list[str] = []
+
+    def define(owner: str, symbol: str, expr: str) -> None:
+        backing.setdefault(symbol, expr)
+        try:
+            key = canonical_orchestration_rhs_key(expr)
+        except Exception:
+            return
+        prev_key, prev_owner = signatures.setdefault(symbol, (key, owner))
+        if key != prev_key:
+            errors.append(f"AUTO_MODEB_CONFLICTING_DEFINITIONS: {prev_owner} and {owner} define `{symbol}` differently. "
+                          "Use one exact governing law for that symbol and let dependent metrics reference it.")
 
     def register(owner: str, metric: str, definition: str | None) -> None:
         if metric in direct:
             return
         if definition:
-            backing[metric] = definition
+            define(owner, metric, definition)
         elif metric not in backing:
             unbacked.append(f"{owner} metric `{metric}`")
 
@@ -444,7 +523,7 @@ def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "") -> lis
         register(f"constraint {con.constraint_id}", con.metric_port, con.definition_expr)
     for eq in cand.governing_equations:
         if _IDENT_RE.fullmatch(eq.lhs_expr.strip()):
-            backing.setdefault(eq.lhs_expr.strip(), eq.rhs_expr)
+            define(f"governing equation {eq.equation_id}", eq.lhs_expr.strip(), eq.rhs_expr)
     unbacked = [x for x in unbacked if x.rsplit("`", 2)[1] not in backing]
     for item in unbacked[:4]:
         errors.append("AUTO_MODEB_UNBACKED_METRIC: " + item +
@@ -517,6 +596,24 @@ def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "") -> lis
         errors.append("AUTO_MODEB_IMPLICIT_EXPRESSION: derived metric definitions form an implicit cyclic dependency "
                       f"over {', '.join(sorted(cyclic))}; auto-completion must write explicit acyclic closed-form definitions.")
 
+    swept = {dv.name for dv in cand.design_variables}
+    for obj in cand.objectives:
+        seen, pending = set(), [obj.metric_port]
+        while pending:
+            symbol = pending.pop()
+            if symbol in seen:
+                continue
+            seen.add(symbol)
+            if symbol in backing:
+                try:
+                    pending.extend(orchestration_rhs_symbols(backing[symbol]) - seen)
+                except ValueError:
+                    pass
+        if not (seen & swept) and (obj.metric_port in direct or obj.metric_port in backing):
+            errors.append(f"AUTO_MODEB_CONSTANT_OBJECTIVE: {obj.objective_id} ({obj.metric_port}) does not depend "
+                          "on a design variable through its defining laws. Keep targets fixed, "
+                          "but solve explicitly for the varying performance and optimize that instead.")
+
     ranges = {dv.name: (float(dv.lo), float(dv.hi)) for dv in cand.design_variables}
     ranges.update({c.name: (float(c.value), float(c.value)) for c in cand.constants})
     formulas = dict(backing)
@@ -572,6 +669,30 @@ def _auto_closed_box_feasibility_errors(cand: PlannerDirectiveLLM) -> list[str]:
 
     def math_isfinite(value: float) -> bool:
         return value == value and value not in (float("inf"), float("-inf"))
+
+    fixed_inputs = {c.name: float(c.value) for c in cand.constants}
+    fixed_inputs.update({"pi": 3.141592653589793, "e": 2.718281828459045, "e_euler": 2.718281828459045})
+    input_symbols = set(fixed_inputs) | set(names)
+    for eq in cand.governing_equations:
+        try:
+            symbols = orchestration_rhs_symbols(eq.lhs_expr) | orchestration_rhs_symbols(eq.rhs_expr)
+        except ValueError:
+            continue
+        if not symbols <= input_symbols:
+            continue
+        for point in points:
+            env = {**fixed_inputs, **dict(zip(names, point))}
+            try:
+                lhs = eval_orchestration_rhs(eq.lhs_expr, env)
+                rhs = eval_orchestration_rhs(eq.rhs_expr, env)
+            except (ArithmeticError, ValueError):
+                continue
+            if (math_isfinite(lhs) and math_isfinite(rhs)
+                    and abs(lhs - rhs) > eq.rel_tolerance * max(abs(lhs), abs(rhs), 1e-12)):
+                return [f"AUTO_MODEB_INPUT_EQUALITY_MISMATCH: governing equation {eq.equation_id} "
+                        f"({eq.lhs_expr} = {eq.rhs_expr}) does not hold over the swept box "
+                        f"({lhs:g} != {rhs:g} at {dict(zip(names, point))}). If it is a limit, use a hard inequality; "
+                        "if it is a required equality, eliminate a dependent input using a closed-form law."]
 
     def holds(con: Any, env: dict[str, float]) -> tuple[bool, float, float]:
         metric = str(con.metric_port).rsplit(".", 1)[-1]
@@ -1139,8 +1260,21 @@ class PlannerService:
         if not req.messages:
             messages.append({"role": "user", "content": _sanitize_context_str(req.draft) or "Help structure this directive."})
         user_goal = req.draft or next((m.text for m in reversed(req.messages) if m.role == "user"), "")
+        objective_answers: tuple[str, ...] = ()
         if auto_active:
             messages.append({"role": "user", "content": AUTO_COMPLETE_OVERRIDE})
+            if req.clarification_state is not None:
+                selected_ids = {q.id for q in req.clarification_state.questions if q.topic == "objective"}
+                objective_answers = tuple(dict.fromkeys(a.answer.strip() for a in req.clarification_state.answers
+                                                        if a.question_id in selected_ids and a.answer.strip()))
+            if objective_answers:
+                messages.append({"role": "user", "content": "These exact objective selections are binding: "
+                                 + json.dumps(objective_answers) + ". Implement the complete tradeoff, not just its first "
+                                 "objective. For a quantity the answer holds fixed, lock that quantity as a named SI constant "
+                                 "and substitute out a dependent design variable using the fixed quantity. Use the resulting "
+                                 "law throughout so every point respects the selection and the chosen objective depends "
+                                 "on the fixed quantity. Use full quantity names from the selection in the objective ID "
+                                 "and fixed constant name, not abbreviated symbols."})
         delegated = auto_active or (req.mode == "draft" and not project_context and bool(_DELEGATED_SCOPE.search(user_goal)))
 
         db, gov, _ = self._open_governor()
@@ -1355,28 +1489,34 @@ class PlannerService:
                 user_texts = [m.text for m in req.messages if m.role == "user"] or ([req.draft] if req.draft else [])
                 all_user_text = "\n".join(user_texts)
                 last_user_text = user_texts[-1] if user_texts else ""
+                preference_text = "\n".join(f"Selected objective preference: {answer}" for answer in objective_answers)
+                source = "\n".join(dict.fromkeys(filter(None, (req.draft, *user_texts, preference_text))))
 
                 def _text_for(cand: PlannerDirectiveLLM) -> str:
-                    """The drafted directive text S9 is checked against: strictly the Planner's own text (with the constants the
-                    Planner itself chose appended for a delegated request), never the user's original open-ended message."""
+                    """Prepare the planner's directive, including delegated constants and selected preferences."""
                     text = clean_prompt_text(cand.directive_text)
                     if delegated:
                         fixed = "; ".join(f"{c.name} = {c.value:g}" + (f" {c.unit_expr}" if str(c.unit_expr).strip() not in ("", "1") else "")
                                           for c in cand.constants)
                         if fixed and fixed not in text:
                             appendix = "\n\nFixed constants (SI): " + fixed + "."
-                            text = text[:max(0, 3300 - len(appendix))].rstrip() + appendix
+                            room = 3300 - len(appendix) - (len(preference_text) + 2 if preference_text else 0)
+                            text = text[:max(0, room)].rstrip() + appendix
+                    if preference_text:
+                        text = preference_text + "\n\n" + text
                     return text
 
                 def _as_findings(errs: list[str]) -> list[Finding]:
                     return [Finding(code=(re.match(r"[A-Z][A-Z0-9_]{3,}", e) or [None])[0] or "PLANNER_DRAFT_INVALID",
                                     severity="BLOCK", stage="S0", message=e[:220], auto_fix="REGEN_LLM", detail=e) for e in errs]
 
-                def _evaluate(cand: PlannerDirectiveLLM, *, trim: bool = False) -> tuple[Any, str, list[Finding]]:
+                def _evaluate(cand: PlannerDirectiveLLM, *, trim: bool = False,
+                              render_from_draft: bool = False) -> tuple[Any, str, list[Finding]]:
                     """Engine preflight S0-S10 of one candidate. Runs for EVERY directive (not only delegated / draft requests)."""
                     text = _text_for(cand)
                     early = _open_ended_errors(cand, strict_compact=auto_active) if delegated else []
                     if auto_active:
+                        early.extend(_objective_answer_errors(cand, objective_answers))
                         early.extend(_auto_modeb_errors(cand, user_text=all_user_text or req.draft))
                         if not early:
                             early.extend(_auto_closed_box_feasibility_errors(cand))
@@ -1390,13 +1530,18 @@ class PlannerService:
                             governing_equations=tuple(cand.governing_equations))
                     except (ValidationError, ValueError) as exc:
                         return None, text, _as_findings([redact_secrets(str(exc))[:600]])
+                    if render_from_draft:
+                        text = _structured_auto_text(source, tsd)
+                    if auto_active and len(text) > 3300:
+                        return None, text, _as_findings(["AUTO_COMPLETE_DIRECTIVE_TOO_LONG: directive exceeds the lock limit."])
                     run = run_engine_preflight(
                         tsd, text, contract, profile=engine_profile, user_goal=all_user_text or req.draft,
                         last_user_text=last_user_text or req.draft, auto_repair=True, auto_trim=trim,
                         infeasibility_ms=S6_HTTP_BUDGET_MS, delegated=delegated)
                     new_text = text
                     if run.draft is not tsd:
-                        new_text = _sync_text_with_draft(text, tsd, run.draft)
+                        new_text = (_structured_auto_text(source, run.draft) if render_from_draft
+                                    else _sync_text_with_draft(text, tsd, run.draft))
                         if new_text != text:   # S9 must hold for the text that is actually shipped
                             repaired_first = run.report.repaired
                             run = run_engine_preflight(
@@ -1404,12 +1549,25 @@ class PlannerService:
                                 last_user_text=last_user_text or req.draft, auto_repair=False,
                                 infeasibility_ms=S6_HTTP_BUDGET_MS, delegated=delegated)
                             run.report = run.report.model_copy(update={"repaired": repaired_first})
-                    return run, new_text, [f for f in run.findings if f.severity == "BLOCK"]
+                    findings = run.blocks
+                    if auto_active and (lost := check_variable_bound_fidelity(run.draft, source)):
+                        findings += _as_findings(["LOCK_NUMERIC_FIDELITY: the user's stated bounds must be preserved: "
+                                                  + "; ".join(lost)])
+                    return run, new_text, findings
 
                 def _score(blocks: list[Finding]) -> tuple[int, int]:
                     return len(blocks), sum(score_error_text(f.code + " " + f.message) for f in blocks)
 
+                def _repair_numeric_prose(cand, candidate_run, text, findings):
+                    if auto_active and findings and all(f.code == "LOCK_NUMERIC_FIDELITY" for f in findings):
+                        repaired = _evaluate(cand, render_from_draft=True)
+                        if not repaired[2]:
+                            return repaired
+                    return candidate_run, text, findings
+
                 run, text_now, blocks = _evaluate(d)
+                if any("the lock binds" in f.detail for f in blocks):
+                    run, text_now, blocks = _repair_numeric_prose(d, run, text_now, blocks)
                 best = (d, run, text_now, blocks)
                 stagnant = 0
                 repair_round_limit = max(0, 2 - auto_repairs_used) if auto_active else 3
@@ -1438,8 +1596,10 @@ class PlannerService:
                          "directive text match the structured draft exactly. For LOCK_NUMERIC_FIDELITY, preserve user-stated "
                          "numbers unchanged in the draft; for AI-assumed prose numbers, either lock exactly the same value or "
                          "remove/rewrite that prose mention. Never convert a user-stated range into a different physical "
-                         "quantity. Keep every definition_expr and "
-                         "rhs_expr dimensionally consistent. " + compact_instruction +
+                         "quantity. Keep every definition_expr and rhs_expr dimensionally consistent. For a dimensional "
+                         "mismatch, repair the named subexpression: multiplicative factors may be unitless, but additive "
+                         "terms must have identical units. Bind any dimensional literal as a named SI constant, or replace "
+                         "the inconsistent law with a simpler dimensionally closed relation for the same quantity. " + compact_instruction +
                          "Then return the complete corrected JSON."}]
                     try:
                         out2 = _call_repairing(repair_msgs)
@@ -1452,6 +1612,7 @@ class PlannerService:
                         d2 = _rename_auto_symbol_case_collisions(d2)
                         d2 = _drop_conflicting_auto_metric_definitions(d2)
                     run2, text2, blocks2 = _evaluate(d2, trim=_repair_round >= 1)
+                    run2, text2, blocks2 = _repair_numeric_prose(d2, run2, text2, blocks2)
                     if _score(blocks2) < _score(best[3]):
                         best, stagnant = (d2, run2, text2, blocks2), 0
                     else:
@@ -1461,6 +1622,7 @@ class PlannerService:
                     if stagnant >= 2 or not blocks:
                         break
                 d, run, text_now, blocks = best
+                run, text_now, blocks = _repair_numeric_prose(d, run, text_now, blocks)
 
                 if blocks:
                     if auto_active:

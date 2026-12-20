@@ -2,9 +2,100 @@
 
 ## Verdict
 
-**HOLD — not pushed to `origin main`.** Live Test 1 passed end to end, but the final-revision Live Test 2 ended `STALLED_CIRCUIT_BREAKER`. The strict push gate therefore fails even though browser hygiene, deterministic continuation, objective-preference preservation, and `artifax audit` passed.
+**HOLD — not pushed to `origin main`.** The final Chromium round certified the heat sink and bracket. The pressure vessel preserved the selected mass/volume tradeoff at the target pressure but did not certify: the run exhausted its configured cost cap with hypervolume still zero. The earlier exact fixed-volume chip was rejected before launch and was not exercised to certification in a later round.
 
-## Before vs. after
+## Planner repairs following the three-scenario HOLD
+
+| Defect | Repair and zero-token coverage |
+|---|---|
+| A dimensional mismatch did not locate the expression to fix. | `composition/rhs_expr.py` reports the innermost offending expression and the definition or governing-equation side that contains it. The bounded auto-fill regeneration passes the diagnostic back to the planner. A test rejects `(length + 1)*width*depth` and accepts the regenerated dimensionally valid law. |
+| Generated directive prose and structured design-variable bounds contradicted each other. | `web/planner.py` can regenerate the directive from the structured candidate and original request, then reruns the entire preflight on the text actually shipped. Independent checks also compare explicit user-written intervals with the final structured bounds even if the AI omitted them in its prose. Tests cover repaired assumed prose and rejection of drift from explicit user bounds. |
+| Round 2 lost structured evidence of the selected chip, and ready proposals could omit its fixed requirement. | `static/app.js` carries earlier structured answers through Round 2. `web/planner.py` includes exact objective selections in the locked directive and rejects recognized fixed-quantity tradeoffs if the matching objective lacks a dependency on the corresponding fixed constant. Tests check browser transport, rejection of prose-only preservation, and the sealed task. The dependency check is structural, not a proof of arbitrary prose semantics. |
+| A selected optimization metric could depend only on fixed inputs, making the requested tradeoff unsweepable. | The auto-fill Mode B check traces objective inputs through their definitions and rejects an objective with no dependency on the design variables. The mock-planner regression verifies bounded regeneration. |
+| A correlated difference of powers produced a certified enclosure spanning zero, preventing downstream division even though the original terms were correlated. | `control/direct_definition.py` factors exact differences of squares and fourth powers with a structurally visible additive gap. Replaying the saved vessel laws showed the factored forms pass real Mode B preflight; a zero-token regression tests the deterministic fast path. The verifier still checks the factored form normally. |
+| A generated governing equality constrained independent inputs as if they were already related. | `web/planner.py` rejects a sampled counterexample to an equality over the fixed and swept inputs before launch and sends it into bounded repair. A regression rejects an equality that holds only at the midpoint while accepting an identity. This screen is not a proof; Level 3 remains unchanged. |
+
+### Final repair-pass Chromium scorecard
+
+| Scenario | Verdict | UI cycles / retries / commits | HV | Input / output tokens (planner + run) | Reconciled USD |
+|---|---|---:|---:|---:|---:|
+| Passive heat sink | `PARETO_CONVERGED_CERTIFIED` | 5/12 / 0 / 3 | 0.2661555030632587 | 16,291 / 5,176 | $0.0110985 |
+| Composite pressure vessel | `BUDGET_EXHAUSTED_CHECKPOINTED` | 9/12 / 1 / 7 | 0 | 65,051 / 10,962 | $0.0500820 |
+| Aluminum cantilever bracket | `PARETO_CONVERGED_CERTIFIED` | 5/12 / 0 / 3 | 0.022613496707062433 | 25,170 / 6,759 | $0.0156618 |
+
+All three launched automatically, returned audit exit 0, showed no duplicate cycles or raw JSON/Cargo output, had browser errors **0/0/0** (console/CSP/external requests), and reconciled SQLite/JSONL with zero pending reservations. This round used a **$0.05 run cap per scenario** to contain cumulative spend; it did not use the larger per-scenario ceilings in the original specification. Evidence images are named `repair-equality-{1,2,3}-{clarification,result}.png`.
+
+The vessel used one objective chip and zero-token Round 2. The exact text “Minimize vessel mass, maximize internal volume at the target pressure” survived in the sealed task, alongside both objectives and `p_target = 30000000 Pa`. This does not demonstrate the original fixed-volume requirement live. The terminal event names the cost axis, handled in `control/fsm.py:259`; the last completed retry also recorded `E_DIMENSIONAL_MISMATCH` in a generated vessel-mass formula. The evidence does not establish that this formula alone caused non-certification.
+
+Across browser attempts, **568,039 input tokens, 127,898 output tokens, and $0.43826214 of the $0.60 cap** were reconciled, including $0.0450888 from the preceding verification round. The final three scenarios accounted for $0.0768423 of that total. The live workspace was removed and no spawned verification server, worker, or browser remained.
+
+### Repair-pass offline checks
+
+| Gate | Result |
+|---|---|
+| Cargo release, after live workspace cleanup | 22 and 75 tests passed; both doc-test targets ran 0 tests |
+| Maturin release build with web extras | Installed `artifax-agent-0.1.0` |
+| Node syntax and selected Ruff checks | Exit 0; Ruff reported `All checks passed!` |
+| Focused Mode B, decomposition, and planner tests | 38 passed in 31.04s |
+| Import DAG, frozen core, and web suite, after live workspace cleanup | 204 passed in 109.69s |
+| Full non-live suite | Earlier repair snapshot: 2,600 passed, 1 skipped, 3 deselected in 19:17. Final revision post-cleanup run started; result pending. |
+| Frozen-core diff and hygiene | 0 bytes in frozen-core diff; scans found no credential or host-path indicators, environment files, temp artifacts in the changes, or README emoji |
+
+## Prior revision: decomposition and uniqueness findings
+
+| Finding | Before | Change and evidence |
+|---|---|---|
+| Decomposition progress | A certified commit without top-level metric closure counted as fixation. | `control/fsm.py` and `control/loop_recovery.py` recognize novel certified outputs in a decomposition rung or on a dependency path to an open metric. The first two qualifying commits get credit; another auxiliary commit cannot reset the cap. Offline tests cover the Cycle 7 commit and subsequent stall on auxiliary spam. |
+| Next-cycle wiring | The solver could re-derive an already certified law. | `control/cycle_brief.py` highlights the component, output, SI unit, and available domain for direct wiring. The Cycle 8 regression checks the exact handoff. |
+| Prior-relation rejection | Inlining an upstream relation could recreate the prior canonical model family even with different names. A generic inconclusive outcome hid the specific recovery signal. | The real verifier rejected the inlined test form; the downstream sweep in `control/direct_definition.py` used the certified upstream output and passed all eight admission gates. The test also checks the actual FSM dispatch, structured reason, next brief, and wire. This establishes the reproduced failure and repair offline, not the outcome of a fresh live pressure-vessel run. |
+| Delegated draft validation | Multiple definitions of one metric could silently compete. | `web/planner.py` rejects conflicting definitions without rejecting canonical equivalents. Existing partial-continuation and preference tests remain unchanged. |
+
+### Prior revision live scorecard
+
+| Test | Verdict, cycles, retries, commits, HV | Preference, audit, browser and billing checks | Input/output tokens and USD |
+|---|---|---|---|
+| Passive heat sink | No run; dimension mismatch blocked draft | Browser 0/0/0; no run audit; 0 pending planner reservations | Planner 30,343 / 6,377, $0.0167553; run 0 / 0, $0 |
+| Composite pressure vessel | `PARETO_CONVERGED_CERTIFIED`; 7/12 cycles, 0 retries, 5 commits; HV 0.004521707680182074 | Zero-token Round 2 (q2, q3, q4); one Auto-fill, create, and launch; SSE clean; audit exit 0; browser 0/0/0; SQLite/JSONL run parity, 0 pending; exact tradeoff **failed** | Planner 12,638 / 2,454, $0.0067362; run 4,849 / 3,548, $0.0057123; total $0.0124485 |
+| Aluminum cantilever bracket | No run; numeric fidelity blocked draft | Browser 0/0/0; no run audit; 0 pending planner reservations | Planner 29,954 / 5,749, $0.015885; run 0 / 0, $0 |
+
+Browser counts are console errors / CSP violations / external requests. The planner's SQLite and JSONL totals both reconcile to **$0.0393765**. Including the run, total current spend was **$0.0450888 of $0.60**, for **77,784 input and 18,128 output tokens**, with zero pending reservations. Historical spend below is from the previous revision.
+
+### Blockers identified in that prior revision
+
+- **Heat sink:** `artifax_agent/service/engine_preflight.py:210` rejected a draft that added a length to a dimensionless quantity (`L1_UNIT_DIMENSION_MISMATCH`). After bounded repair, `artifax_agent/web/planner.py:1477` returned the non-runnable proposal. The available evidence identifies the validation stage and dimension conflict, not the exact generated subexpression.
+- **Pressure vessel:** The selected chip was “Minimise vessel mass (kg) at a given stored-gas capacity”. The accepted lock minimized total mass and wall mass per area, with stress constraints but no capacity requirement. The ready-proposal path in `artifax_agent/web/planner.py:1495–1541` accepted this structured draft without a verified semantic match to that selection. This run did not enter the original decomposition/uniqueness failure path; the offline regression exercises that path independently.
+- **Bracket:** `artifax_agent/service/engine_preflight.py:237` reported `LOCK_NUMERIC_FIDELITY` against the generated directive, including a directive width range of `w in [0.5, 2]` versus the lock's `[0.01, 0.06] m`. The same bounded planner path returned a non-runnable proposal. The validator blocked the disagreement rather than relaxing numeric fidelity.
+
+### Prior revision offline gate status
+
+| Gate | Result |
+|---|---|
+| Release Cargo workspace tests | 22 + 75 passed; 0 failed; both doc-test targets had 0 tests |
+| Maturin release with web extras | Installed successfully |
+| Node syntax and Ruff (`F821,PLW1514`) | Exit 0; Ruff: `All checks passed!` |
+| Import DAG, frozen core, web suite | 198 passed |
+| Focused decomposition, uniqueness, implicit balance, and conditional supersession | 17 passed |
+| Complete non-live pytest suite | 2596 passed, 1 skipped, 3 deselected in 1100.22 s |
+| Frozen-core diff | 0 bytes |
+
+### Prior revision post-cleanup gates
+
+The isolated live workspace was removed and no spawned server, worker, or Playwright Chromium process remained before these checks.
+
+| Gate | Result |
+|---|---|
+| Release Cargo workspace tests | 22 + 75 passed, 0 failed; both doc-test targets had 0 tests |
+| Node syntax | Exit 0 |
+| Ruff (`F821,PLW1514`) | `All checks passed!` |
+| Complete non-live pytest suite | 2596 passed, 1 skipped, 3 deselected in 1182.34 s |
+| Import DAG, frozen core, web suite | 198 passed in 123.88 s |
+| Frozen core and hygiene | 0 bytes of frozen-core diff; scans found no credential indicators, private host paths, or staged or untracked environment files. No live artifacts in the repository; README documents Auto-fill & Run and contains no emoji. |
+
+## Historical verification for the previous revision
+
+The prior revision was held: Live Test 1 passed end to end, but Live Test 2 ended `STALLED_CIRCUIT_BREAKER`. The figures and cleanup statements below apply only to that revision.
+
+### Previous before vs. after
 
 | Item | Before the correction round | After correction round | Status |
 |---|---|---|---|
@@ -15,7 +106,7 @@
 | Heat-sink live run | Previously stalled before useful certified convergence. | Final Live Test 1 reached `PARETO_CONVERGED_CERTIFIED` in 6 substantive cycles. | Resolved in the required live test |
 | Pressure-vessel live run | Previously stalled. A pre-final experiment did converge, but the final-revision rerun still ended `STALLED_CIRCUIT_BREAKER`. | Final Live Test 2 committed four components and decomposed one hard relation, but the loop controller misclassified the decomposition stage as no progress and halted. | **Unresolved** |
 
-## Final Live Test 1 — zero-answer passive heat sink
+### Previous Live Test 1 — zero-answer passive heat sink
 
 | Check | Result |
 |---|---|
@@ -33,7 +124,7 @@
 | Run tokens/cost | 4,548 input + 4,000 output; `$0.0061644` |
 | Test total | **`$0.0120204`**, far below the `$0.20` run cap and overall cap |
 
-## Final Live Test 2 — partial objective-tradeoff pressure vessel
+### Previous Live Test 2 — partial objective-tradeoff pressure vessel
 
 | Check | Result |
 |---|---|
@@ -53,7 +144,7 @@
 | Run tokens/cost | 31,363 input + 8,050 output; `$0.03214374` |
 | Test total | **`$0.04512974`**, below the `$0.20` run cap but failing the terminal-outcome gate |
 
-## Exact stall forensics
+### Previous stall forensics
 
 The final pressure-vessel run made real progress before halting:
 
@@ -66,7 +157,7 @@ The final pressure-vessel run made real progress before halting:
 
 This is a control-loop accounting bug, not a negative physics certificate: a certified atomic decomposition stage must count as progress or otherwise reset the fixation ladder long enough to compose the next layer.
 
-## Cost accounting
+### Previous cost accounting
 
 | Scope | Input tokens | Output tokens | Reconciled USD |
 |---|---:|---:|---:|
@@ -78,7 +169,7 @@ This is a control-loop accounting bug, not a negative physics certificate: a cer
 
 Cumulative spend remained below the hard `$0.55` ceiling by `$0.42051036`. The planner daily ledger also remained below its `$0.12` server cap at `$0.080353`.
 
-## Post-cleanup offline hard gates
+### Previous post-cleanup offline hard gates
 
 | Gate | Exact result |
 |---|---|
@@ -94,4 +185,4 @@ The isolated live workspace was deleted completely. No `artifax serve` or live-v
 
 ## Push decision
 
-No commit or push was made. The required condition “both live tests pass without `STALLED_CIRCUIT_BREAKER`” is false. The exact remaining cause is the decomposition-progress accounting path documented above.
+Main remains on HOLD unless all strict gates pass; the feature branch is the publication target for the repair work.

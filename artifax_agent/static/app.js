@@ -1312,7 +1312,9 @@
   }
 
   function clarificationStateFromCard(card, answers) {
-    var questions = [];
+    var prior = card._clarificationState || { questions: [], answers: [] };
+    var questions = new Map(prior.questions.map(function (q) { return [q.id, q]; }));
+    var recorded = new Map(prior.answers.map(function (a) { return [a.question_id, a]; }));
     card.querySelectorAll('.clarify-question').forEach(function (qb) {
       var q = qb._plannerQuestion || {
         id: qb.getAttribute('data-question-id') || '',
@@ -1320,19 +1322,15 @@
         question: qb.getAttribute('data-question-text') || '',
         suggested_answers: []
       };
-      questions.push({
+      questions.set(q.id, {
         id: q.id,
         topic: q.topic || 'scope',
         question: q.question || '',
         suggested_answers: Array.isArray(q.suggested_answers) ? q.suggested_answers.slice(0, 4) : []
       });
     });
-    return {
-      questions: questions,
-      answers: answers.map(function (a) {
-        return { question_id: a.id, answer: a.answer };
-      })
-    };
+    answers.forEach(function (a) { recorded.set(a.id, { question_id: a.id, answer: a.answer }); });
+    return { questions: Array.from(questions.values()), answers: Array.from(recorded.values()) };
   }
 
   function setClarifyLocked(card, locked) {
@@ -1427,16 +1425,17 @@
     if (autoComplete && autoBtn) autoBtn.textContent = 'Resolving specs…';
     setClarifyStatus(card, autoComplete ? 'Resolving specs…' : 'Submitting answers…');
     var draftText = autoComplete ? (originalPlannerGoal() || answerText) : answerText;
+    var clarificationState = clarificationStateFromCard(card, answers);
     try {
       var resp = await api('/api/v1/planner/plan', {
         method: 'POST',
-        body: plannerRequestBody(draftText, autoComplete, clarificationStateFromCard(card, answers))
+        body: plannerRequestBody(draftText, autoComplete, clarificationState)
       });
       updatePlannerChip(resp.usage);
       state.plannerMessages.push({ role: 'assistant', text: resp.message_md || '' });
       var ready = !!(resp.proposal && resp.proposal.ready && resp.proposal.task_spec_draft);
       if (!autoComplete) {
-        renderPlannerResponse(resp);
+        renderPlannerResponse(resp, clarificationState);
         return;
       }
       if (ready) {
@@ -1463,7 +1462,7 @@
     }
   }
 
-  function renderPlannerResponse(resp) {
+  function renderPlannerResponse(resp, clarificationState) {
     updatePlannerChip(resp.usage);
     var meta = '$' + Number((resp.usage && resp.usage.cost_usd) || 0).toFixed(4) + ' · today $' + Number((resp.usage && resp.usage.day_spent_usd) || 0).toFixed(2);
     var card = addMessage('assistant', resp.message_md || '', {
@@ -1474,6 +1473,7 @@
     });
 
     if (resp.kind === 'clarify' && resp.questions && resp.questions.length) {
+      card._clarificationState = clarificationState;
       resp.questions.forEach(function (q) {
         var qb = document.createElement('div');
         qb.className = 'proposal-box clarify-question';

@@ -9,6 +9,8 @@ from fastapi.testclient import TestClient
 
 from hypo_verify.config import Tier
 
+from artifax_agent.schemas.llm_io import TaskSpecDraft
+from artifax_agent.service.lock import draft_to_task_spec
 from artifax_agent.web.config import WebConfig
 from artifax_agent.web.server import create_app
 
@@ -215,6 +217,46 @@ def test_auto_complete_numeric_fidelity_repair_prompt_requires_exact_prose_lock_
     assert "either lock exactly the same value or remove/rewrite that prose mention" in feedback
 
 
+def test_auto_complete_repairs_mismatched_assumed_range_from_structured_draft(tmp_path: Path) -> None:
+    seen: list[list[dict[str, str]]] = []
+    payload = _valid_payload(directive_text=VALID_DIRECTIVE_TEXT + " width in [0.5, 2] m.")
+    response = _post(_app(tmp_path, [_reply(payload)], seen), {
+        "mode": "draft", "draft": "Design a storage vessel.", "auto_complete": True,
+    })
+    assert response.status_code == 200, response.text
+    proposal = response.json()["proposal"]
+    assert proposal["ready"] and len(seen) == 1
+    assert "width in [0.1, 0.2] m" in proposal["directive_text"]
+    assert "[0.5, 2]" not in proposal["directive_text"]
+
+
+def test_auto_complete_never_repairs_away_explicit_user_range(tmp_path: Path) -> None:
+    seen: list[list[dict[str, str]]] = []
+    goal = "Design a storage vessel with width in [0.5, 2] m."
+    response = _post(_app(tmp_path, [_reply(_valid_payload())] * 3, seen), {
+        "mode": "draft", "draft": goal, "auto_complete": True,
+        "messages": [{"role": "user", "text": "Use any other defaults."}],
+    })
+    assert response.status_code == 200, response.text
+    assert not response.json()["proposal"]["ready"]
+    assert "LOCK_NUMERIC_FIDELITY" in seen[1][-1]["content"]
+
+
+def test_auto_complete_regenerates_law_using_named_nested_dimension_error(tmp_path: Path) -> None:
+    seen: list[list[dict[str, str]]] = []
+    good = _valid_payload()
+    bad = _valid_payload(objectives=[{**good["objectives"][0], "definition_expr": "(length+1)*width*depth"},
+                                     good["objectives"][1]])
+    response = _post(_app(tmp_path, [_reply(bad), _reply(good)], seen), {
+        "mode": "draft", "draft": "Design a storage vessel.", "auto_complete": True,
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["auto_completed"] and len(seen) == 2
+    feedback = seen[1][-1]["content"]
+    assert "L1_UNIT_DIMENSION_MISMATCH" in feedback
+    assert "subexpression '(length+1)'" in feedback.replace(" + ", "+")
+
+
 def test_auto_complete_fail_closed_when_draft_remains_invalid(tmp_path: Path) -> None:
     seen: list[list[dict[str, str]]] = []
     invalid = _valid_payload(constants=[])
@@ -347,6 +389,46 @@ def test_round1_objective_tradeoff_preference_is_carried_into_round2_auto_comple
     assert "binding user input and must be preserved" in flat
 
 
+def test_fixed_objective_selection_must_be_bound_not_just_quoted(tmp_path: Path) -> None:
+    seen: list[list[dict[str, str]]] = []
+    choice = "Minimize mass at a given usable capacity"
+    state = _clarification_state()
+    state["answers"][0]["answer"] = choice
+    omitted = _valid_payload(directive_text=choice + ". " + VALID_DIRECTIVE_TEXT)
+    fixed = _valid_payload(
+        objectives=[_valid_payload()["objectives"][0],
+                    {**_valid_payload()["objectives"][1], "definition_expr": "rho*usable_capacity*(width/length)"}],
+        constants=[*_valid_payload()["constants"], {"name": "usable_capacity", "value": 0.001, "unit_expr": "m^3"}],
+    )
+    response = _post(_app(tmp_path, [_reply(omitted), _reply(fixed)], seen), {
+        "mode": "draft", "draft": "Design a storage vessel.", "auto_complete": True, "clarification_state": state,
+    })
+    assert response.status_code == 200, response.text
+    proposal = response.json()["proposal"]
+    assert proposal["ready"], proposal["draft_errors"]
+    assert "AUTO_COMPLETE_OBJECTIVE_TRADEOFF_NOT_BOUND" in seen[1][-1]["content"]
+    assert choice in proposal["directive_text"]
+    task = draft_to_task_spec(TaskSpecDraft.model_validate(proposal["task_spec_draft"]), proposal["directive_text"])
+    assert choice in task.raw_goal_text
+    assert task.global_constants["usable_capacity"][:2] == (0.001, "m^3")
+    assert "usable_capacity" in task.objectives[1].definition_expr
+
+
+def test_auto_complete_regenerates_objective_over_fixed_inputs_only(tmp_path: Path) -> None:
+    seen: list[list[dict[str, str]]] = []
+    good = _valid_payload()
+    bad = _valid_payload(
+        objectives=[good["objectives"][0], {**good["objectives"][1], "definition_expr": "rho*fixed_volume"}],
+        constants=[*good["constants"], {"name": "fixed_volume", "value": 0.001, "unit_expr": "m^3"}],
+    )
+    response = _post(_app(tmp_path, [_reply(bad), _reply(good)], seen), {
+        "mode": "draft", "draft": "Design a storage vessel.", "auto_complete": True,
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["auto_completed"]
+    assert "AUTO_MODEB_CONSTANT_OBJECTIVE" in seen[1][-1]["content"]
+
+
 def test_auto_complete_drops_conflicting_duplicate_metric_definition_zero_tokens(tmp_path: Path) -> None:
     seen: list[list[dict[str, str]]] = []
     payload = _valid_payload(
@@ -442,6 +524,19 @@ def test_auto_complete_compactness_is_exactly_two_objectives_and_two_to_four_var
     assert "got (3, 3, 1)" in feedback
 
 
+def test_auto_complete_rejects_input_equality_that_only_holds_at_the_midpoint() -> None:
+    from artifax_agent.web.planner import PlannerDirectiveLLM, _auto_closed_box_feasibility_errors
+
+    eq = {"equation_id": "width_length_equilibrium", "lhs_expr": "width + depth",
+          "rhs_expr": "2*length", "unit_expr": "m"}
+    draft = PlannerDirectiveLLM.model_validate(_valid_payload(governing_equations=[eq]))
+    finding, = _auto_closed_box_feasibility_errors(draft)
+    assert "AUTO_MODEB_INPUT_EQUALITY_MISMATCH" in finding and eq["equation_id"] in finding
+    draft = PlannerDirectiveLLM.model_validate(_valid_payload(
+        governing_equations=[{**eq, "rhs_expr": "depth + width"}]))
+    assert not _auto_closed_box_feasibility_errors(draft)
+
+
 def test_auto_complete_modeb_preflight_rejects_closed_box_pole_risk(tmp_path: Path) -> None:
     seen: list[list[dict[str, str]]] = []
     invalid = _valid_payload(
@@ -500,3 +595,17 @@ def test_auto_modeb_preflight_allows_only_user_requested_transcendental_physics(
     assert any(e.startswith("AUTO_MODEB_TRANSCENDENTAL_EXPRESSION") for e in default_errors)
     explicit_errors = _auto_modeb_errors(cand, user_text="Use an exponential exp correction for mass.")
     assert not any(e.startswith("AUTO_MODEB_TRANSCENDENTAL_EXPRESSION") for e in explicit_errors)
+
+
+def test_auto_modeb_preflight_distinguishes_equivalent_and_conflicting_governing_definitions() -> None:
+    from artifax_agent.web.planner import PlannerDirectiveLLM, _auto_modeb_errors
+
+    eq = {"equation_id": "volume_geometry", "description": "geometric usable volume",
+          "lhs_expr": "usable", "rhs_expr": "depth*width*length", "unit_expr": "m^3"}
+    candidate = PlannerDirectiveLLM.model_validate(_valid_payload(governing_equations=[eq]))
+    assert not any(e.startswith("AUTO_MODEB_CONFLICTING_DEFINITIONS") for e in _auto_modeb_errors(candidate))
+    candidate = PlannerDirectiveLLM.model_validate(_valid_payload(governing_equations=[
+        eq, {**eq, "equation_id": "volume_duplicate", "rhs_expr": "2*depth*width*length"},
+    ]))
+    assert any(e.startswith("AUTO_MODEB_CONFLICTING_DEFINITIONS") and "volume_duplicate" in e
+               for e in _auto_modeb_errors(candidate))

@@ -352,8 +352,11 @@ def test_auto_fill_is_rendered_on_round_two_clarification_cards(tmp_path: Path) 
             round2.locator(".clarify-question").first.locator(".answer-chip").first.click()
             round2.locator(".auto-fill-btn").click()
             playwright_sync.expect(page.locator(".auto-completed-card").first).to_be_visible(timeout=8000)
-            assert planner_calls[2]["clarification_state"]["questions"][0]["id"] == "q3"
-            assert planner_calls[2]["clarification_state"]["answers"] == [{"question_id": "q3", "answer": "100 kg"}]
+            assert [q["id"] for q in planner_calls[2]["clarification_state"]["questions"]] == ["q1", "q2", "q3"]
+            assert planner_calls[2]["clarification_state"]["answers"] == [
+                {"question_id": "q1", "answer": "0.1 m to 0.2 m"},
+                {"question_id": "q3", "answer": "100 kg"},
+            ]
             assert external_requests == [], f"External requests attempted: {external_requests}"
             assert console_errors == [], f"Console errors: {console_errors}"
             assert page_errors == [], f"Page errors: {page_errors}"

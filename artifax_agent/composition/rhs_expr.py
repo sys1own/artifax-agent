@@ -17,7 +17,9 @@ import math
 from fractions import Fraction
 from typing import Any, Mapping, Sequence
 
-from hypo_verify.ir.expr_ast import expr_free_symbols, parse_expr
+from pydantic import TypeAdapter
+
+from hypo_verify.ir.expr_ast import Expr, expr_free_symbols, parse_expr, render_expr
 from hypo_verify.ir.units import UnitError, UnitParse, parse_unit, scale_power
 
 from ..schemas.errors import ConfigError
@@ -202,6 +204,15 @@ def _same_scale(a: Any, b: Any) -> bool:
 def rhs_dimension(node: Mapping[str, Any], symbol_units: Mapping[str, tuple[Dim, Any]]) -> tuple[Dim, Any]:
     """Exact (Q^7 dimension, unit scale relative to SI) of an rhs AST. Raises RhsError fail-closed."""
     def go(n: Mapping[str, Any]) -> tuple[Dim, Any]:
+        try:
+            return infer(n)
+        except RhsError as exc:
+            if exc.code == "L1_UNIT_DIMENSION_MISMATCH" and not exc.message.startswith("subexpression "):
+                subexpression = render_expr(TypeAdapter(Expr).validate_python(dict(n)))
+                raise RhsError(exc.code, f"subexpression {subexpression!r}: {exc.message}") from exc
+            raise
+
+    def infer(n: Mapping[str, Any]) -> tuple[Dim, Any]:
         k = n.get("kind")
         if k == "const":
             return _DIMLESS, Fraction(1)
@@ -382,7 +393,10 @@ def check_definition_expr(label: str, expr_text: str, unit_expr: str,
                           symbol_units: Mapping[str, tuple[Dim, Any]]) -> None:
     """Validate that a locked definition_expr parses and matches unit_expr in exact Q^7 dimension and scale."""
     expr = parse_rhs(expr_text).model_dump(mode="json")
-    dim, scale = rhs_dimension(expr, symbol_units)
+    try:
+        dim, scale = rhs_dimension(expr, symbol_units)
+    except RhsError as exc:
+        raise RhsError(exc.code, f"{label}: {exc.message}") from exc
     want_dim, want_scale = _unit(unit_expr)
     if dim != want_dim:
         raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
@@ -404,7 +418,10 @@ def check_governing_equation(eq: GoverningEquationSpec, symbol_units: Mapping[st
         ast = parse_rhs(text).model_dump(mode="json")
         free = rhs_symbols(text)
         if all(s in symbol_units for s in free):
-            dim, scale = rhs_dimension(ast, symbol_units)
+            try:
+                dim, scale = rhs_dimension(ast, symbol_units)
+            except RhsError as exc:
+                raise RhsError(exc.code, f"governing equation {eq.equation_id} ({side_name}): {exc.message}") from exc
             if dim != want_dim:
                 raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
                                f"governing equation {eq.equation_id} ({side_name}): has dimension {_fmt(dim)} but "

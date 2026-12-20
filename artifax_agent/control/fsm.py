@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,10 +17,12 @@ from typing import Any, Mapping, Protocol, Sequence
 
 
 from ..composition.slot_roles import is_producing_port
+from ..composition.rhs_expr import RhsError, rhs_symbols
 from ..composition.system_ir import build_system_ir, extend_wiring, open_metrics
 from ..composition.tx_store import TxStore
 from ..composition.vault_admission import AdmittedComponent, AdmittedRefutation, admit_bundle
 from ..consistency.gate_l1_static import normalize_wire_units
+from ..consistency.gate_l2_domain import output_expression, reachable_interval
 from ..consistency.infeasibility import prove_infeasibility
 from ..consistency.pipeline import GateOutcome, as_gate, integrate, supersede
 from ..falsum_seam.client import FalsumSeamProtocol
@@ -39,7 +42,7 @@ from ..sim.cargo_driver import build_simulator, run_simulator
 from ..sim.coverage import compute_coverage
 from ..storage.sealing import canonical_json
 from ..storage.state_db import StateDB, utc_now
-from .loop_recovery import INFEASIBILITY_INTENT, LoopController, RecoveryPlan
+from .loop_recovery import INFEASIBILITY_INTENT, LoopController, RecoveryPlan, uniqueness_guidance
 from .bottleneck import Bottleneck, certified_front, phase_for, rank_bottlenecks
 from .bound_claim import build_bound_form
 from .cycle_brief import build_brief
@@ -339,7 +342,8 @@ class ArtifaxFSM:
                                   phase=phase_for(bns[0] if bns else None))
         self.ctx.update(bottlenecks=[b.to_dict() for b in bns], dedup_hits=0, exclusion_cards=[], proposal=None,
                         envelope=None, parent_digest=ir.model_blake3 if ir else None, reconcile_attempts=0,
-                        cycle_progress=False, l3_notes=[], progress_before=self._progress_snapshot(ir))
+                        cycle_progress=False, l3_notes=[], progress_before=self._progress_snapshot(ir),
+                        committed_component_id=None)
         with self.db.begin_immediate() as cur:
             cur.execute("INSERT OR REPLACE INTO cycles (run_id, cycle_id, phase, bottleneck_json) VALUES (?,?,?,?)",
                         (self.run_id, nxt, self.record.phase, json.dumps([b.to_dict() for b in bns], default=str)))
@@ -412,6 +416,15 @@ class ArtifaxFSM:
         b6 = bns[0] if bns and getattr(bns[0], "intent", None) == "CERTIFY_TARGET_ATTAINABILITY" else None
         if b6 is not None and ir is not None:
             return self._attainability_proposal(ir, b6)
+        if active_ids.intersection(self.ctx.get("standard_infeasibility_conflicting_component_ids") or ()):
+            return None
+        handoff = self.ctx.get("composition_handoff") or {}
+        failure = self.ctx.get("last_failure") or {}
+        if ir is not None and (handoff.get("cycle") == self.cycle_id - 1
+                               or str(failure.get("code", "")).startswith("UNIQUENESS_FAILED:")):
+            composed = self._try_composed_definition(ir, bns)
+            if composed is not None:
+                return composed
         # (A) Zero-LLM parent-component re-certification on Linked Revisions (child re-proves via own Vault Manifest v2)
         reusable = getattr(self.inherited, "reusable_forms", None) or []
         if reusable:
@@ -804,6 +817,8 @@ class ArtifaxFSM:
                            phase=phase, directive=directive, l3_notes=self.ctx["l3_notes"],
                            shbt_context=sl.summary_text if sl is not None else None, inherited=self.inherited,
                            rejections=self.ctx.get("rejection_memory") or (), recovery=self._recovery_block(ir),
+                           composition_handoff=self.ctx.get("composition_handoff")
+                           if (self.ctx.get("composition_handoff") or {}).get("cycle") == self.cycle_id - 1 else None,
                            problem_space_block=self._ps().render_block_p(bns, max_chars=BLOCK_P_CHARS))
 
     def _recovery_block(self, ir: SystemModelIR | None) -> str:
@@ -867,6 +882,68 @@ class ArtifaxFSM:
                 consumed.update(rhs_symbols(spec.definition_expr))
         consumed.update(w.src_port for w in ir.wires if w.src_component == component.component_id)
         return outputs & consumed
+
+    def _try_composed_definition(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> HypothesisProposal | None:
+        if ir is None:
+            return None
+        needed = self._open_dependencies(open_metrics(ir, self.task))
+        sources: dict[str, list[tuple[CertifiedComponent, Any]]] = {}
+        for comp in ir.components:
+            for port in comp.ports:
+                if is_producing_port(port.role) and port.name in needed:
+                    sources.setdefault(port.name, []).append((comp, port))
+        upstream = {}
+        for name, items in sources.items():
+            if len(items) == 1:
+                comp, port = items[0]
+                lo, hi = self._output_enclosure(ir, comp, port)
+                if lo is not None and hi is not None and lo < hi:
+                    upstream[name] = (lo, hi, port.unit_expr)
+        if not upstream:
+            return None
+        attempted = self.ctx.setdefault("composed_definition_attempted", [])
+        specs = {o.objective_id: o for o in self.task.objectives} | {c.constraint_id: c for c in self.task.constraints}
+        for b in bns:
+            if not b.bottleneck_id.startswith("B1:"):
+                continue
+            spec = specs.get(b.bottleneck_id.split(":", 1)[1])
+            if spec is None:
+                continue
+            built = build_definition_sweep_form(self.task, spec.metric_port, upstream=upstream)
+            cid = definition_component_id(spec.metric_port)
+            if built is None or ir.get_component(cid) is not None:
+                continue
+            form, source = built
+            attempt = canonical_json((spec.metric_port, [(inp["name"], sources[inp["name"]][0][0].component_id, inp)
+                                     for inp in form["searched"] if inp["name"] in upstream]))
+            if attempt in attempted:
+                continue
+            attempted.append(attempt)
+            target = "PARAM_SWEEP_UNIVERSAL"
+            if preflight_form(form, target_id=target, deep=True) is not None:
+                continue
+            self.diagnostic("COMPOSED_DEFINITION_BINDING", {"component_id": cid, "source": source})
+            return HypothesisProposal(
+                target_subsystem=normalize_slug(self.task.required_subsystems[0] if self.task.required_subsystems else "core"),
+                candidate_component_id=cid, hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+                falsum_mode="MODE_B_STRUCTURED", falsum_target_id=target, fidelity_tier=2,
+                structured_target_form=form, addresses_bottleneck_id=b.bottleneck_id,
+                engineering_rationale=f"Certify the locked definition of {spec.metric_port} using its certified upstream wire.",
+            )
+        return None
+
+    def _output_enclosure(self, ir: SystemModelIR, comp: CertifiedComponent, port: Any) -> tuple[float | None, float | None]:
+        if port.domain_lo is not None and port.domain_hi is not None:
+            return port.domain_lo, port.domain_hi
+        try:
+            expr = output_expression(ir, comp.component_id, port.name)
+            if expr is not None:
+                lo, hi = reachable_interval(expr, {d.name: (d.lo, d.hi) for d in self.task.design_variables})
+                if math.isfinite(lo) and math.isfinite(hi):
+                    return lo, hi
+        except (ValueError, KeyError):
+            pass
+        return None, None
 
     def _validate_proposal(self, ir: SystemModelIR | None, bns: list[Bottleneck], *, rotated: str | None = None):
         ids = {b.bottleneck_id for b in bns}
@@ -1287,6 +1364,10 @@ class ArtifaxFSM:
         if p.hypothesis_intent == "CERTIFY_PHYSICAL_UPPER_BOUND" and self.ctx.get("bound_claim"):
             # whatever the verdict, this objective's bound was attempted: never re-propose the same claim (v1 L2 stall)
             self.ctx["bound_attempts"][self.ctx["bound_claim"]["objective_id"]] = env.verdict.value
+        uniqueness = re.search(r"\bUNIQUENESS_FAILED:[A-Z0-9_]+\b", env.reason_code or "")
+        if uniqueness:
+            code = uniqueness.group()
+            self._remember(code, f"{p.candidate_component_id}: {uniqueness_guidance(code)}")
         att = self.ctx.get("attainability_claim") if str(p.addresses_bottleneck_id or "").startswith("B6:") else None
         if att:
             self.ctx["attainability_claim"] = None
@@ -1310,7 +1391,8 @@ class ArtifaxFSM:
             self.record.notes.append(f"reason {env.reason_code}")
         if env.verdict == FalsumVerdict.INCONCLUSIVE_UNVERIFIED:
             why = (env.reason_code or "inconclusive")[:160]
-            self._remember("FALSUM_INCONCLUSIVE", f"{p.candidate_component_id}: {why}")
+            if not uniqueness:
+                self._remember("FALSUM_INCONCLUSIVE", f"{p.candidate_component_id}: {why}")
             self.ctx.setdefault("recent_inconclusive", []).append(
                 f"c{self.cycle_id}:{p.candidate_component_id}:{why}"[:220]
             )
@@ -1637,7 +1719,7 @@ class ArtifaxFSM:
 
     def _commit_and_optimize(self, out: GateOutcome, cand: CertifiedComponent) -> str:
         cir = out.candidate_ir
-        parent_ir = self.active_ir()  # before the commit: the aux/progress test compares open metrics against it
+        parent_ir = self.active_ir()
         try:
             digest = self.store.commit_candidate(cir, cycle_id=self.cycle_id, gates=[as_gate(out)],
                                                  diff_parity_passed=bool(out.l3 and out.l3.diff and out.l3.diff.passed))
@@ -1646,19 +1728,10 @@ class ArtifaxFSM:
             return "EVALUATE_TERMINATION"
         self.record.committed_digest = digest
         self.record.outcome = "COMMITTED"
-        parent_open = len(open_metrics(parent_ir, self.task)) if parent_ir is not None else \
-            len(self.task.objectives) + len(self.task.constraints)
+        self.ctx["committed_component_id"] = cand.component_id
+        parent_open = len(open_metrics(parent_ir, self.task))
         child_open = set(open_metrics(cir, self.task))
-        binds_new = len(child_open) < parent_open
-        if binds_new or out.report.supersedes_component_id or not child_open:
-            self.ctx["aux_streak"] = 0
-            self.ctx["cycle_progress"] = True
-        else:
-            # P1-5: a certified component that binds no new objective/constraint is auxiliary. It is committed (it may be
-            # a needed intermediate), but only the first two in a row count as progress for the stall breaker
-            self.ctx["aux_streak"] = int(self.ctx.get("aux_streak") or 0) + 1
-            self.ctx["cycle_progress"] = self.ctx["aux_streak"] <= 2
-            self.record.notes.append(f"auxiliary component (binds no new objective/constraint; streak {self.ctx['aux_streak']})")
+        self.ctx["cycle_progress"] = len(child_open) < parent_open or bool(out.report.supersedes_component_id) or not child_open
         if out.report.supersedes_component_id:
             self.ctx["examined_upgrades"].append(out.report.supersedes_component_id)
             ps = self._ps()
@@ -1757,6 +1830,8 @@ class ArtifaxFSM:
             # after every committed snapshot (any closure level); forced whenever a closed model has no feasible design
             self._check_infeasibility(ir, force=closure and opt is not None and not front)
         converging = closure and bool(front) and self.record.outcome == "NO_BOTTLENECK"
+        bns = self._bottlenecks(ir)
+        self._track_loop(ir, bns, self._progress_snapshot(ir))
         # one gain measure feeds the stall breaker AND the loop controller (a refuted region, a removed formulation fault or a
         # certified limit is information, so it is progress)
         ps = self._ps()
@@ -1780,10 +1855,8 @@ class ArtifaxFSM:
             cause = self._stall_cause()
             causes[cause] = int(causes.get(cause, 0)) + 1
             self.record.notes.append(f"zero-progress cycle: {cause}")
-        bns = self._bottlenecks(ir)
         cov = self._coverage(ir)
         dominating = sum(1 for b in bns if b.tier == 2)
-        self._track_loop(ir, bns, self._progress_snapshot(ir))
         st = TerminationState(task=self.task, closure_complete=closure, front=front, dominating_alerts=dominating,
                               unresolved_contradictions=self.ctx["contradictions"],
                               tier4_pending=any(b.tier == 4 for b in bns),
@@ -1895,7 +1968,35 @@ class ArtifaxFSM:
                 best[objective.objective_id] = max(values) if objective.direction == "MAXIMIZE" else -min(values)
         return {"open": sorted(open_metrics(ir, self.task)), "box_fraction": cov.get("box_fraction"),
                 "feasible_fraction": cov.get("feasible_fraction"), "hypervolume": opt.get("hypervolume") if front else None,
-                "best": best}
+                "best": best, "outputs": sorted({p.name for c in (ir.components if ir else ()) for p in c.ports
+                                                 if is_producing_port(p.role)})}
+
+    def _open_dependencies(self, open_ids: Sequence[str]) -> set[str]:
+        def symbols(expr: str | None) -> set[str]:
+            try:
+                return set(rhs_symbols(expr)) if expr else set()
+            except RhsError:
+                return set()
+
+        definitions: dict[str, set[str]] = {}
+        needed: set[str] = set()
+        for spec in (*self.task.objectives, *self.task.constraints):
+            deps = symbols(spec.definition_expr)
+            definitions.setdefault(spec.metric_port, set()).update(deps)
+            if (getattr(spec, "objective_id", None) or getattr(spec, "constraint_id", None)) in open_ids:
+                needed.add(spec.metric_port)
+                needed.update(symbols(getattr(spec, "rhs_expr", None)))
+        for eq in self.task.governing_equations:
+            for lhs, rhs in ((eq.lhs_expr, eq.rhs_expr), (eq.rhs_expr, eq.lhs_expr)):
+                name = lhs.strip()
+                if name.isidentifier():
+                    definitions.setdefault(name, set()).update(symbols(rhs))
+        pending = list(needed)
+        while pending:
+            new = definitions.get(pending.pop(), set()) - needed
+            needed.update(new)
+            pending.extend(new)
+        return needed
 
     def _track_loop(self, ir: SystemModelIR | None, bns: Sequence[Bottleneck],
                     current: Mapping[str, Any] | None = None) -> None:
@@ -1906,11 +2007,14 @@ class ArtifaxFSM:
         prop = self.record.proposal or {}
         last = self.ctx.get("last_failure") or {}
         detail = ""
+        failure_code = ""
         if int(last.get("cycle") or -1) == self.cycle_id:
+            failure_code = str(last.get("code") or "")
             syms = ", ".join(last.get("symbols") or ())
             detail = f"{last.get('code', '')}" + (f" symbols: {syms}" if syms else "") + f" {last.get('detail', '')}".rstrip()
         before = self.ctx.get("progress_before") or {}
         delta: dict[str, Any] = {}
+        bid = self._current_bottleneck()
         if current is not None and before:
             closed = sorted(set(before["open"]) - set(current["open"]))
             if closed:
@@ -1922,13 +2026,31 @@ class ArtifaxFSM:
             improved = sorted(k for k, v in current["best"].items() if k not in before["best"] or v > before["best"][k])
             if improved:
                 delta["objectives"] = improved
+        handoff = None
+        component_id = self.ctx.get("committed_component_id")
+        if outcome == "COMMITTED" and ir is not None and component_id and "outputs" in before and current and current["open"]:
+            comp = ir.get_component(component_id)
+            plan = self.loop.plan
+            decomposing = plan is not None and plan.pivot == "DECOMPOSE" and plan.bottleneck_id == bid
+            relevant = set() if decomposing else self._open_dependencies(current["open"])
+            if comp is not None:
+                ports = [p for p in comp.ports if is_producing_port(p.role) and p.name not in before["outputs"]
+                         and (decomposing or p.name in relevant)]
+                if ports:
+                    handoff = {"cycle": self.cycle_id, "bottleneck": bid, "component": comp.component_id,
+                               "outputs": [{"name": p.name, "unit": p.unit_expr, "lo": lo, "hi": hi}
+                                           for p in ports for lo, hi in (self._output_enclosure(ir, comp, p),)]}
         signal, plan = self.loop.record(
-            cycle=self.cycle_id, bottleneck_id=str(prop.get("bottleneck") or self.record.top_bottleneck or "-"),
+            cycle=self.cycle_id, bottleneck_id=bid,
             action=str(prop.get("intent") or ("TEST_GLOBAL_INFEASIBILITY" if outcome.startswith("INFEASIBILITY_") else "NONE")),
             mode=str(prop.get("mode") or "NONE"), outcome=outcome, detail=detail.strip(),
             progress=bool(delta) or outcome == "UPPER_BOUND_CERTIFIED",
             progress_delta=delta, target=str(prop.get("target_id") or ""), graph_key=self._graph_key(ir),
+            intermediate=handoff is not None, failure_code=failure_code,
             open_bottlenecks=[b.bottleneck_id for b in bns if b.tier <= 4], has_constraints=bool(self.task.constraints))
+        if handoff and self.loop.history[-1]["intermediate_progress"]:
+            self.ctx["composition_handoff"] = handoff
+            self.ctx["cycle_progress"] = True
         if signal is None or plan is None:
             return
         if signal.kind != "GATE_REJECTION":   # a first gate rejection is remediated at once; it is not yet a loop

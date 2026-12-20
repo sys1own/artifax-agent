@@ -173,11 +173,22 @@ def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Map
                 bottlenecks: Sequence[Bottleneck], refutations: Sequence[RefutationEntry], phase: str, directive: str,
                 l3_notes: Iterable[str] = (), shbt_context: str | None = None,
                 inherited: Any = None, rejections: Sequence[str] = (), recovery: str = "",
+                composition_handoff: Mapping[str, Any] | None = None,
                 problem_space_block: str = "") -> CycleBrief:
     a = block_a(task)
     if estimate_tokens(a) > BLOCK_CAPS["A"]:
         raise ConfigError("PINNED_SPINE_OVER_CAP", "the locked TaskSpec spine exceeds its 1,200-token pinned block")
     b_text = block_b(ir, front)
+    if composition_handoff:
+        handoff = composition_handoff
+        ports = []
+        for p in handoff["outputs"]:
+            domain = (f"[{p['lo']:.6g}, {p['hi']:.6g}]" if p["lo"] is not None and p["hi"] is not None
+                      else "within the component's certified input domain")
+            ports.append(f"{p['name']} ({p['unit']}, certified domain {domain})")
+        b_text = ("NEWLY CERTIFIED INTERMEDIATE: " + handoff["component"] + ": " + "; ".join(ports)
+                  + "\nWire this newly certified intermediate output directly as an input to close the open bottleneck "
+                  + handoff["bottleneck"] + " in Layer +1; do NOT re-derive it.\n" + b_text)
     d_text = block_d(refutations)
     if inherited is not None:
         extra_b: list[str] = []

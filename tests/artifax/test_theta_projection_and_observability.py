@@ -140,6 +140,19 @@ def test_factor_power_differences_and_closed_form_constraint_fastpath() -> None:
         assert preflight_form(form, target_id="PARAM_SWEEP_UNIVERSAL", deep=True) is None
 
 
+def test_inlined_correlated_power_difference_keeps_denominator_positive() -> None:
+    task = _shaft_task()
+    task = task.model_copy(update={"governing_equations": (
+        task.governing_equations[1].model_copy(update={"rhs_expr":
+            "2*T_load*L/(G*pi*((r_o + L*kappa)^4 - r_o^4))"}),
+    )})
+    built = build_definition_sweep_form(task, "theta")
+    assert built is not None
+    form, _ = built
+    assert "L * kappa" in form["formulas"][0]["expr"]
+    assert preflight_form(form, target_id="PARAM_SWEEP_UNIVERSAL", deep=True) is None
+
+
 def test_mode_a_budget_defaults_and_cooldown() -> None:
     lim = BudgetLimits()
     assert lim.max_tokens_per_cycle >= 90_000

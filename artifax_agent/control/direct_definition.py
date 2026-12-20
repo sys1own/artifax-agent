@@ -16,9 +16,12 @@ from __future__ import annotations
 import itertools
 import math
 import re
-from typing import Any
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from typing import Any, Mapping
 
-from ..composition.rhs_expr import RhsError, eval_rhs_ast, rhs_ast, rhs_symbols
+from hypo_verify.ir.expr_ast import Binary, Expr, render_expr
+
+from ..composition.rhs_expr import RhsError, eval_rhs_ast, parse_rhs, rhs_ast, rhs_symbols
 from .implicit_binding import _inline
 
 __all__ = ["build_definition_sweep_form", "definition_component_id", "definition_of"]
@@ -81,7 +84,44 @@ def factor_power_differences(expr: str) -> str:
     return out
 
 
-def build_definition_sweep_form(task: Any, symbol: str) -> tuple[dict[str, Any], str] | None:
+def _factor_correlated_power_differences(expr: str) -> str:
+    def factor(node: Expr) -> Expr:
+        if node.kind == "binary":
+            a, b = node.lhs, node.rhs
+            if (node.op == "sub" and getattr(a, "op", None) == getattr(b, "op", None) == "pow"
+                    and a.rhs == b.rhs and getattr(a.rhs, "kind", None) == "const"
+                    and int(a.rhs.den) == 1 and int(a.rhs.num) in (2, 4)):
+                gap = None
+                if getattr(b.lhs, "op", None) == "sub" and b.lhs.lhs == a.lhs:
+                    gap = b.lhs.rhs
+                elif getattr(a.lhs, "op", None) == "add":
+                    if a.lhs.lhs == b.lhs:
+                        gap = a.lhs.rhs
+                    elif a.lhs.rhs == b.lhs:
+                        gap = a.lhs.lhs
+                if gap is not None:
+                    x, y = factor(a.lhs), factor(b.lhs)
+                    product = Binary(op="mul", lhs=factor(gap), rhs=Binary(op="add", lhs=x, rhs=y))
+                    if int(a.rhs.num) == 4:
+                        squares = Binary(op="add", lhs=a.model_copy(update={"lhs": x, "rhs": a.rhs.model_copy(update={"num": "2"})}),
+                                         rhs=b.model_copy(update={"lhs": y, "rhs": b.rhs.model_copy(update={"num": "2"})}))
+                        product = Binary(op="mul", lhs=product, rhs=squares)
+                    return product
+            return node.model_copy(update={"lhs": factor(a), "rhs": factor(b)})
+        if node.kind == "unary":
+            return node.model_copy(update={"arg": factor(node.arg)})
+        if node.kind == "call":
+            return node.model_copy(update={"args": tuple(factor(arg) for arg in node.args)})
+        return node
+
+    original = parse_rhs(expr)
+    factored = factor(original)
+    return expr if original == factored else render_expr(factored)
+
+
+def build_definition_sweep_form(task: Any, symbol: str, *,
+                                upstream: Mapping[str, tuple[float, float, str]] | None = None
+                                ) -> tuple[dict[str, Any], str] | None:
     """`(sweep form, source id)` certifying `symbol <= bound` over the locked box from the symbol's locked definition."""
     defs = _definitions(task)
     if symbol not in defs:
@@ -89,15 +129,19 @@ def build_definition_sweep_form(task: Any, symbol: str) -> tuple[dict[str, Any],
     expr, unit, source = defs[symbol]
     if _has_unrepresentable_literal(expr):
         return None
-    dvs = {d.name: d for d in task.design_variables}
+    dvs = {d.name: (d.lo, d.hi, d.unit_expr) for d in task.design_variables}
     consts = {n: (float(v[0]), str(v[1])) for n, v in task.global_constants.items()}
-    keep = set(dvs) | set(consts)
+    upstream = {n: box for n, box in (upstream or {}).items()
+                if n not in dvs and n not in consts and n != symbol}
+    sweep_box = {**dvs, **upstream}
+    keep = set(sweep_box) | set(consts)
     other = {s: e for s, (e, _u, _id) in defs.items() if s != symbol}
     text = _inline(expr, other, keep)
     if text is None:
         return None
     text = factor_power_differences(text)
     try:
+        text = _factor_correlated_power_differences(text)
         syms = rhs_symbols(text)
         ast = rhs_ast(text)
     except RhsError:
@@ -105,11 +149,11 @@ def build_definition_sweep_form(task: Any, symbol: str) -> tuple[dict[str, Any],
     if not (syms - set(_BUILTINS)) <= keep:
         return None
     syms = syms - set(_BUILTINS)
-    searched = sorted(s for s in syms if s in dvs)
-    if not searched:
+    searched = sorted(s for s in syms if s in sweep_box)
+    if not searched or (upstream and not syms.intersection(upstream)):
         return None  # a point law (every input pinned) has no swept input: nothing for a universal sweep claim to quantify
     base_env = {**_BUILTINS, **{n: consts[n][0] for n in syms if n in consts}}
-    axes = [[dvs[n].lo, 0.5 * (dvs[n].lo + dvs[n].hi), dvs[n].hi] for n in searched]
+    axes = [[lo, 0.5 * (lo + hi), hi] for lo, hi, _ in (sweep_box[n] for n in searched)]
     vals: list[float] = []
     for combo in itertools.islice(itertools.product(*axes), 729):
         v = eval_rhs_ast(ast, {**base_env, **dict(zip(searched, combo))})
@@ -122,15 +166,22 @@ def build_definition_sweep_form(task: Any, symbol: str) -> tuple[dict[str, Any],
     bound_s = f"{bound:.6g}"
     if float(bound_s) < hi_val:
         bound_s = f"{bound * 1.05:.6g}"
-    rng = ", ".join(f"{n} in [{dvs[n].lo:.12g}, {dvs[n].hi:.12g}] {dvs[n].unit_expr}" for n in searched)
+    def endpoint(value: float, *, upper: bool) -> str:
+        decimal = Decimal.from_float(value)
+        return str(decimal.quantize(Decimal(1).scaleb(decimal.adjusted() - 11),
+                                    rounding=ROUND_CEILING if upper else ROUND_FLOOR))
+
+    ranges = [{"name": n, "unit": unit, "low": endpoint(lo, upper=False) if n in upstream else f"{lo:.12g}",
+               "high": endpoint(hi, upper=True) if n in upstream else f"{hi:.12g}"}
+              for n in searched for lo, hi, unit in (sweep_box[n],)]
+    rng = ", ".join(f"{r['name']} in [{r['low']}, {r['high']}] {r['unit']}" for r in ranges)
     form = {
         "schema_version": "invar.form.sweep.v1",
         "scientific_domain": "PHYSICS_THERMO",
         "problem_summary": f"Locked definition of {symbol} ({source})",
         "quantifier": "forall_domain",
         "parameters": [{"name": n, "unit": consts[n][1], "value": f"{consts[n][0]:.12g}"} for n in sorted(syms) if n in consts],
-        "searched": [{"name": n, "unit": dvs[n].unit_expr, "low": f"{dvs[n].lo:.12g}", "high": f"{dvs[n].hi:.12g}"}
-                     for n in searched],
+        "searched": ranges,
         "formulas": [{"name": symbol, "unit": unit, "expr": text}],
         "extrema": [],
         "conditions": [{"lhs": symbol, "op": "<=", "rhs": bound_s}],

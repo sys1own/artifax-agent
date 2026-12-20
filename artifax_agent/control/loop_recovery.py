@@ -32,6 +32,7 @@ CLASS_REPEATS = 2          # the same failure class this many times inside the w
 FIXATION_CYCLES = 2        # consecutive non-progress cycles on one bottleneck
 ROTATION_CYCLES = 2        # cycles a rotated-away bottleneck stays deprioritised
 MAX_RUNG = 4
+INTERMEDIATE_COMMIT_CAP = 2
 INFEASIBILITY_INTENT = "TEST_GLOBAL_INFEASIBILITY"
 
 # outcomes that mean "the verifier-facing form never compiled / was never verified": a formulation loop, not physics
@@ -46,7 +47,16 @@ def failure_class(outcome: str) -> str:
 
 
 def is_projection_failure(cls: str) -> bool:
-    return cls in _PROJECTION_CLASSES or cls.startswith("REJECTED_L1_")
+    return cls in _PROJECTION_CLASSES or cls.startswith(("REJECTED_L1_", "UNIQUENESS_FAILED:"))
+
+
+def uniqueness_guidance(code: str) -> str:
+    if code == "UNIQUENESS_FAILED:UNRESOLVED_PRIOR_RELATION":
+        return ("The canonical law matches an archived model but its claim/domain relation is unproven. Do not rename or "
+                "re-bound the same law. Reuse the certified output or prove a distinct downstream relation over an actual "
+                "upstream input and its certified box.")
+    return ("The claim did not pass Vault uniqueness. Reuse the certified law if applicable; otherwise certify a "
+            "physically distinct relation or a justified refinement. Renaming symbols is not a repair.")
 
 
 @dataclass(frozen=True)
@@ -111,7 +121,7 @@ class LoopController:
 
     def __post_init__(self) -> None:
         for k, v in (("history", []), ("cooldown", {}), ("deprioritized", {}), ("escalation", {}), ("applied", []),
-                     ("plan", None), ("halt", None)):
+                     ("plan", None), ("halt", None), ("consecutive_intermediate_commits", 0)):
             self.state.setdefault(k, v)
 
     # ------------------------------------------------------------------------------------------------ queries
@@ -173,14 +183,24 @@ class LoopController:
     def record(self, *, cycle: int, bottleneck_id: str | None, action: str, mode: str, outcome: str, detail: str,
                progress: bool, graph_key: Sequence[Any], open_bottlenecks: Sequence[str],
                has_constraints: bool = True, progress_delta: Mapping[str, Any] | None = None,
-               target: str = "") -> tuple[LoopSignal | None, RecoveryPlan | None]:
+               target: str = "", intermediate: bool = False, failure_code: str = "") -> tuple[LoopSignal | None, RecoveryPlan | None]:
         """Append one finished cycle and, when it shows a non-progress pattern, return the signal and the next recovery plan
         (also stored, so the next cycle's brief and ranking apply it). A progress cycle clears the escalation of its own
         bottleneck and any consumed plan."""
         bn = bottleneck_id or "-"
-        rec = {"cycle": cycle, "bn": bn, "action": action or "NONE", "mode": mode or "NONE", "outcome": failure_class(outcome),
-               "target": target, "fp": " ".join(str(detail or "").split())[:200], "progress": bool(progress),
-               "model_progress_delta": dict(progress_delta or {})}
+        delta = dict(progress_delta or {})
+        top_level = any(k in delta for k in ("closed", "box_fraction", "feasible_fraction", "hypervolume"))
+        count = int(self.state["consecutive_intermediate_commits"])
+        if top_level:
+            count = 0
+        elif outcome == "COMMITTED" and intermediate:
+            count = min(count + 1, INTERMEDIATE_COMMIT_CAP + 1)
+        self.state["consecutive_intermediate_commits"] = count
+        credited = outcome == "COMMITTED" and intermediate and 0 < count <= INTERMEDIATE_COMMIT_CAP
+        cls = failure_code if failure_code.startswith("UNIQUENESS_FAILED:") else failure_class(outcome)
+        rec = {"cycle": cycle, "bn": bn, "action": action or "NONE", "mode": mode or "NONE", "outcome": cls,
+               "target": target, "fp": " ".join(str(detail or "").split())[:200], "progress": bool(progress or credited),
+               "intermediate_progress": credited, "model_progress_delta": delta}
         hist = self.state["history"]
         hist.append(rec)
         del hist[:-HISTORY_CAP]
@@ -188,6 +208,8 @@ class LoopController:
         if progress:
             self.state["escalation"].pop(bn, None)
             self.state["deprioritized"].pop(bn, None)
+            return None, None
+        if credited:
             return None, None
         signal = self._detect(rec, bn)
         if signal is None:
@@ -230,7 +252,7 @@ class LoopController:
         same = [h for h in window if not h["progress"] and h["outcome"] == cls]
         if len(same) >= CLASS_REPEATS:
             return LoopSignal("FAILURE_CLASS", bn, cls, tuple(h["cycle"] for h in same))
-        if cls.startswith("REJECTED_L1_"):
+        if cls.startswith(("REJECTED_L1_", "UNIQUENESS_FAILED:")):
             # a deterministic gate rejection names its exact offender: the very next cycle gets that diagnostic (rung 1)
             # instead of waiting for the failure to repeat
             return LoopSignal("GATE_REJECTION", bn, cls, (rec["cycle"],))
@@ -308,4 +330,6 @@ class LoopController:
                     f"may supply the ports {plan.bottleneck_id} needs). {plan.bottleneck_id} returns afterwards. " + valid)
         else:
             body = "All recovery rungs are spent."
+        if plan.failure_class.startswith("UNIQUENESS_FAILED:"):
+            body = uniqueness_guidance(plan.failure_class) + " " + (valid if plan.pivot == "REMEDIATE" else body)
         return "\n".join([head, why, body])
