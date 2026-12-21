@@ -383,6 +383,7 @@
     physicsProfile: 'standard',
     plannerOn: localStorage.getItem('artifax.planner') === '1',
     plannerMessages: [],
+    activePlanSession: null,
     pendingDraft: null,
     pendingDraftText: null,
     inspectorId: null,
@@ -790,10 +791,15 @@
     }
   }
 
+  function clearActivePlanSession() {
+    state.activePlanSession = null;
+  }
+
   function setTag(projectId) {
     if (state.taggedId !== projectId) {
       state.plannerMessages = [];
       state.pendingDraft = null;
+      clearActivePlanSession();
     }
     state.taggedId = projectId;
     if (projectId) sessionStorage.setItem('artifax.tag', projectId);
@@ -859,7 +865,9 @@
       }
     });
 
-    if (eff === 'ask') {
+    if (state.activePlanSession && state.activePlanSession.taggedProjectId === state.taggedId) {
+      $('intent-hint').textContent = 'Continuing linked-revision planning session (use Cancel plan or a /command to exit).';
+    } else if (eff === 'ask') {
       $('intent-hint').textContent = 'Ask is read-only. To change the design, use Iterate.';
     } else if (eff === 'iterate') {
       $('intent-hint').textContent = 'Creates a Linked Revision child project (parent untouched).';
@@ -882,7 +890,11 @@
     var blockers = (state.config && state.config.blockers) || [];
     var hasRunBlocker = blockers.length > 0;
     var eff = effectiveIntent();
-    if (state.plannerOn) {
+    var isSlash = stripProjectTag(val).startsWith('/');
+    if (state.activePlanSession && !isSlash) {
+      sendBtn.textContent = 'Reply to Plan';
+      sendBtn.disabled = !state.online || hasRunBlocker;
+    } else if (state.plannerOn) {
       sendBtn.textContent = 'Plan';
       sendBtn.disabled = !state.online || hasRunBlocker;
     } else if (!state.taggedId) {
@@ -896,7 +908,6 @@
       sendBtn.disabled = !state.online || hasRunBlocker;
     } else {
       sendBtn.textContent = 'Ask';
-      var isSlash = stripProjectTag(val).startsWith('/');
       sendBtn.disabled = !state.online || (!isSlash && hasRunBlocker);
     }
   }
@@ -1279,12 +1290,15 @@
     return true;
   }
 
-  function plannerRequestBody(draftText, autoComplete, clarificationState) {
+  function plannerRequestBody(draftText, autoComplete, clarificationState, sessionOverride) {
+    var sess = sessionOverride || state.activePlanSession;
+    var taggedId = sess ? sess.taggedProjectId : state.taggedId;
+    var reqMode = (sess && sess.mode) ? sess.mode : (taggedId ? 'iterate' : 'draft');
     return {
-      mode: 'draft',
+      mode: reqMode,
       draft: draftText,
       messages: state.plannerMessages.slice(-12),
-      tagged_project_id: state.taggedId,
+      tagged_project_id: taggedId,
       physics_profile: state.physicsProfile,
       budget_preset: state.budgetPreset,
       budget_custom: state.budgetPreset === 'custom' ? buildBudgetBody() : null,
@@ -1415,6 +1429,8 @@
     var answerText = answers.length ? formatClarificationAnswers(answers) : '';
     var autoBtn = card.querySelector('.auto-fill-btn');
     var continueBtn = card.querySelector('.clarify-continue-btn');
+    var cancelBtn = card.querySelector('.clarify-cancel-btn');
+    var cardSession = card._planSession || state.activePlanSession;
     if (!autoComplete && !answers.length) {
       showClarifyNotice(card, 'Select at least one answer or enter a custom answer before continuing.');
       return;
@@ -1424,29 +1440,38 @@
     card.querySelectorAll('.clarify-notice').forEach(function (n) { n.hidden = true; });
     if (autoComplete && autoBtn) autoBtn.textContent = 'Resolving specs…';
     setClarifyStatus(card, autoComplete ? 'Resolving specs…' : 'Submitting answers…');
-    var draftText = autoComplete ? (originalPlannerGoal() || answerText) : answerText;
+    var origGoal = (cardSession && cardSession.originalPrompt) || originalPlannerGoal();
+    var draftText = autoComplete ? (origGoal || answerText) : answerText;
     var clarificationState = clarificationStateFromCard(card, answers);
     try {
       var resp = await api('/api/v1/planner/plan', {
         method: 'POST',
-        body: plannerRequestBody(draftText, autoComplete, clarificationState)
+        body: plannerRequestBody(draftText, autoComplete, clarificationState, cardSession)
       });
       updatePlannerChip(resp.usage);
       state.plannerMessages.push({ role: 'assistant', text: resp.message_md || '' });
       var ready = !!(resp.proposal && resp.proposal.ready && resp.proposal.task_spec_draft);
       if (!autoComplete) {
-        renderPlannerResponse(resp, clarificationState);
+        renderPlannerResponse(resp, clarificationState, cardSession);
         return;
       }
       if (ready) {
-        if (autoBtn) autoBtn.textContent = 'Launching run…';
-        setClarifyStatus(card, 'Launching run…');
+        var revParentId = resp.tagged_project_id || (resp.proposal && resp.proposal.refines_project_id) ||
+          (cardSession && cardSession.taggedProjectId) || state.taggedId || null;
+        var isRevision = resp.target_action === 'revision' || !!revParentId;
+        if (autoBtn) {
+          if (isRevision) autoBtn.textContent = 'Launching revision…';
+          else autoBtn.textContent = 'Launching run…';
+        }
+        setClarifyStatus(card, isRevision ? 'Launching revision…' : 'Launching run…');
+        clearActivePlanSession();
+        updateComposerState();
         renderAutoCompletedPlan(resp);
-        await runFromProposal(resp.proposal, true);
+        await runFromProposal(resp.proposal, true, revParentId);
         if (autoBtn) autoBtn.textContent = 'Auto-fill & Run';
         var launchedStatus = card.querySelector('.clarify-status');
         if (launchedStatus) launchedStatus.classList.add('complete');
-        setClarifyStatus(card, 'Run launched');
+        setClarifyStatus(card, isRevision ? 'Revision launched' : 'Run launched');
         return;
       }
       throw new Error(autoFailureText(resp, null));
@@ -1457,12 +1482,13 @@
         autoBtn.disabled = !!runPreflightBlockerText();
       }
       if (continueBtn) continueBtn.disabled = false;
+      if (cancelBtn) cancelBtn.disabled = false;
       setClarifyStatus(card, '');
       showClarifyNotice(card, autoComplete ? autoFailureText(null, err) : (err.message || String(err)));
     }
   }
 
-  function renderPlannerResponse(resp, clarificationState) {
+  function renderPlannerResponse(resp, clarificationState, priorSession) {
     updatePlannerChip(resp.usage);
     var meta = '$' + Number((resp.usage && resp.usage.cost_usd) || 0).toFixed(4) + ' · today $' + Number((resp.usage && resp.usage.day_spent_usd) || 0).toFixed(2);
     var card = addMessage('assistant', resp.message_md || '', {
@@ -1472,9 +1498,29 @@
       extraClass: 'planner-card'
     });
 
-    if (resp.kind === 'clarify' && resp.questions && resp.questions.length) {
-      card._clarificationState = clarificationState;
-      resp.questions.forEach(function (q) {
+    var resolvedTaggedId = resp.tagged_project_id || (resp.proposal && resp.proposal.refines_project_id) ||
+      (priorSession && priorSession.taggedProjectId) || state.taggedId || null;
+    var targetAction = resp.target_action || (resolvedTaggedId ? 'revision' : 'new_run');
+
+    if (resp.kind === 'clarify') {
+      var questions = Array.isArray(resp.questions) ? resp.questions : [];
+      card._clarificationState = clarificationState || { questions: [], answers: [] };
+      var sessionObj = {
+        mode: resolvedTaggedId ? 'iterate' : 'draft',
+        taggedProjectId: resolvedTaggedId,
+        targetAction: targetAction,
+        history: state.plannerMessages.slice(-12),
+        pendingQuestions: questions,
+        clarificationState: card._clarificationState,
+        originalPrompt: (priorSession && priorSession.originalPrompt) || originalPlannerGoal(),
+        round: ((priorSession && priorSession.round) || 0) + 1,
+        card: card
+      };
+      card._planSession = sessionObj;
+      state.activePlanSession = sessionObj;
+      updateComposerState();
+
+      questions.forEach(function (q) {
         var qb = document.createElement('div');
         qb.className = 'proposal-box clarify-question';
         qb.setAttribute('data-question-id', q.id || '');
@@ -1522,11 +1568,14 @@
 
       var clarifyActions = document.createElement('div');
       clarifyActions.className = 'proposal-actions clarify-actions';
-      var continueBtn = document.createElement('button');
-      continueBtn.type = 'button';
-      continueBtn.className = 'clarify-continue-btn';
-      continueBtn.textContent = resp.questions.length > 1 ? 'Submit Answers' : 'Continue';
-      continueBtn.addEventListener('click', function () { submitClarification(card, false); });
+      if (questions.length) {
+        var continueBtn = document.createElement('button');
+        continueBtn.type = 'button';
+        continueBtn.className = 'clarify-continue-btn';
+        continueBtn.textContent = questions.length > 1 ? 'Submit Answers' : 'Continue';
+        continueBtn.addEventListener('click', function () { submitClarification(card, false); });
+        clarifyActions.appendChild(continueBtn);
+      }
       var autoBtn = document.createElement('button');
       autoBtn.type = 'button';
       autoBtn.className = 'auto-fill-btn';
@@ -1540,8 +1589,24 @@
         autoBtn.title = runDisabledTitle('Run disabled by server preflight', preflightReason);
       }
       autoBtn.addEventListener('click', function () { submitClarification(card, true); });
-      clarifyActions.appendChild(continueBtn);
       clarifyActions.appendChild(autoBtn);
+
+      var cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'small clarify-cancel-btn';
+      cancelBtn.textContent = 'Cancel plan';
+      cancelBtn.addEventListener('click', function () {
+        if (state.activePlanSession && state.activePlanSession.card === card) {
+          clearActivePlanSession();
+        } else {
+          clearActivePlanSession();
+        }
+        setClarifyLocked(card, true);
+        setClarifyStatus(card, 'Plan cancelled');
+        updateComposerState();
+      });
+      clarifyActions.appendChild(cancelBtn);
+
       var status = document.createElement('div');
       status.className = 'clarify-status';
       status.hidden = true;
@@ -1557,7 +1622,10 @@
     }
 
     if (resp.kind === 'directive' && resp.proposal) {
+      clearActivePlanSession();
+      updateComposerState();
       var prop = resp.proposal;
+      var isRevisionProposal = targetAction === 'revision' || !!resolvedTaggedId;
       var grid = document.createElement('div');
       grid.className = 'proposal-grid';
 
@@ -1602,7 +1670,7 @@
       var runBtn = document.createElement('button');
       runBtn.type = 'button';
       runBtn.className = 'primary';
-      runBtn.textContent = 'Run Directive';
+      runBtn.textContent = isRevisionProposal ? 'Run Linked Revision' : 'Run Directive';
       var hardErrs = (prop.draft_errors || []);
       if (!prop.task_spec_draft && hardErrs.length) {
         // P2-2: no valid executable draft and hard lint errors: refuse a blind prose run until repaired or confirmed
@@ -1620,6 +1688,7 @@
         }
       }
       runBtn.addEventListener('click', function () {
+        if (isRevisionProposal && resolvedTaggedId) prop._targetParentId = resolvedTaggedId;
         runFromProposal(prop);
       });
       acts.appendChild(applyBtn);
@@ -1683,7 +1752,7 @@
     });
   })();
 
-  async function runFromProposal(prop, throwOnError) {
+  async function runFromProposal(prop, throwOnError, parentIdOverride) {
     if (state.startInFlight) {
       showToast('A run is already being started.', 'warn');
       if (throwOnError) throw new Error('A run is already being started.');
@@ -1698,13 +1767,15 @@
       physics_profile: prop.recommended_physics_profile || state.physicsProfile,
       budget: buildBudgetBody()
     };
+    var parentId = parentIdOverride || prop._targetParentId || prop.refines_project_id || state.taggedId || null;
     try {
-      if (state.taggedId) {
+      if (parentId) {
         payload.intent = 'iterate';
-        var rev = await api('/api/v1/projects/' + encodeURIComponent(state.taggedId) + '/revisions', {
+        var rev = await api('/api/v1/projects/' + encodeURIComponent(parentId) + '/revisions', {
           method: 'POST',
           body: payload
         });
+        clearActivePlanSession();
         addMessage('system', 'Revision of ' + rev.parent_project_id + ' started -> ' + rev.child_project_id);
         await refreshProjects();
         setTag(rev.child_project_id);
@@ -1712,6 +1783,7 @@
         startStream(rev.child_project_id);
       } else {
         var proj = await startNewProject(prop.summary.task_id_hint, payload.physics_profile, payload);
+        clearActivePlanSession();
         await refreshProjects();
         setTag(proj.project_id);
         ensureRunCard(proj.project_id);
@@ -1793,19 +1865,61 @@
     var text = stripProjectTag(rawText);
     var eff = effectiveIntent();
 
+    // Slash commands always escape any active clarification session so users are never trapped.
+    if (text.startsWith('/') && state.taggedId) {
+      clearActivePlanSession();
+      addMessage('user', text);
+      $('directive').value = '';
+      updateComposerState();
+      await handleSlashCommand(state.taggedId, text);
+      return;
+    }
+
+    // Sticky clarification session continuity: free-text replies in the composer continue the active plan session
+    // instead of falling through to the stateless @project:<id> Auto/Ask classifier.
+    if (state.activePlanSession) {
+      if (!text) return;
+      var sess = state.activePlanSession;
+      addMessage('user', text);
+      $('directive').value = '';
+      updateComposerState();
+      state.plannerMessages.push({ role: 'user', text: text });
+      var cState = sess.clarificationState || null;
+      if (sess.card && sess.pendingQuestions && sess.pendingQuestions.length === 1) {
+        var onlyQ = sess.pendingQuestions[0];
+        cState = clarificationStateFromCard(sess.card, [{
+          id: onlyQ.id || 'q1',
+          question: onlyQ.question || 'Answer',
+          answer: text
+        }]);
+      }
+      try {
+        var contResp = await api('/api/v1/planner/plan', {
+          method: 'POST',
+          body: plannerRequestBody(text, false, cState, sess)
+        });
+        state.plannerMessages.push({ role: 'assistant', text: contResp.message_md || '' });
+        renderPlannerResponse(contResp, cState, sess);
+      } catch (err) {
+        addMessage('error', err.message);
+      }
+      return;
+    }
+
     if (state.plannerOn) {
       if (!text) return;
       addMessage('user', text);
       $('directive').value = '';
       updateComposerState();
       state.plannerMessages.push({ role: 'user', text: text });
+      var planMode = state.taggedId ? 'iterate' : 'draft';
       try {
         var resp = await api('/api/v1/planner/plan', {
           method: 'POST',
           body: {
-            mode: 'draft',
+            mode: planMode,
             draft: text,
-            messages: state.plannerMessages.slice(-6),
+            messages: state.plannerMessages.slice(-12),
             tagged_project_id: state.taggedId,
             physics_profile: state.physicsProfile,
             budget_preset: state.budgetPreset,

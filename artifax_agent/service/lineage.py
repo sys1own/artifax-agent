@@ -156,10 +156,33 @@ def build_inherited_context(
         if include_model and best_point.get("design"):
             design_hints = {str(k): float(v) for k, v in sorted(best_point["design"].items())}
 
+        infeasibility_mus: list[str] = []
+        if str(row["terminal_verdict"] or "") == "DEFINITIVE_INFEASIBILITY_CERTIFIED":
+            try:
+                drows = db.query(
+                    "SELECT payload_json FROM diagnostics WHERE run_id=? AND kind LIKE '%INFEAS%' ORDER BY id DESC LIMIT 3",
+                    (rid,),
+                )
+                for dr in drows:
+                    dp = json.loads(dr["payload_json"] or "{}")
+                    mus = dp.get("mus") or dp.get("mus_core") or []
+                    if isinstance(mus, list) and mus:
+                        infeasibility_mus = [str(x) for x in mus[:12]]
+                        break
+            except Exception:
+                pass
+
+        pareto_anchors: list[dict[str, Any]] = []
+        if front_rows:
+            pareto_anchors = front_rows[:5]
+
         model_summary: dict[str, Any] = {}
         if include_model:
+            from ..schemas.system_ir import SlotRole
+
             model_summary = {
                 "regime": task.physical_regime[:400],
+                "physics_profile": task.physics_profile,
                 "subsystems": list(task.required_subsystems),
                 "design_variables": [
                     {
@@ -178,6 +201,7 @@ def build_inherited_context(
                         "direction": o.direction,
                         "unit": o.unit_expr,
                         "target": o.target_value,
+                        "definition_expr": o.definition_expr,
                         "last_value": (best_point.get("objectives") or {}).get(o.objective_id),
                     }
                     for o in task.objectives
@@ -188,10 +212,21 @@ def build_inherited_context(
                         "metric": c.metric_port,
                         "cmp": c.comparator,
                         "rhs": c.rhs_label(),
+                        "rhs_expr": c.rhs_expr,
+                        "definition_expr": c.definition_expr,
                         "unit": c.unit_expr,
                         "last_margin": (best_point.get("slacks") or {}).get(c.constraint_id),
                     }
                     for c in task.constraints
+                ],
+                "governing_equations": [
+                    {
+                        "id": eq.equation_id,
+                        "lhs": eq.lhs_expr,
+                        "rhs": eq.rhs_expr,
+                        "unit": eq.unit_expr,
+                    }
+                    for eq in getattr(task, "governing_equations", ())
                 ],
                 "constants": [
                     {"name": n, "value": float(v[0]), "unit": str(v[1])}
@@ -204,12 +239,24 @@ def build_inherited_context(
                             "subsystem": c.subsystem_tag,
                             "fidelity_tier": int(c.fidelity_tier),
                             "certified": True,
+                            "inputs": [
+                                {"name": p.name, "unit": p.unit_expr, "lo": p.domain_lo, "hi": p.domain_hi}
+                                for p in c.ports
+                                if p.role == SlotRole.INPUT_PORT
+                            ],
+                            "outputs": [
+                                {"name": p.name, "unit": p.unit_expr, "lo": p.domain_lo, "hi": p.domain_hi}
+                                for p in c.ports
+                                if p.role == SlotRole.OUTPUT_PORT
+                            ],
                         }
                         for c in ir.components[:12]
                     ]
                     if ir is not None
                     else []
                 ),
+                "pareto_anchors": pareto_anchors,
+                "infeasibility_mus": infeasibility_mus,
             }
 
         refutations: list[dict[str, Any]] = []

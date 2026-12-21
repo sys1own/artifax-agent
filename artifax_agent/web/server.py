@@ -854,11 +854,19 @@ def create_app(
 
         # Step 5: Dry-run TaskSpecDraft if provided
         task_spec_raw = None
-        if body.directive_mode == "task_spec_draft":
-            assert body.task_spec_draft is not None
+        effective_mode = body.directive_mode
+        if body.task_spec_draft is not None:
+            effective_mode = "task_spec_draft"
             try:
+                from ..service.lifecycle import PROFILE_MAP
+
                 tsd = TaskSpecDraft.model_validate(body.task_spec_draft)
-                pre = run_engine_preflight(tsd, combined_goal)
+                pre = run_engine_preflight(
+                    tsd,
+                    clipped_dir or combined_goal,
+                    profile=PROFILE_MAP.get(body.physics_profile, "STANDARD"),
+                    placeholders=False,
+                )
                 if pre.blocks:
                     raise ConfigError(pre.blocks[0].code, pre.blocks[0].detail[:240])
                 task_spec_raw = pre.draft.model_dump(mode="json")
@@ -875,14 +883,14 @@ def create_app(
             "run_id": inherited_ctx.parent_header.run_id,
             "linked_utc": utc_now(),
         }
-        parent_meta = store.read_meta(parent_ws, project_id=parent_id)
+        parent_meta = store.read_meta(parent_ws, project_id=parent_id, write_if_missing=False)
         child_display = body.display_name or f"{parent_meta.get('display_name', parent_id)[:60]} (rev)"
         child = store.create_project(
             display_name=child_display,
             physics_profile=body.physics_profile,
             origin="linked_revision",
             parent=parent_link,
-            directive_mode=body.directive_mode,
+            directive_mode=effective_mode,
             parent_id_for_slug=parent_id,
         )
         child_ws = store.resolve_dir(child.project_id, must_exist=True)
@@ -895,8 +903,8 @@ def create_app(
         job = {
             "intent": "iterate",
             "parent_project_id": parent_id,
-            "directive_mode": body.directive_mode,
-            "goal": combined_goal if body.directive_mode == "goal" else None,
+            "directive_mode": effective_mode,
+            "goal": combined_goal if effective_mode == "goal" else None,
             "task_spec_raw": task_spec_raw,
             "physics_profile": body.physics_profile,
             "limits": limits.model_dump(),
@@ -1024,7 +1032,7 @@ def create_app(
                 store.append_chat(
                     body.tagged_project_id,
                     role="planner",
-                    intent="ask" if body.mode == "ask" else "iterate",
+                    intent="ask" if resp.target_action == "ask" else "iterate",
                     text=resp.message_md,
                     cost_usd=resp.usage.cost_usd,
                 )

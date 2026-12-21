@@ -47,17 +47,15 @@ def _g(x: float) -> str:
 
 
 def _rederive_bound(form: dict[str, Any]) -> bool:
-    """Re-derive the numeric bound of a sweep form's single envelope condition over its (already widened) box.
+    """Re-derive numeric bounds of a sweep form's envelope conditions over its (already widened) box.
 
-    Returns False when the form is not of that shape or a formula cannot be evaluated deterministically (the caller then keeps
-    the parent's bound and lets the verifier decide)."""
+    Returns False when the form has no re-derivable envelope conditions or formulas cannot be evaluated deterministically
+    (the caller then keeps the parent's bounds and lets the verifier decide)."""
     conds = form.get("conditions") or []
-    if len(conds) != 1 or conds[0].get("op") not in ("<=", ">=", "<", ">"):
-        return False
     formulas = form.get("formulas") or []
-    names = [f.get("name") for f in formulas]
-    lhs = conds[0].get("lhs")
-    if lhs not in names:
+    names = {str(f.get("name") or "") for f in formulas}
+    target_conds = [c for c in conds if c.get("op") in ("<=", ">=", "<", ">") and str(c.get("lhs") or "") in names]
+    if not target_conds:
         return False
     params: dict[str, float] = {"pi": math.pi, "e_euler": math.e}      # the builtin constants an expression may use
     for p in form.get("parameters") or []:
@@ -76,7 +74,7 @@ def _rederive_bound(form: dict[str, Any]) -> bool:
         asts = [(str(f["name"]), rhs_ast(str(f["expr"]))) for f in formulas]
     except (RhsError, KeyError):
         return False
-    values: list[float] = []
+    by_lhs: dict[str, list[float]] = {str(c.get("lhs")): [] for c in target_conds}
     for combo in itertools.islice(itertools.product(*[pts for _, pts in axes]), _MAX_PROBES):
         env = dict(params)
         env.update({n: v for (n, _), v in zip(axes, combo)})
@@ -85,28 +83,32 @@ def _rederive_bound(form: dict[str, Any]) -> bool:
                 env[fname] = eval_rhs_ast(ast, env)
             except (RhsError, ZeroDivisionError, ValueError, OverflowError):
                 env[fname] = math.nan
-        v = env.get(str(lhs), math.nan)
-        if math.isfinite(v):
-            values.append(v)
-    if not values:
-        return False
-    old = _num(conds[0].get("rhs"))
-    op = conds[0]["op"]
-    if op in ("<=", "<"):
-        top = max(values)
-        new = top + _MARGIN * abs(top) + 1e-12 * max(1.0, abs(top))
-        if old is not None:
-            new = max(new, old)
-    else:
-        bot = min(values)
-        new = bot - _MARGIN * abs(bot) - 1e-12 * max(1.0, abs(bot))
-        if old is not None:
-            new = min(new, old)
-    text = f"{new:.6g}"
-    # the printed bound must still be a true envelope of the sampled values
-    ok = float(text) >= max(values) if op in ("<=", "<") else float(text) <= min(values)
-    conds[0]["rhs"] = text if ok else _g(new)
-    return True
+        for lhs_name, bucket in by_lhs.items():
+            v = env.get(lhs_name, math.nan)
+            if math.isfinite(v):
+                bucket.append(v)
+    updated = False
+    for cond in target_conds:
+        values = by_lhs.get(str(cond.get("lhs")) or "", [])
+        if not values:
+            continue
+        old = _num(cond.get("rhs"))
+        op = cond["op"]
+        if op in ("<=", "<"):
+            top = max(values)
+            new = top + _MARGIN * abs(top) + 1e-12 * max(1.0, abs(top))
+            if old is not None:
+                new = max(new, old)
+        else:
+            bot = min(values)
+            new = bot - _MARGIN * abs(bot) - 1e-12 * max(1.0, abs(bot))
+            if old is not None:
+                new = min(new, old)
+        text = f"{new:.6g}"
+        ok = float(text) >= max(values) if op in ("<=", "<") else float(text) <= min(values)
+        cond["rhs"] = text if ok else _g(new)
+        updated = True
+    return updated
 
 
 def _restate_quote(form: dict[str, Any], changed: Mapping[str, tuple[float, float, float, float]]) -> None:

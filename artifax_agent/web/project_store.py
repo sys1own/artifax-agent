@@ -252,7 +252,7 @@ class ProjectStore:
     def meta_path(self, ws: Path) -> Path:
         return ws / ART / "web" / "project_meta.json"
 
-    def read_meta(self, ws: Path, *, project_id: str) -> dict[str, Any]:
+    def read_meta(self, ws: Path, *, project_id: str, write_if_missing: bool = True) -> dict[str, Any]:
         mp = self.meta_path(ws)
         if mp.is_file() and not mp.is_symlink():
             try:
@@ -263,10 +263,11 @@ class ProjectStore:
                 pass
         # CLI adoption: synthesize meta from sealed state if DB exists
         meta = self._synthesize_meta(ws, project_id)
-        try:
-            _atomic_write_json(mp, meta)
-        except Exception:
-            pass
+        if write_if_missing:
+            try:
+                _atomic_write_json(mp, meta)
+            except Exception:
+                pass
         return meta
 
     def _synthesize_meta(self, ws: Path, project_id: str) -> dict[str, Any]:

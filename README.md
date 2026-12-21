@@ -171,7 +171,7 @@ problem classes) and one preflight. A directive is marked ready only after the s
 and a ready directive carries a structured hand-off that the engine re-validates on start. If something cannot be repaired
 without changing what you asked for, the planner asks a targeted question instead of returning a draft that would be rejected.
 
-When a clarification card appears, **Auto-fill & Run** delegates every remaining unanswered detail to the AI, shows the chosen values under **Assumed defaults**, and starts execution immediately after preflight passes. If auto-completion cannot produce a validated draft, it fails closed in the card and no run is started.
+When a clarification card appears—whether for a new project or a tagged `@project:<id>` follow-up—**Auto-fill & Run** delegates every remaining unanswered detail to the AI, shows the chosen values under **Assumed defaults**, and starts execution immediately (launching a Linked Revision when a project is tagged) after preflight passes. If auto-completion cannot produce a validated draft, it fails closed in the card and no run is started.
 
 During a run the engine keeps a problem-space map: refuted regions, formulation friction (a notation problem, not a physics
 verdict) and proven physical limits. A limit stays closed unless a later fidelity upgrade supersedes a law it was proved from.
@@ -209,8 +209,10 @@ and your text:
 
 - **Resume** continues the same project in place, optionally with a new budget.
 - **Iterate** creates a new linked child project that applies your change (for example "also require a temperature limit
-  of 355 K") and leaves the original project sealed and untouched. Verified laws that are still valid are re-certified at
-  zero AI cost.
+  of 355 K") and leaves the original project sealed and untouched. With **Plan with Flash** enabled, tagged follow-ups
+  support multi-round guided revision planning—preserving parent context and linked revision lineage, keeping follow-up
+  replies sticky to the active revision session, and offering one-click **Auto-fill & Run** or **Cancel plan** on every
+  clarification card. Verified laws that are still valid are re-certified at zero AI cost.
 - **Ask** answers questions about the project from its own sealed records, read-only.
 
 Typed into the composer while a project is tagged, these zero-cost slash commands are available:

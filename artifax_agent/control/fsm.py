@@ -477,6 +477,56 @@ class ArtifaxFSM:
                         break
                 if not compatible:
                     continue
+                # Also skip recertifying a parent component if the child revision modified the locked formula
+                # (definition_expr or governing_equation) for any output port produced by this parent component.
+                child_defs: dict[str, str] = {}
+                for _o in self.task.objectives:
+                    if _o.definition_expr:
+                        child_defs[str(_o.metric_port)] = str(_o.definition_expr)
+                for _k in self.task.constraints:
+                    if _k.definition_expr:
+                        child_defs[str(_k.metric_port)] = str(_k.definition_expr)
+                for _eq in getattr(self.task, "governing_equations", ()):
+                    _lhs = str(_eq.lhs_expr).strip()
+                    if _lhs.isidentifier():
+                        child_defs.setdefault(_lhs, str(_eq.rhs_expr))
+                parent_defs: dict[str, str] = {}
+                parent_spec_raw = getattr(self.inherited, "parent_task_spec", None) or {}
+                if isinstance(parent_spec_raw, dict):
+                    for _o in parent_spec_raw.get("objectives") or ():
+                        if isinstance(_o, dict) and _o.get("definition_expr"):
+                            parent_defs[str(_o.get("metric_port") or "")] = str(_o["definition_expr"])
+                    for _k in parent_spec_raw.get("constraints") or ():
+                        if isinstance(_k, dict) and _k.get("definition_expr"):
+                            parent_defs[str(_k.get("metric_port") or "")] = str(_k["definition_expr"])
+                    for _eq in parent_spec_raw.get("governing_equations") or ():
+                        if isinstance(_eq, dict):
+                            _lhs = str(_eq.get("lhs_expr") or "").strip()
+                            if _lhs.isidentifier():
+                                parent_defs.setdefault(_lhs, str(_eq.get("rhs_expr") or ""))
+                form_formula_names = {str(f.get("name") or "") for f in (raw_form.get("formulas") or ()) if isinstance(f, dict)}
+                form_known_syms = (
+                    {str(s.get("name") or "") for s in (raw_form.get("searched") or ()) if isinstance(s, dict)}
+                    | {str(p.get("name") or "") for p in (raw_form.get("parameters") or ()) if isinstance(p, dict)}
+                    | form_formula_names
+                    | {"pi", "e", "e_euler"}
+                )
+                for _out_name in form_formula_names:
+                    if _out_name in child_defs:
+                        _cdef = child_defs[_out_name]
+                        _pdef = parent_defs.get(_out_name)
+                        if _pdef is not None and _cdef.replace(" ", "") != _pdef.replace(" ", ""):
+                            compatible = False
+                            break
+                        from ..composition.rhs_expr import rhs_symbols as _rhs_syms
+                        try:
+                            if not (_rhs_syms(_cdef) <= form_known_syms):
+                                compatible = False
+                                break
+                        except Exception:
+                            pass
+                if not compatible:
+                    continue
                 form = json.loads(json.dumps(raw_form))
                 widened = False
                 if not fall_back:

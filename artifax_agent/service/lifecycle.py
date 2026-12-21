@@ -271,15 +271,32 @@ def start_run(
                     if not verify_task_lock(task):
                         raise IntegrityError("TASK_LOCK_SEAL_MISMATCH", "the supplied TaskSpec seal does not verify")
                 else:
+                    from .lineage import _HEADER_RE
+                    from .revision import changes_vs_parent, task_to_draft
+
                     raw_goal = str(raw.pop("raw_goal_text", "") or "")
                     seed = TaskSpecDraft.model_validate(raw)
                     seed_goal = raw_goal or json.dumps(raw, sort_keys=True)
+                    preflight_goal = _HEADER_RE.sub("", seed_goal).strip() or seed_goal
                     # a structured hand-off is never trusted: the same preflight as the prose path re-runs before 0x10 is sealed
-                    pre = run_engine_preflight(seed, seed_goal, profile=profile, epistemic_scope=epistemic_scope,
-                                               shbt_pack_blake3=shbt_pack_digest, auto_repair=True)
+                    pre = run_engine_preflight(seed, preflight_goal, profile=profile, epistemic_scope=epistemic_scope,
+                                               shbt_pack_blake3=shbt_pack_digest, auto_repair=True,
+                                               placeholders=(inherited is None))
                     if pre.blocks:
                         raise ConfigError(pre.blocks[0].code, pre.blocks[0].detail[:600])
                     seed = pre.draft
+                    parent_spec = getattr(inherited, "parent_task_spec", None)
+                    if parent_spec:
+                        try:
+                            parent_draft = task_to_draft(TaskSpec.model_validate(dict(parent_spec)))
+                            changes = changes_vs_parent(parent_draft, seed)
+                            web = ws / ART / "web"
+                            web.mkdir(parents=True, exist_ok=True)
+                            (web / "changes_vs_parent.json").write_text(
+                                json.dumps({"changes": changes}, indent=1, sort_keys=True), encoding="utf-8"
+                            )
+                        except Exception:
+                            pass
                     task = draft_to_task_spec(
                         seed,
                         seed_goal,

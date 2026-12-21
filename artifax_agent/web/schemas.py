@@ -131,7 +131,7 @@ class ClarificationState(StrictModel):
 
 
 class PlannerRequest(StrictModel):
-    mode: Literal["draft", "ask"] = "draft"
+    mode: Literal["draft", "iterate", "ask"] = "draft"
     draft: str = Field("", max_length=8000)
     messages: list[PlannerMessage] = Field(default_factory=list, max_length=12)
     tagged_project_id: str | None = Field(None, pattern=PROJECT_ID_RE)
@@ -259,6 +259,8 @@ class PlannerResponse(StrictModel):
     request_id: str
     assumed_defaults: list[str] = Field(default_factory=list, max_length=8)
     auto_completed: bool = False
+    target_action: Literal["new_run", "revision", "ask"] = "new_run"
+    tagged_project_id: str | None = None
 
 
 class RunAccepted(StrictModel):

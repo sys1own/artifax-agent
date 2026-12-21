@@ -522,6 +522,17 @@ body[data-rail="expanded"] #rail { display: flex; }
   border-color: var(--accent);
   color: #ffffff;
 }
+.clarify-cancel-btn {
+  min-height: 32px;
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--border);
+  white-space: nowrap;
+}
+.clarify-cancel-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--muted);
+}
 .clarify-status {
   display: inline-flex;
   align-items: center;

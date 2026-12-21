@@ -128,7 +128,11 @@ RULES
    to you (rule 9), in which case you fill them in and list every one as an assumption.
 2. If the objectives, the design variables with bounds, or the units are missing or ambiguous, reply with
    kind="clarify" and 1-4 SHORT questions, most important first, each with up to 4 suggested answers. Ask nothing the
-   user already told you. Never treat brevity or an incomplete prompt as delegation. When the draft is workable, stop asking and produce kind="directive".
+   user already told you. Never treat brevity or an incomplete prompt as delegation. Every suggested answer MUST strictly
+   match the user's requested direction and physical validity: for example, if the user asks to relax or lower a positive
+   lower bound below its current value lo, suggest strictly smaller positive interior values (0 < val < lo) and NEVER
+   suggest "keep current", lo itself, a larger/tighter value, or zero/negative values for a positive physical quantity.
+   When the draft is workable, stop asking and produce kind="directive".
 3. Keep the directive_text under 3,300 characters, written as clear engineering prose that restates the objectives,
    variables with bounds, constraints and constants. It must be self-contained.
 4. Never claim anything is feasible, optimal, verified or certified. You cannot know. Never promise a cost or time.
@@ -175,6 +179,8 @@ BUDGET PRESET: {{budget_preset}} (cap ${{max_cost_usd}}, {{max_cycles}} cycles)
 
 
 AUTO_COMPLETE_OVERRIDE = """AUTO-COMPLETE OVERRIDE: the user explicitly delegated every remaining unspecified detail. The original goal, every earlier partial answer in this conversation, the requested physics profile, the budget context, and any tagged project digest are binding user input and must be preserved. Do not ask any more clarifying questions: return kind="directive" with questions=[]. Autonomously choose physically realistic, internally coherent SI defaults for every missing detail: global constants with realistic magnitudes, strictly interior design-variable bounds that avoid singularities and division-by-zero corners, concrete objectives, and realistic hard constraints that at least one point in the design box can satisfy. Populate assumptions with 3-8 concise concrete assumed defaults. The executable draft MUST stay compact: use exactly 2 objectives, 2-4 design variables, and at least 1 but never more than 3 physical sanity constraints. Every objective or constraint metric that is not itself a design variable or locked constant MUST be defined either by its definition_expr or by a governing equation whose lhs_expr is exactly that metric name. Never emit both unless definition_expr copies the governing right-hand side exactly; when in doubt, omit the redundant definition_expr and keep the governing equation. Use only smooth closed-form algebra in these definitions: no piecewise/conditional branches, lookup tables, min/max/clamp/step/abs, implicit solver loops, or transcendental functions such as exp/ln/trigonometric calls. Every symbol in every definition_expr, rhs_expr, and governing equation must close over design variables, locked constants, pi/e, or another explicitly defined metric; every denominator must remain strictly positive over the whole closed design box. If more constraint ideas seem useful, keep only the most safety-critical three instead of exceeding that limit. Do not invent a separate minimum-performance, minimum-area, maximum-cost, or maximum-mass constraint that merely duplicates an objective; constraints must add independent safety, temperature, stress, or manufacturability limits. Before writing any numeric performance threshold, evaluate the same closed-form algebra at the box corners and choose a threshold the box can actually reach with margin. Keep prose and structure exactly numerically consistent: every number written in directive_text must appear with the same value and coherent SI unit in the structured draft, and every structured number must be copied into directive_text. Never transform a user-stated range into a different quantity (for example diameter into radius); user-selected bounds must remain the same values in the same SI units. If an assumed value such as a temperature is mentioned in prose, lock exactly that value as a constant or remove the mention. Return a complete directive_text and a valid executable task draft now, ready for immediate execution."""
+
+TAGGED_REVISION_AUTO_COMPLETE_ADDENDUM = """TAGGED REVISION AUTO-COMPLETE: You are creating a Linked Revision of the tagged parent project in <project_context>. Preserve EVERY unchanged parent constant, design variable name and bound, objective, constraint, and governing equation verbatim. Only modify or add the specific bounds, variables, constants, constraints, objectives, or governing equations requested by the user's follow-up. List every newly chosen default in "assumptions" (1-8 concise items) and list each delta in "changes_vs_parent". Ensure the revised box has at least one feasible corner or midpoint satisfying every hard constraint (inherited + new) with margin."""
 
 
 def self_infeasibility_errors(task: Any) -> list[str]:
@@ -317,10 +323,13 @@ _DELEGATED_SCOPE = re.compile(
 )
 
 
-def _open_ended_errors(d: PlannerDirectiveLLM, *, strict_compact: bool = False) -> list[str]:
+def _open_ended_errors(d: PlannerDirectiveLLM, *, strict_compact: bool = False, is_revision: bool = False) -> list[str]:
     board = (len(d.objectives), len(d.design_variables), len(d.constraints))
     errors = []
-    if strict_compact:
+    if is_revision:
+        if board[0] < 1 or board[1] < 1:
+            errors.append(f"Revision requires at least 1 objective and 1 design variable; got {board}.")
+    elif strict_compact:
         if not (board[0] == 2 and 2 <= board[1] <= 4 and 1 <= board[2] <= 3):
             errors.append(f"Use exactly 2 objectives, 2–4 design variables and 1–3 physical sanity constraints; got {board}.")
     elif not (2 <= board[0] <= 3 and 3 <= board[1] <= 5 and 1 <= board[2] <= 3):
@@ -832,6 +841,171 @@ def _sanitize_context_str(text: str) -> str:
     return _CTRL_RE.sub(" ", redact_secrets(text or "")).strip()
 
 
+def _extract_tech_spec_gaps(ws: Path, *, max_chars: int = 900) -> str:
+    """Extract concise modeling caveats or next-iteration gap recommendations from TECH_SPEC.md if present."""
+    ts_path = ws / "TECH_SPEC.md"
+    if not ts_path.is_file() or ts_path.is_symlink():
+        return ""
+    try:
+        text = ts_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    keep = ("gap", "limit", "caveat", "assumpt", "recommend", "next", "scope", "open", "unmodeled", "future")
+    out: list[str] = []
+    taking = False
+    for line in text.splitlines():
+        if line.startswith("#"):
+            low = line.lower()
+            taking = any(k in low for k in keep)
+            if taking:
+                out.append(line.strip())
+            continue
+        if taking and line.strip():
+            out.append(line.strip())
+        if sum(len(x) + 1 for x in out) >= max_chars:
+            break
+    return _sanitize_context_str("\n".join(out))[:max_chars]
+
+
+_CLARIFY_MSG_RE = re.compile(r"\?|before i can hand this|clarif|please (?:specify|provide|answer)|what .* should", re.I)
+
+
+def _resolve_planner_mode(req: PlannerRequest) -> Literal["draft", "ask"]:
+    """Keep active clarification/revision sessions sticky in planning mode so follow-up answers never hijack to Ask."""
+    if req.mode in ("draft", "iterate"):
+        return "draft"
+    if req.clarification_state is not None and (req.clarification_state.questions or req.clarification_state.answers):
+        return "draft"
+    if len(req.messages) >= 2:
+        for msg in reversed(req.messages[:-1]):
+            if msg.role == "assistant" and _CLARIFY_MSG_RE.search(msg.text or ""):
+                return "draft"
+    return "ask"
+
+
+_LOWER_RELAX_RE = re.compile(
+    r"\b(?:relax|lower|reduc\w*|decreas\w*|thin(?:ner)?|smaller|below|downward|smaller\s+lower)\b", re.I
+)
+_UPPER_RELAX_RE = re.compile(
+    r"\b(?:rais\w*|increas\w*|higher|larger|above|upward|widen\w*\s+upper)\b", re.I
+)
+_KEEP_CURRENT_RE = re.compile(r"\b(?:keep\s+current|unchanged|no\s+change|same\s+as\s+current|stay\s+at)\b", re.I)
+_OPT_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*([A-Za-z/^\d*()·*-]{0,16})")
+
+
+def _parse_option_in_unit(option: str, target_unit: str) -> float | None:
+    m = _OPT_NUM_RE.search(option or "")
+    if not m:
+        return None
+    try:
+        val = float(m.group(1))
+    except ValueError:
+        return None
+    raw_u = (m.group(2) or "").strip().rstrip(".,;)")
+    if not raw_u or raw_u == target_unit:
+        return val
+    try:
+        u_opt = parse_unit(raw_u)
+        u_tgt = parse_unit(target_unit)
+        if u_opt.dims == u_tgt.dims and u_opt.offset == 0 and u_tgt.offset == 0 and u_tgt.scale != 0:
+            return val * (u_opt.scale / u_tgt.scale)
+    except Exception:
+        pass
+    return val
+
+
+def _format_si_option(val: float, unit: str) -> str:
+    num = f"{val:.4g}"
+    return f"{num} {unit}".strip() if unit and unit != "1" else num
+
+
+def _sanitize_clarify_questions(
+    questions: list[ClarifyingQuestion],
+    user_text: str,
+    parent_ms: Mapping[str, Any] | None,
+) -> list[ClarifyingQuestion]:
+    """Deterministic directional option hygiene: strip contradictory chips (e.g. 'keep current' or >= lo on lower-bound relaxation)."""
+    if not questions or not parent_ms:
+        return questions
+    dvs = list(parent_ms.get("design_variables") or [])
+    if not dvs:
+        return questions
+    combined_user = (user_text or "").lower()
+    wants_lower = bool(_LOWER_RELAX_RE.search(combined_user)) and ("lower" in combined_user or "thinner" in combined_user or "min" in combined_user or "below" in combined_user)
+    wants_upper = bool(_UPPER_RELAX_RE.search(combined_user)) and ("upper" in combined_user or "max" in combined_user or "above" in combined_user)
+    if not wants_lower and not wants_upper:
+        return questions
+
+    cleaned: list[ClarifyingQuestion] = []
+    for q in questions:
+        if q.topic not in ("bounds_units", "design_variable", "scope") or not q.suggested_answers:
+            cleaned.append(q)
+            continue
+        q_low = (q.question or "").lower()
+        q_is_lower = wants_lower and ("lower" in q_low or "minimum" in q_low or "min " in q_low or "thin" in q_low or "below" in q_low)
+        q_is_upper = wants_upper and ("upper" in q_low or "maximum" in q_low or "max " in q_low or "above" in q_low)
+        if not q_is_lower and not q_is_upper:
+            cleaned.append(q)
+            continue
+
+        matched_dv = None
+        for dv in dvs:
+            name = str(dv.get("name") or "")
+            if name and re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", q.question):
+                matched_dv = dv
+                break
+        if matched_dv is None:
+            for dv in dvs:
+                name = str(dv.get("name") or "")
+                if name and re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", user_text or ""):
+                    matched_dv = dv
+                    break
+        if matched_dv is None and len(dvs) == 1:
+            matched_dv = dvs[0]
+        if matched_dv is None:
+            cleaned.append(q)
+            continue
+
+        lo = float(matched_dv["lo"])
+        hi = float(matched_dv["hi"])
+        unit = str(matched_dv.get("unit") or "")
+        kept: list[str] = []
+        for opt in q.suggested_answers:
+            if _KEEP_CURRENT_RE.search(opt or ""):
+                continue
+            val = _parse_option_in_unit(opt, unit)
+            if val is None:
+                kept.append(opt)
+                continue
+            if q_is_lower:
+                if lo > 0.0 and (val <= 0.0 or val >= lo * (1.0 - 1e-9)):
+                    continue
+                if lo <= 0.0 and val >= lo:
+                    continue
+            elif q_is_upper:
+                if val <= hi * (1.0 + 1e-9):
+                    continue
+            kept.append(opt)
+
+        if q_is_lower and lo > 0.0 and len(kept) < 2:
+            for frac in (0.5, 0.2, 0.1):
+                cand_opt = _format_si_option(lo * frac, unit)
+                if cand_opt not in kept:
+                    kept.append(cand_opt)
+                if len(kept) >= 3:
+                    break
+        elif q_is_upper and hi > 0.0 and len(kept) < 2:
+            for mult in (1.5, 2.0, 3.0):
+                cand_opt = _format_si_option(hi * mult, unit)
+                if cand_opt not in kept:
+                    kept.append(cand_opt)
+                if len(kept) >= 3:
+                    break
+
+        cleaned.append(q.model_copy(update={"suggested_answers": kept[:4]}))
+    return cleaned
+
+
 def build_context_digest(
     ws: Path,
     project_id: str,
@@ -864,9 +1038,17 @@ def build_context_digest(
     except Exception:
         pass
 
+    gov_eqs = ms.get("governing_equations") or []
+    gov_line = (
+        "\n  governing equations: "
+        + "; ".join(f"{e['id']}: {e['lhs']} = {e['rhs']} [{e['unit']}]" for e in gov_eqs)
+        if gov_eqs
+        else ""
+    )
+
     header_block = (
         f"PROJECT {project_id} · status {status or 'UNKNOWN'} · verdict {hdr.terminal_verdict or 'none'} · "
-        f"scope {hdr.epistemic_scope}\n"
+        f"scope {hdr.epistemic_scope} · profile {ms.get('physics_profile') or 'STANDARD'}\n"
         f"cycles {cycles} · spent ${spend:.3f} of ${cap:.2f} · locked TaskSpec 0x10 {hdr.task_lock_blake3[:12]}\n"
         "LOCKED TASK (do not contradict; changes require a new revision):\n"
         f"  regime: {_sanitize_context_str(str(ms.get('regime', ''))[:300])}\n"
@@ -880,13 +1062,16 @@ def build_context_digest(
         + "\n  objectives: "
         + "; ".join(
             f"{o['id']} {o['direction']} {o['metric']} {o['unit']}"
+            + (f" := {o['definition_expr']}" if o.get("definition_expr") else "")
             + (f" target={o['target']}" if o.get("target") is not None else "")
             + (f" best={o['last_value']:.4g}" if o.get("last_value") is not None else "")
             for o in (ms.get("objectives") or [])
         )
         + "\n  constraints: "
         + "; ".join(
-            f"{c['id']} {c['metric']} {c['cmp']} {c['rhs']} {c['unit']}"
+            f"{c['id']} {c['metric']}"
+            + (f" (:= {c['definition_expr']})" if c.get("definition_expr") else "")
+            + f" {c['cmp']} {c['rhs']} {c['unit']}"
             + (
                 f" margin={c['last_margin']:.3g}"
                 + (" (binding)" if abs(float(c["last_margin"])) < 0.02 else "")
@@ -895,6 +1080,7 @@ def build_context_digest(
             )
             for c in (ms.get("constraints") or [])
         )
+        + gov_line
         + "\n  constants: "
         + "; ".join(f"{c['name']}={c['value']} {c['unit']}" for c in (ms.get("constants") or []))
     )
@@ -902,9 +1088,26 @@ def build_context_digest(
     comp_block = ""
     comps = ms.get("components") or []
     if comps:
-        comp_block = "MODEL NOW: " + "; ".join(
-            f"{c['id']} ({c['subsystem']}, T{c['fidelity_tier']}, certified=Y)" for c in comps[:12]
+        comp_rows = []
+        for c in comps[:12]:
+            ins = ", ".join(
+                f"{p['name']}[{p['lo']:g},{p['hi']:g}]" if p.get("lo") is not None and p.get("hi") is not None else p["name"]
+                for p in (c.get("inputs") or [])[:6]
+            )
+            outs = ", ".join(p["name"] for p in (c.get("outputs") or [])[:6])
+            io_str = f" in=({ins}) out=({outs})" if (ins or outs) else ""
+            comp_rows.append(f"{c['id']} ({c['subsystem']}, T{c['fidelity_tier']}, certified=Y{io_str})")
+        comp_block = "MODEL NOW: " + "; ".join(comp_rows)
+
+    pareto_block = ""
+    anchors = ms.get("pareto_anchors") or []
+    mus = ms.get("infeasibility_mus") or []
+    if anchors:
+        pareto_block = "PARETO FRONTIER (sample): " + "; ".join(
+            f"design={a.get('design')} obj={a.get('objectives')}" for a in anchors[:3]
         )
+    elif mus:
+        pareto_block = "INFEASIBILITY 0x17 MUS CORE: " + ", ".join(mus[:10])
 
     ref_block = ""
     if ctx.refutations:
@@ -912,9 +1115,14 @@ def build_context_digest(
             f"{r['subsystem']} [{r['signature']}] witness={r.get('witness', {})}" for r in ctx.refutations[:10]
         )
 
+    tech_spec_block = ""
+    ts_gaps = _extract_tech_spec_gaps(ws)
+    if ts_gaps:
+        tech_spec_block = "TECH_SPEC GAPS / NOTES:\n" + ts_gaps
+
     dossier_block = ""
     if ctx.dossier_excerpt:
-        dossier_block = "DOSSIER EXCERPT:\n" + _sanitize_context_str(ctx.dossier_excerpt[:3200])
+        dossier_block = "DOSSIER EXCERPT:\n" + _sanitize_context_str(ctx.dossier_excerpt[:2800])
 
     receipts_block = ""
     if ctx.vault_receipts:
@@ -923,22 +1131,24 @@ def build_context_digest(
         )
 
     # Enforce <= max_tokens (chars / 4) by dropping in spec order:
-    # vault receipts -> older refutations -> component detail -> dossier excerpt
+    # vault receipts -> tech_spec notes -> older refutations -> component detail -> dossier excerpt
     max_chars = max_tokens * 4
-    parts = [header_block, comp_block, ref_block, dossier_block, receipts_block]
+    parts = [header_block, comp_block, pareto_block, ref_block, tech_spec_block, dossier_block, receipts_block]
 
     def _join(ps: list[str]) -> str:
         return "\n".join(p for p in ps if p)
 
     if len(_join(parts)) > max_chars:
-        parts[4] = ""  # drop vault receipts
+        parts[6] = ""  # drop vault receipts
     if len(_join(parts)) > max_chars:
-        parts[2] = ref_block[:800]  # trim older refutations
+        parts[4] = tech_spec_block[:450]  # trim tech spec notes
+    if len(_join(parts)) > max_chars:
+        parts[3] = ref_block[:800]  # trim older refutations
     if len(_join(parts)) > max_chars:
         parts[1] = ""  # drop component detail
     if len(_join(parts)) > max_chars:
-        avail = max(0, max_chars - len(_join([parts[0], parts[2]])) - 4)
-        parts[3] = dossier_block[:avail]
+        avail = max(0, max_chars - len(_join([parts[0], parts[2], parts[3], parts[4]])) - 4)
+        parts[5] = dossier_block[:avail]
     return _sanitize_context_str(_join(parts))[:max_chars]
 
 
@@ -1192,8 +1402,10 @@ class PlannerService:
         *,
         project_context: str,
         limits: BudgetLimits,
+        effective_mode: Literal["draft", "ask"] | None = None,
     ) -> str:
         contract = get_engine_contract()
+        mode_val = effective_mode or _resolve_planner_mode(req)
         return _fill(
             PLANNER_SYSTEM_PROMPT,
             {
@@ -1208,7 +1420,7 @@ class PlannerService:
                 "max_constraints": str(contract.limits.max_constraints),
                 "unsupported": "; ".join(f"{u.title} ({u.example[:60]})" for u in contract.unsupported_classes),
                 "output_schema": json.dumps(PlannerLLMOut.model_json_schema(), separators=(",", ":"), sort_keys=True),
-                "mode": req.mode,
+                "mode": mode_val,
                 "physics_profile": req.physics_profile,
                 "budget_preset": req.budget_preset,
                 "max_cost_usd": f"{limits.max_cost_usd:.2f}",
@@ -1229,7 +1441,13 @@ class PlannerService:
         assert prov and tiers["fast"].model
         fast_model = tiers["fast"].model
 
+        effective_mode = _resolve_planner_mode(req)
+        target_action: Literal["new_run", "revision", "ask"] = (
+            "ask" if effective_mode == "ask" else ("revision" if req.tagged_project_id else "new_run")
+        )
+
         parent_ws: Path | None = None
+        parent_ms: dict[str, Any] | None = None
         project_context = ""
         if req.tagged_project_id:
             parent_ws = self.store.resolve_dir(req.tagged_project_id, must_exist=True)
@@ -1238,6 +1456,11 @@ class PlannerService:
                 raise ArtifaxError("PROJECT_UNREADABLE", "tagged project cannot be read")
             if st != "DRAFT":
                 project_context = build_context_digest(parent_ws, req.tagged_project_id, status=st)
+                try:
+                    ctx_obj, _ = build_inherited_context(parent_ws, parent_project_id=req.tagged_project_id)
+                    parent_ms = ctx_obj.model_summary
+                except Exception:
+                    parent_ms = None
 
         custom = req.budget_custom
         limits = resolve_budget_limits(
@@ -1251,8 +1474,11 @@ class PlannerService:
             ceiling_usd=self.config.max_run_cost_usd,
         )
 
-        system_prompt = self.build_prompt(req, project_context=project_context, limits=limits)
-        auto_active = bool(req.auto_complete and req.mode == "draft")
+        system_prompt = self.build_prompt(
+            req, project_context=project_context, limits=limits, effective_mode=effective_mode
+        )
+        auto_active = bool(req.auto_complete and effective_mode == "draft")
+        is_revision = bool(req.tagged_project_id and effective_mode == "draft")
         messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
         history = req.messages if auto_active else req.messages[-6:]
         for m in history:
@@ -1260,9 +1486,15 @@ class PlannerService:
         if not req.messages:
             messages.append({"role": "user", "content": _sanitize_context_str(req.draft) or "Help structure this directive."})
         user_goal = req.draft or next((m.text for m in reversed(req.messages) if m.role == "user"), "")
+        all_user_prompt = "\n".join(filter(None, [req.draft, *(m.text for m in req.messages if m.role == "user")]))
         objective_answers: tuple[str, ...] = ()
         if auto_active:
-            messages.append({"role": "user", "content": AUTO_COMPLETE_OVERRIDE})
+            override_msg = (
+                AUTO_COMPLETE_OVERRIDE + "\n\n" + TAGGED_REVISION_AUTO_COMPLETE_ADDENDUM
+                if is_revision
+                else AUTO_COMPLETE_OVERRIDE
+            )
+            messages.append({"role": "user", "content": override_msg})
             if req.clarification_state is not None:
                 selected_ids = {q.id for q in req.clarification_state.questions if q.topic == "objective"}
                 objective_answers = tuple(dict.fromkeys(a.answer.strip() for a in req.clarification_state.answers
@@ -1275,7 +1507,7 @@ class PlannerService:
                                  "law throughout so every point respects the selection and the chosen objective depends "
                                  "on the fixed quantity. Use full quantity names from the selection in the objective ID "
                                  "and fixed constant name, not abbreviated symbols."})
-        delegated = auto_active or (req.mode == "draft" and not project_context and bool(_DELEGATED_SCOPE.search(user_goal)))
+        delegated = auto_active or (effective_mode == "draft" and not project_context and bool(_DELEGATED_SCOPE.search(user_goal)))
 
         db, gov, _ = self._open_governor()
         total_in = 0
@@ -1289,10 +1521,11 @@ class PlannerService:
                         auto_completed: bool = False) -> PlannerResponse:
                 turn_cost = gov.actual_cost(fast_model, total_in, total_out) if fast_model in self.config.pricing else 0.0
                 u = gov.usage()
+                out_qs = _sanitize_clarify_questions(list(questions)[:4], all_user_prompt, parent_ms) if kind == "clarify" else list(questions)[:4]
                 return PlannerResponse(
                     kind=kind,
                     message_md=redact_secrets(message)[:2400],
-                    questions=questions[:4],
+                    questions=out_qs,
                     proposal=proposal,
                     usage=PlannerUsage(
                         input_tokens=total_in,
@@ -1305,6 +1538,8 @@ class PlannerService:
                     request_id=req_id,
                     assumed_defaults=list(assumed_defaults or [])[:8],
                     auto_completed=auto_completed,
+                    target_action=target_action,
+                    tagged_project_id=req.tagged_project_id,
                 )
 
             def _summary_for(cand: Any) -> DirectiveSummary:
@@ -1374,11 +1609,14 @@ class PlannerService:
                     errors.append("AUTO_COMPLETE_QUESTIONS_FORBIDDEN: questions must be empty because the user delegated all remaining details.")
                 if candidate.directive is not None:
                     assumptions = [a.strip() for a in candidate.directive.assumptions if a.strip()]
-                    if not 3 <= len(assumptions) <= 8:
-                        errors.append("AUTO_COMPLETE_ASSUMPTIONS_REQUIRED: provide 3-8 concise concrete assumed defaults in assumptions.")
+                    min_assumptions = 1 if is_revision else 3
+                    if not min_assumptions <= len(assumptions) <= 8:
+                        errors.append(
+                            f"AUTO_COMPLETE_ASSUMPTIONS_REQUIRED: provide {min_assumptions}-8 concise concrete assumed defaults in assumptions."
+                        )
                 return errors
 
-            if req.clarification_state is not None and not auto_active and req.mode == "draft":
+            if req.clarification_state is not None and not auto_active and effective_mode == "draft":
                 state = req.clarification_state
                 answered = {a.question_id: a.answer.strip() for a in state.answers if a.answer.strip()}
                 remaining = [q for q in state.questions if q.id not in answered]
@@ -1514,7 +1752,7 @@ class PlannerService:
                               render_from_draft: bool = False) -> tuple[Any, str, list[Finding]]:
                     """Engine preflight S0-S10 of one candidate. Runs for EVERY directive (not only delegated / draft requests)."""
                     text = _text_for(cand)
-                    early = _open_ended_errors(cand, strict_compact=auto_active) if delegated else []
+                    early = _open_ended_errors(cand, strict_compact=auto_active, is_revision=is_revision) if delegated else []
                     if auto_active:
                         early.extend(_objective_answer_errors(cand, objective_answers))
                         early.extend(_auto_modeb_errors(cand, user_text=all_user_text or req.draft))
@@ -1537,7 +1775,7 @@ class PlannerService:
                     run = run_engine_preflight(
                         tsd, text, contract, profile=engine_profile, user_goal=all_user_text or req.draft,
                         last_user_text=last_user_text or req.draft, auto_repair=True, auto_trim=trim,
-                        infeasibility_ms=S6_HTTP_BUDGET_MS, delegated=delegated)
+                        infeasibility_ms=S6_HTTP_BUDGET_MS, delegated=delegated, placeholders=not is_revision)
                     new_text = text
                     if run.draft is not tsd:
                         new_text = (_structured_auto_text(source, run.draft) if render_from_draft
@@ -1547,7 +1785,7 @@ class PlannerService:
                             run = run_engine_preflight(
                                 run.draft, new_text, contract, profile=engine_profile, user_goal=all_user_text or req.draft,
                                 last_user_text=last_user_text or req.draft, auto_repair=False,
-                                infeasibility_ms=S6_HTTP_BUDGET_MS, delegated=delegated)
+                                infeasibility_ms=S6_HTTP_BUDGET_MS, delegated=delegated, placeholders=not is_revision)
                             run.report = run.report.model_copy(update={"repaired": repaired_first})
                     findings = run.blocks
                     if auto_active and (lost := check_variable_bound_fidelity(run.draft, source)):
@@ -1717,7 +1955,8 @@ class PlannerService:
                     usage=PlannerUsage(input_tokens=total_in, output_tokens=total_out, cost_usd=0.0,
                                        day_spent_usd=day_spent, day_cap_usd=self.config.planner_max_cost_usd,
                                        calls_today=calls),
-                    request_id=req_id, assumed_defaults=[], auto_completed=False)
+                    request_id=req_id, assumed_defaults=[], auto_completed=False,
+                    target_action=target_action, tagged_project_id=req.tagged_project_id)
             raise ArtifaxError("PLANNER_BUDGET_EXHAUSTED", f"planner daily cap reached ({exc.axis})") from exc
         finally:
             db.close()

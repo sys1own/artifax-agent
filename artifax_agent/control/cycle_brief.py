@@ -192,11 +192,20 @@ def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Map
     d_text = block_d(refutations)
     if inherited is not None:
         extra_b: list[str] = []
+        active_ids = {c.component_id for c in (ir.components if ir is not None else ())}
         receipts = getattr(inherited, "vault_receipts", None) or []
         if receipts:
-            extra_b.append("Previously certified parent components (re-verify required):")
-            for r in receipts[:8]:
-                extra_b.append(f"- {r.get('component_id', '?')} (vault {str(r.get('vault_run_id', ''))[:12]})")
+            done_rec = [r for r in receipts[:8] if r.get("component_id") in active_ids]
+            todo_rec = [r for r in receipts[:8] if r.get("component_id") not in active_ids]
+            if done_rec:
+                extra_b.append(
+                    "Inherited parent components ALREADY certified & active in this child (do NOT re-derive; focus on open bottlenecks in Block C): "
+                    + ", ".join(str(r.get("component_id", "?")) for r in done_rec)
+                )
+            if todo_rec:
+                extra_b.append("Previously certified parent components (re-verify required):")
+                for r in todo_rec:
+                    extra_b.append(f"- {r.get('component_id', '?')} (vault {str(r.get('vault_run_id', ''))[:12]})")
         refs = getattr(inherited, "refutations", None) or []
         if refs:
             extra_b.append("Carried-over parent refutations (advisory):")
