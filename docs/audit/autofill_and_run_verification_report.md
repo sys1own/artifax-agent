@@ -2,7 +2,24 @@
 
 ## Verdict
 
-**HOLD — not pushed to `origin main`.** The final Chromium round certified the heat sink and bracket. The pressure vessel preserved the selected mass/volume tradeoff at the target pressure but did not certify: the run exhausted its configured cost cap with hypervolume still zero. The earlier exact fixed-volume chip was rejected before launch and was not exercised to certification in a later round.
+**PASS — all three scenarios certified on the same executable revision.** The user-approved vessel rerun closed the remaining release gate: Chromium selected the original fixed-volume preference, the sealed task enforced it, and the run certified. The heat sink and bracket passed in the preceding round. No application or test code changed between these runs.
+
+### Fixed-volume vessel rerun
+
+The unchanged prompt first returned clarification but did not offer a fixed-volume or fixed-capacity chip. No answer was submitted and no run launched. On the single retry, the prompt asked the planner to offer the original chip without preselecting it. Chromium selected exactly one displayed chip: **“Minimize total vessel mass at fixed internal volume.”** Round 2 asked only the unanswered questions and cost zero tokens. One **Auto-fill & Run** click created and launched the run with a $0.11 cap, up from $0.05 in the preceding round.
+
+The sealed task retained the exact selected text, locked `internal_volume = 0.01 m^3`, and defined `L_cyl = internal_volume / (pi * r_in^2)` so length was not an independent design variable. The mass objective uses that derived length, and the task separately enforces `pi * r_in^2 * L_cyl = internal_volume`.
+
+| Attempt | Result | Cycles / retries / commits | HV | Input / output tokens | Reconciled USD |
+|---|---|---:|---:|---:|---:|
+| Original prompt | No qualifying chip; no launch | — | — | 5,993 / 409 | $0.0022887 |
+| Fixed-volume retry | `PARETO_CONVERGED_CERTIFIED` | 7/12 / 0 / 5 | 0.000025 | 32,677 / 8,094 | $0.0195159 |
+
+The successful retry used 28,048 input / 4,594 output planner tokens ($0.0139272) and 4,629 input / 3,500 output run tokens ($0.0055887). Audit exited 0. Browser counts were **0/0/0** (console/CSP/external requests); SSE showed no duplicate cycles, malformed cycle fraction, or raw JSON/Cargo leaks. SQLite and JSONL reconciled with zero pending reservations. Screenshots: `vessel-fixed-retry-2-clarification.png` and `vessel-fixed-retry-2-result.png`.
+
+**Cumulative:** 606,709 input tokens, 136,401 output tokens, **$0.46006674 of the $0.60 cap**, including both attempts above.
+
+After rerun cleanup, Cargo passed 22 and 75 tests, the import DAG/frozen-core/web suite passed 204 tests in 80.97s, Node syntax and Ruff passed, and the frozen-core diff remained empty. The full non-live result below still applies because this update changes only the report. The live workspace and verification environment were removed; no spawned live processes remained.
 
 ## Planner repairs following the three-scenario HOLD
 
@@ -15,7 +32,7 @@
 | A correlated difference of powers produced a certified enclosure spanning zero, preventing downstream division even though the original terms were correlated. | `control/direct_definition.py` factors exact differences of squares and fourth powers with a structurally visible additive gap. Replaying the saved vessel laws showed the factored forms pass real Mode B preflight; a zero-token regression tests the deterministic fast path. The verifier still checks the factored form normally. |
 | A generated governing equality constrained independent inputs as if they were already related. | `web/planner.py` rejects a sampled counterexample to an equality over the fixed and swept inputs before launch and sends it into bounded repair. A regression rejects an equality that holds only at the midpoint while accepting an identity. This screen is not a proof; Level 3 remains unchanged. |
 
-### Final repair-pass Chromium scorecard
+### Preceding repair-pass Chromium scorecard
 
 | Scenario | Verdict | UI cycles / retries / commits | HV | Input / output tokens (planner + run) | Reconciled USD |
 |---|---|---:|---:|---:|---:|
@@ -185,4 +202,4 @@ The isolated live workspace was deleted completely. No `artifax serve` or live-v
 
 ## Push decision
 
-The repairs and verification report were published to `devin/1797787540-autofill-verification`. Main was not pushed: vessel certification and live preservation of the original fixed-volume preference are still unverified. The verification virtual environment was removed after the post-cleanup gates finished.
+The vessel rerun cleared the earlier HOLD. The release decision is to publish the updated report on `devin/1797787540-autofill-verification` and fast-forward `origin/main` after the post-cleanup checks.
