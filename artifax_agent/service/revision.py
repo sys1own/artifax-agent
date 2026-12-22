@@ -17,7 +17,7 @@ from ..schemas.llm_io import (
 )
 from ..schemas.task_spec import TaskSpec
 
-__all__ = ["task_to_draft", "apply_delta", "changes_vs_parent"]
+__all__ = ["task_to_draft", "apply_delta", "changes_vs_parent", "keep_parent_wording", "same_unit"]
 
 
 def task_to_draft(task: TaskSpec) -> TaskSpecDraft:
@@ -103,19 +103,39 @@ def apply_delta(parent: TaskSpecDraft, delta: TaskSpecDelta, directive: str | No
                                    delta.set_governing_equations, "governing equation"))
 
 
+def same_unit(a: str, b: str) -> bool:
+    """Two spellings of one unit (`rad/s` and `1/s`)."""
+    from hypo_verify.ir.units import UnitError, parse_unit
+
+    try:
+        x, y = parse_unit(a), parse_unit(b)
+    except (UnitError, ValueError, TypeError):
+        return False
+    return (tuple(x.dim), x.scale, x.offset) == (tuple(y.dim), y.scale, y.offset)
+
+
 def keep_parent_wording(parent: TaskSpecDraft, child: TaskSpecDraft) -> TaskSpecDraft:
-    """An entry the revision only reworded is the parent's own entry, so the diff lists real changes only."""
+    """An entry the revision only reworded (description, unit spelling) is the parent's own entry, so the diff lists
+    real changes only."""
     def keep(items: tuple[Any, ...], source: tuple[Any, ...], key: str) -> tuple[Any, ...]:
         old = {getattr(p, key): p for p in source}
         out = []
         for item in items:
             prior = old.get(getattr(item, key))
-            if prior is not None and prior.model_dump(exclude={"description"}) == item.model_dump(exclude={"description"}):
-                item = prior
+            if prior is not None:
+                unit = getattr(item, "unit_expr", None)
+                if unit is not None and unit != prior.unit_expr and same_unit(unit, prior.unit_expr):
+                    item = item.model_copy(update={"unit_expr": prior.unit_expr})
+                if prior.model_dump(exclude={"description"}) == item.model_dump(exclude={"description"}):
+                    item = prior
             out.append(item)
-        return tuple(out)
+        return type(items)(out)
 
+    constants = "global_constants" if hasattr(child, "global_constants") else "constants"
     return child.model_copy(update={
+        constants: keep(getattr(child, constants), parent.global_constants, "name"),
+        "design_variables": keep(child.design_variables, parent.design_variables, "name"),
+        "objectives": keep(child.objectives, parent.objectives, "objective_id"),
         "constraints": keep(child.constraints, parent.constraints, "constraint_id"),
         "governing_equations": keep(child.governing_equations, parent.governing_equations, "equation_id"),
     })

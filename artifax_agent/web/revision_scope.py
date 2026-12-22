@@ -14,7 +14,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from ..schemas.task_spec import TaskSpec
 from ..service.expression_preflight import canonical_orchestration_rhs_key
 from ..service.lineage import _HEADER_RE
-from ..service.revision import changes_vs_parent, keep_parent_wording, task_to_draft
+from ..service.revision import changes_vs_parent, keep_parent_wording, same_unit, task_to_draft
 from .provenance import _si, user_quantities
 
 __all__ = ["Targets", "targeted_items", "restore_untargeted", "inherit_unchanged", "parent_diff", "inherited_keys",
@@ -422,7 +422,8 @@ def restore_untargeted(parent: Any, cand: Any, targets: Targets) -> tuple[Any, l
 def inherit_unchanged(parent: Any, cand: Any) -> Any:
     """Copy the parent's own entry, wording included, wherever the revision changed nothing but words."""
     worded = keep_parent_wording(parent, cand)
-    update: dict[str, Any] = {"constraints": list(worded.constraints),
+    update: dict[str, Any] = {"constants": list(worded.constants), "design_variables": list(worded.design_variables),
+                              "objectives": list(worded.objectives), "constraints": list(worded.constraints),
                               "governing_equations": list(worded.governing_equations), "task_id": parent.task_id}
     if hasattr(cand, "regime"):
         update["regime"] = parent.physical_regime[:400]
@@ -470,7 +471,8 @@ def parent_diff(parent: Any, child: Any) -> list[str]:
             out.append(f"{change['change']} {show(kind, entry)}")
             continue
         for name in change["fields"]:
-            if name in ("description", "hypervolume_ref", "rel_tolerance"):
+            if name in ("description", "hypervolume_ref", "rel_tolerance") or (
+                    name == "unit_expr" and same_unit(change["before"][name], change["after"][name])):
                 continue
             unit = ""
             if name in ("lo", "hi", "value", "threshold"):

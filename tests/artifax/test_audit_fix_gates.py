@@ -133,6 +133,13 @@ def test_a_revision_keeps_parent_wording_so_the_diff_is_one_field() -> None:
     assert [(c["kind"], c["fields"]) for c in changes_vs_parent(parent, kept)] == [("design_variable", ["lo"])]
 
 
+def test_a_unit_spelled_differently_is_not_a_change() -> None:
+    parent = _draft(constraints=[DEPENDENT], global_constants=SLOPE + [{"name": "omega", "value": 1.25, "unit_expr": "rad/s"}])
+    respelled = parent.global_constants[-1].model_copy(update={"unit_expr": "1/s"})
+    child = parent.model_copy(update={"global_constants": (*parent.global_constants[:-1], respelled)})
+    assert changes_vs_parent(parent, keep_parent_wording(parent, child)) == []
+
+
 # ------------------------------------------------------------------------------------------------------ P2-4, P3-x
 @pytest.mark.parametrize(("source", "wanted"), [
     ("(T_s - T_amb)^(5/4)", "^{5/4}"), ("x^(-1)", "x^{-1}"), ("x^-2", "x^{-2}"), ("v^1.35", "v^{1.35}"),
