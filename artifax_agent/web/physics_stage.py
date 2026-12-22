@@ -51,8 +51,11 @@ Answer in plain Markdown prose, under 700 words. No JSON and no code fences.
 
 The model is evaluated by a verifier that accepts only:
 - smooth closed-form algebra with + - * / ^ and these functions: {functions}. No exp, log or trigonometry, no
-  piecewise, min/max or lookup tables. Choose the design variables so that every law is explicit: if a quantity could only
-  be found by solving an equation, make the argument of the explicit direction the design variable instead.
+  piecewise, min/max or lookup tables. Choose the design variables so that every law is explicit.
+- a quantity that physics determines from the others (a temperature from an energy balance, a speed from a force balance
+  or from geometry) must be computed by a law, never chosen: solve the balance for it explicitly (drop or linearise a
+  minor nonlinear term of a balance you introduce yourself), or make the argument of the explicit direction the design variable instead. Never
+  declare it as a design variable, and never write a balance as a leftover difference that nothing enforces.
 - exactly 2 objectives that trade off against each other, 2-4 design variables, 1-3 hard constraints;
 - ASCII identifiers, unique ignoring letter case, at most {max_symbol} characters, never one of: {reserved}.
 
@@ -68,7 +71,8 @@ State, in this order:
    limit must hold with margin and every temperature, pressure, mass, area, length, speed and efficiency must be physically
    realistic. If anything fails, fix the model and redo the check before you answer.
 
-Everything the user stated is binding: never change, weaken or drop it."""
+Everything the user stated is binding: never change, weaken or drop it. Copy every equation the user wrote verbatim,
+even an implicit balance: never linearise, approximate, rearrange or replace it, and make its unknown the solved quantity."""
 
 
 def derivation_messages(*, goal: str, context: str, functions: Sequence[str], reserved: Sequence[str], max_symbol: int,
@@ -94,6 +98,14 @@ def projection_message(model_text: str) -> str:
 
 _AUDIT_SYSTEM = """You are a skeptical engineering reviewer. Check whether the AI-ASSUMED governing laws below are physically valid.
 Answer in plain prose.
+
+Work through the assumed laws one at a time, one short line each: the standard relation it stands for, that relation as
+you know it from first principles, and whether they agree term by term: every dimensionless factor, and every argument
+being the kind of quantity the relation requires (a pressure ratio is not an area ratio, a static value is not a total
+value, a dimension of one part is not that of another).
+Then check closure: what physics determines from the other quantities (through an energy, force or mass balance, or a
+flow relation) must be computed by a law. Flag a design variable that is not really free to choose, a balance that is
+written but never enforced, and a user limit applied to a quantity the optimizer simply picks.
 
 Flag a law only for genuine physical invalidity, for example: a fabricated relation between quantities that are not related
 that way; a wrong or duplicated factor; a property or geometry formula that contradicts its own description; wrong sign or
@@ -144,7 +156,8 @@ class PhysicsAuditOut(BaseModel):
 
 AUDIT_EXTRACT_SYSTEM = """PHYSICS-REVIEW EXTRACTION. Turn the reviewer's prose into one JSON object, faithfully:
 {"passed": true|false, "findings": [{"law_symbol": "...", "severity": "invalid"|"minor", "reason": "...", "fix_guidance": "..."}]}
-severity is "invalid" only where the reviewer says a law or constant is physically wrong; suggestions and remarks about a
+severity is "invalid" only where the reviewer says a law or constant is physically wrong, or the model is not closed
+(law_symbol is then the quantity concerned); suggestions and remarks about a
 more detailed model are "minor". passed is true when there is no "invalid" finding. Keep reason and fix_guidance short.
 Output the JSON object only."""
 

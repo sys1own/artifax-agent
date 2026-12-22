@@ -120,6 +120,8 @@ def test_invented_physics_is_derived_in_prose_then_projected_and_every_call_is_m
     flat = json.dumps(derive_messages)
     assert tier == "reasoning" and "No JSON" in flat and "output_schema" not in flat and '"properties"' not in flat
     assert "json_object" not in derive_kw and "extra_payload" not in derive_kw
+    assert derive_kw["thinking"] is False, "hidden thinking would consume the whole answer budget"
+    assert all(kw.get("thinking") is False for stage, _, _, kw in stages.calls if stage == "audit")
     assert GOAL in derive_messages[-1]["content"]
     projected = stages.calls[1][2][-1]["content"]
     assert "<model>" in projected and "isentropic area relation" in projected

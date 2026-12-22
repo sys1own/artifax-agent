@@ -7,9 +7,11 @@ from typing import Any
 import pytest
 
 from artifax_agent.schemas.llm_io import TaskSpecDraft
-from artifax_agent.web.box_feasibility import Frozen, analyze_design_box, nonphysical_values
+from artifax_agent.web.box_feasibility import (Frozen, analyze_design_box, constant_quantities, nonphysical_values,
+                                             unenforced_balances)
 from artifax_agent.web.planner import PlannerDirectiveLLM
-from artifax_agent.web.provenance import classify_provenance, lost_user_limits, user_limit_clauses
+from artifax_agent.web.provenance import (classify_provenance, lost_user_limits, missing_user_equations,
+                                        user_equations, user_limit_clauses)
 
 from .test_planner_auto_complete import _app, _post, _reply, _valid_payload
 
@@ -553,3 +555,60 @@ def test_the_users_own_physics_is_never_second_guessed() -> None:
     draft = _law_draft("0 - 500*k*x", "K")
     assert nonphysical_values(draft, set()) == [], "nothing the AI assumed feeds it"
     assert nonphysical_values(draft, {"k"}), "an assumed constant in its chain makes it the AI's to fix"
+
+
+# ------------------------------------------------------------------ a balance that is written but never enforced
+def _heat(balance_rhs: str, *, read: bool = False) -> TaskSpecDraft:
+    laws = [{"equation_id": "gas", "lhs_expr": "q_in", "rhs_expr": "k*(3000 - x)", "unit_expr": "W"},
+            {"equation_id": "sink", "lhs_expr": "q_out", "rhs_expr": "k*(x - 500)", "unit_expr": "W"},
+            {"equation_id": "bal", "lhs_expr": "q_gap", "rhs_expr": balance_rhs, "unit_expr": "W"}]
+    return TaskSpecDraft(
+        task_id="balance", physical_regime="0D heat", required_subsystems=("core",),
+        design_variables=({"name": "x", "unit_expr": "1", "lo": 1, "hi": 2},),
+        objectives=({"objective_id": "goal", "metric_port": "q_gap" if read else "q_in", "direction": "MINIMIZE",
+                     "unit_expr": "W"},),
+        constraints=({"constraint_id": "c", "description": "limit", "metric_port": "x", "comparator": "<=",
+                      "threshold": 2.0, "unit_expr": "1"},),
+        global_constants=({"name": "k", "value": 1.0, "unit_expr": "W"},), governing_equations=tuple(laws))
+
+
+def test_a_balance_nothing_reads_is_reported() -> None:
+    assert [symbol for symbol, _law in unenforced_balances(_heat("q_in - q_out"), {"q_gap"})] == ["q_gap"]
+    assert unenforced_balances(_heat("k*(3000 - x) - k*(x - 500)"), {"q_gap"}), "written out in full it is the same"
+
+
+def test_a_difference_that_is_used_or_compared_with_a_fixed_value_is_not_a_balance() -> None:
+    assert unenforced_balances(_heat("q_in - q_out", read=True), {"q_gap"}) == []
+    assert unenforced_balances(_heat("5000*k - q_out"), {"q_gap"}) == [], "a margin against a constant"
+    assert unenforced_balances(_heat("q_in - q_out"), {"q_in"}) == [], "the user's own law is not second-guessed"
+
+
+def test_an_objective_whose_design_dependence_cancels_is_constant() -> None:
+    draft = _heat("q_in - q_out")
+    cancels = TaskSpecDraft.model_validate({**draft.model_dump(mode="json"), "governing_equations": [
+        {"equation_id": "flow", "lhs_expr": "flow", "rhs_expr": "k*x", "unit_expr": "W"},
+        {"equation_id": "push", "lhs_expr": "push", "rhs_expr": "flow*3000 + (k - k)*x", "unit_expr": "W"},
+        {"equation_id": "isp", "lhs_expr": "q_in", "rhs_expr": "push/flow*k", "unit_expr": "W"}]})
+    assert constant_quantities(cancels, ["q_in", "flow"]) == {"q_in"}
+
+
+# ------------------------------------------------------------------ the user's own equations survive every repair
+BALANCE = ("The temperature T_s follows the balance Q_in = h_c * A * (T_s - T_amb)^(5/4) + eps * sigma * A * "
+           "(T_s^4 - T_amb^4), where h_c = 1.42 W/(m^2*K^(5/4)) and Q_in = 240 W. Require T_s <= 363 K.")
+
+
+def _laws(*laws):
+    items = [{"equation_id": f"e{i}", "lhs_expr": lhs, "rhs_expr": rhs, "unit_expr": "W"} for i, (lhs, rhs) in enumerate(laws)]
+    return TaskSpecDraft.model_validate({**_heat("q_in - q_out").model_dump(mode="json"), "governing_equations": items})
+
+
+def test_only_relations_between_named_quantities_count_as_the_users_equations() -> None:
+    assert [lhs for lhs, _rhs in user_equations(BALANCE)] == ["Q_in"]
+    assert user_equations("Fixed T_amb = 300 K, sigma = 5.67e-8 W/(m^2*K^4) and T_s <= 363 K.") == []
+
+
+def test_a_linearised_replacement_of_the_users_balance_is_reported() -> None:
+    kept = _laws(("Q_in", "h_c*A*(T_s - T_amb)^(5/4) + eps*sigma*A*(T_s^4 - T_amb^4)"))
+    assert missing_user_equations(kept, BALANCE) == []
+    rewritten = _laws(("T_s", "T_amb + Q_in/(A*(h_c + 4*eps*sigma*T_amb^3))"))
+    assert [law.split(" = ")[0] for law in missing_user_equations(rewritten, BALANCE)] == ["Q_in"]

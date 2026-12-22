@@ -29,7 +29,7 @@ from ..service.expression_preflight import (
 
 __all__ = ["BoxAnalysis", "BoxAnchor", "Frozen", "analyze_design_box", "build_box_model", "coherent_si",
            "degeneracy", "is_fundamental_constant", "nonphysical_values",
-           "operating_points"]
+           "constant_quantities", "operating_points", "unenforced_balances"]
 
 BUILTIN_VALUES = {"pi": math.pi, "e": math.e, "e_euler": math.e}
 INTERIOR_SAMPLES = 512
@@ -928,6 +928,63 @@ def nonphysical_values(cand: Any, assumed: Iterable[str] | None = None) -> list[
                 worst[name] = (excess, value, e.values)
     return [(name, model.units.get(name, "1"), value, {v.name: x for v, x in zip(model.variables, values)})
             for name, (_excess, value, values) in worst.items()]
+
+
+def unenforced_balances(cand: Any, assumed: Iterable[str]) -> list[tuple[str, str]]:
+    """(symbol, law) of assumed laws that compare two design-dependent quantities and are read by nothing.
+
+    Such a law is a balance written as a leftover (`residual = inflow - outflow`): the two sides are never made equal,
+    so whatever state should have followed from the balance is still chosen freely."""
+    model = build_box_model(cand)
+    designs = {v.name for v in model.variables}
+    read: set[str] = set(model.objectives)
+    for con in model.constraints:
+        read |= {con.metric} | (_names(con.rhs_text) if con.rhs_text else set())
+    for eq in cand.governing_equations:
+        lhs = eq.lhs_expr.strip()
+        read |= _names(eq.rhs_expr) | (set() if lhs.isidentifier() else _names(lhs))
+    for text, _node in model.definitions.values():
+        read |= _names(text)
+
+    def follows_design(node: Mapping[str, Any]) -> bool:
+        found, todo = set(), [node]
+        while todo:
+            item = todo.pop()
+            if isinstance(item, Mapping):
+                if item.get("kind") == "sym":
+                    found.add(str(item.get("name")))
+                todo.extend(item.values())
+            elif isinstance(item, list):
+                todo.extend(item)
+        return bool(model.dependencies(found) & designs)
+
+    return [(symbol, f"{symbol} = {text}") for symbol, (text, node) in model.definitions.items()
+            if symbol in assumed and symbol not in read and node.get("kind") == "binary" and node.get("op") == "sub"
+            and follows_design(node["lhs"]) and follows_design(node["rhs"])]
+
+
+def _names(text: str) -> set[str]:
+    try:
+        return set(orchestration_rhs_symbols(text))
+    except ValueError:
+        return set()
+
+
+def constant_quantities(cand: Any, names: Iterable[str]) -> set[str]:
+    """Derived quantities that name design variables but evaluate to one number everywhere (the dependence cancels)."""
+    model = _closed_only(build_box_model(cand))
+    wanted = [n for n in names if n in model.definitions]
+    if not wanted or not model.variables:
+        return set()
+    edge, interior = _box_points(len(model.variables), INTERIOR_SAMPLES)
+    envs = [model.env(_to_values(model, u)) for u in (*edge, *interior)]
+    found = set()
+    for name in wanted:
+        values = [e.get(name, math.nan) for e in envs]
+        if (len(values) > 2 and all(map(math.isfinite, values))
+                and max(values) - min(values) <= 1e-9 * max(map(abs, values))):
+            found.add(name)
+    return found
 
 
 def operating_points(cand: Any, count: int = 3) -> list[dict[str, float]]:

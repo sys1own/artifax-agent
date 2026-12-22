@@ -57,7 +57,8 @@ from .assumptions import (
     write_record,
 )
 from .box_feasibility import (BoxAnalysis, Frozen, analyze_design_box, build_box_model, coherent_si, degeneracy,
-                              nonphysical_values, operating_points)
+                              nonphysical_values, operating_points, constant_quantities,
+                              unenforced_balances)
 from .config import WebConfig, resolve_budget_limits
 from .physics_stage import (AUDIT_MAX_TOKENS, DERIVE_MAX_TOKENS, MAX_AUDIT_REPAIRS, MAX_DERIVATIONS,
                             PhysicsAuditFinding, PhysicsAuditOut, audit_messages, derivation_messages,
@@ -69,6 +70,7 @@ from .provenance import (
     Provenance,
     classify_provenance,
     lost_user_limits,
+    missing_user_equations,
     moved_user_values,
     user_pins,
     user_quantities,
@@ -220,7 +222,7 @@ BUDGET PRESET: {{budget_preset}} (cap ${{max_cost_usd}}, {{max_cycles}} cycles)
 """
 
 
-AUTO_COMPLETE_OVERRIDE = """AUTO-COMPLETE OVERRIDE: the user explicitly delegated every remaining unspecified detail. The original goal, every earlier partial answer in this conversation, the requested physics profile, the budget context, and any tagged project digest are binding user input and must be preserved. Do not ask any more clarifying questions: return kind="directive" with questions=[]. Autonomously choose physically realistic, internally coherent SI defaults for every missing detail: global constants with realistic magnitudes, strictly interior design-variable bounds that avoid singularities and division-by-zero corners, concrete objectives, and realistic hard constraints that at least one point in the design box can satisfy. Populate assumptions with 3-8 concise concrete assumed defaults. The executable draft MUST stay compact: use exactly 2 objectives, 2-4 design variables, and at least 1 but never more than 3 physical sanity constraints. Every objective or constraint metric that is not itself a design variable or locked constant MUST be defined either by its definition_expr or by a governing equation whose lhs_expr is exactly that metric name. Never emit both unless definition_expr copies the governing right-hand side exactly; when in doubt, omit the redundant definition_expr and keep the governing equation. Use only smooth closed-form algebra in these definitions: no piecewise/conditional branches, lookup tables, min/max/clamp/step/abs, implicit solver loops, or transcendental functions such as exp/ln/trigonometric calls. Every symbol in every definition_expr, rhs_expr, and governing equation must close over design variables, locked constants, pi/e, or another explicitly defined metric; every denominator must remain strictly positive over the whole closed design box. If more constraint ideas seem useful, keep only the most safety-critical three instead of exceeding that limit. Do not invent a separate minimum-performance, minimum-area, maximum-cost, or maximum-mass constraint that merely duplicates an objective; constraints must add independent safety, temperature, stress, or manufacturability limits. Before writing any numeric performance threshold, evaluate the same closed-form algebra at the box corners and choose a threshold the box can actually reach with margin. Keep prose and structure exactly numerically consistent: every number written in directive_text must appear with the same value and coherent SI unit in the structured draft, and every structured number must be copied into directive_text. Never transform a user-stated range into a different quantity (for example diameter into radius); user-selected bounds must remain the same values in the same SI units. If an assumed value such as a temperature is mentioned in prose, lock exactly that value as a constant or remove the mention. Return a complete directive_text and a valid executable task draft now, ready for immediate execution.
+AUTO_COMPLETE_OVERRIDE = """AUTO-COMPLETE OVERRIDE: the user explicitly delegated every remaining unspecified detail. The original goal, every earlier partial answer in this conversation, the requested physics profile, the budget context, and any tagged project digest are binding user input and must be preserved. Do not ask any more clarifying questions: return kind="directive" with questions=[]. Autonomously choose physically realistic, internally coherent SI defaults for every missing detail (an equation the user wrote is not a missing detail: copy it verbatim into governing_equations, even when it is an implicit balance, and never linearise, approximate or drop it): global constants with realistic magnitudes, strictly interior design-variable bounds that avoid singularities and division-by-zero corners, concrete objectives, and realistic hard constraints that at least one point in the design box can satisfy. Populate assumptions with 3-8 concise concrete assumed defaults. The executable draft MUST stay compact: use exactly 2 objectives, 2-4 design variables, and at least 1 but never more than 3 physical sanity constraints. Every objective or constraint metric that is not itself a design variable or locked constant MUST be defined either by its definition_expr or by a governing equation whose lhs_expr is exactly that metric name. Never emit both unless definition_expr copies the governing right-hand side exactly; when in doubt, omit the redundant definition_expr and keep the governing equation. Use only smooth closed-form algebra in these definitions: no piecewise/conditional branches, lookup tables, min/max/clamp/step/abs, implicit solver loops, or transcendental functions such as exp/ln/trigonometric calls. Every symbol in every definition_expr, rhs_expr, and governing equation must close over design variables, locked constants, pi/e, or another explicitly defined metric; every denominator must remain strictly positive over the whole closed design box. If more constraint ideas seem useful, keep only the most safety-critical three instead of exceeding that limit. Do not invent a separate minimum-performance, minimum-area, maximum-cost, or maximum-mass constraint that merely duplicates an objective; constraints must add independent safety, temperature, stress, or manufacturability limits. Before writing any numeric performance threshold, evaluate the same closed-form algebra at the box corners and choose a threshold the box can actually reach with margin. Keep prose and structure exactly numerically consistent: every number written in directive_text must appear with the same value and coherent SI unit in the structured draft, and every structured number must be copied into directive_text. Never transform a user-stated range into a different quantity (for example diameter into radius); user-selected bounds must remain the same values in the same SI units. If an assumed value such as a temperature is mentioned in prose, lock exactly that value as a constant or remove the mention. Return a complete directive_text and a valid executable task draft now, ready for immediate execution.
 
 WORK IN THIS ORDER. (1) Pick ONE physically realistic nominal design point first, with an order-of-magnitude for every design variable and constant taken from real hardware. (2) Evaluate every governing equation and definition numerically at that point, carrying units (J vs kJ, Pa vs MPa, m vs mm, mass ratios vs percentages): every intermediate value must be physically plausible. (3) Check every hard constraint at that point with real margin; if one fails, fix the constant, the law or your own assumption now. (4) Only then draw each [lo, hi] box around the nominal point. Prefer short, smooth, unit-consistent laws over long nested rational expressions that blow up at the box edges. Every constraint you invent is a liability: when the user stated a hard limit, add at most one of your own, and only after computing it at the nominal point with at least 20% margin. A quantity you cannot derive reliably belongs in a design variable or a locked constant with a realistic value, not in a long chain of assumed laws.
 
@@ -704,6 +706,7 @@ def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "",
                       f"over {', '.join(sorted(cyclic))}; auto-completion must write explicit acyclic closed-form definitions.")
 
     swept = {dv.name for dv in cand.design_variables}
+    flat = constant_quantities(cand, [obj.metric_port for obj in cand.objectives])
     for obj in cand.objectives:
         seen, pending = set(), [obj.metric_port]
         while pending:
@@ -716,7 +719,7 @@ def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "",
                     pending.extend(orchestration_rhs_symbols(backing[symbol]) - seen)
                 except ValueError:
                     pass
-        if not (seen & swept) and (obj.metric_port in direct or obj.metric_port in backing):
+        if obj.metric_port in flat or (not (seen & swept) and (obj.metric_port in direct or obj.metric_port in backing)):
             errors.append(f"AUTO_MODEB_CONSTANT_OBJECTIVE: {obj.objective_id} ({obj.metric_port}) does not depend "
                           "on a design variable through its defining laws. Keep targets fixed, "
                           "but solve explicitly for the varying performance and optimize that instead.")
@@ -731,6 +734,12 @@ def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "",
         f"CONSTRAINT_INDEPENDENT_OF_DESIGN: constraint {describe_constraint(con)} does not depend on any design variable, "
         "so it is the same for every design and enforces nothing. Put the limit on the quantity the design actually "
         "changes, through a law that uses the design variables." for con in independent_constraints(cand)]
+    if not vacuous:
+        cancelled = constant_quantities(cand, [con.metric_port for con in cand.constraints if con.threshold is not None])
+        vacuous = [
+            f"CONSTRAINT_INDEPENDENT_OF_DESIGN: constraint {describe_constraint(con)} takes one value for every design "
+            "(the design variables cancel out of its law), so it enforces nothing. Correct the law so that the design "
+            "variables actually change this quantity." for con in cand.constraints if con.metric_port in cancelled]
     return (vacuous + errors)[:12]
 
 
@@ -1729,7 +1738,11 @@ class PlannerService:
                     return ""
                 client = self._make_client(prov, reasoner, hook, tier=Tier.REASONING)
                 try:
-                    text = client.generate(msgs, temperature=0.2, max_tokens=max_tokens)
+                    try:
+                        # Hidden thinking can use the whole output budget and return nothing; ask for visible working.
+                        text = client.generate(msgs, temperature=0.2, max_tokens=max_tokens, thinking=False)
+                    except TypeError:                                  # a client without a thinking switch
+                        text = client.generate(msgs, temperature=0.2, max_tokens=max_tokens)
                 except BudgetExceededAbort:
                     raise
                 except Exception:  # noqa: BLE001 - the fast tier still drafts; an unreviewed law is never accepted
@@ -2146,6 +2159,12 @@ class PlannerService:
                     if auto_active:
                         early.extend(_objective_answer_errors(cand, objective_answers))
                         early.extend(_auto_modeb_errors(cand, user_text=all_user_text or req.draft, inherited=inherited))
+                        if parent_draft is None and (gone := missing_user_equations(cand, statement_text,
+                                                                                    contract.reserved_symbols)):
+                            early.append("AUTO_USER_CONSTRAINT_LOST: the draft dropped or rewrote the user's own "
+                                         "equation(s): " + "; ".join(gone[:4]) + ". Put each into governing_equations "
+                                         "exactly as written, even when it is an implicit balance; never linearise, "
+                                         "approximate or replace a user's equation.")
                         if lost := lost_user_limits(cand, statement_text, parent_lock, revision=is_revision,
                                                     follow_up=user_goal, targeted=locked_ids):
                             early.append("AUTO_USER_CONSTRAINT_LOST: the draft no longer enforces these user-stated hard "
@@ -2725,7 +2744,12 @@ def _nonphysical_errors(cand: Any, prov: Provenance, user_text: str) -> list[str
     assumed |= {b["name"] for b in record["bounds"] if "assumed" in (b["lo_source"], b["hi_source"])}
     if not assumed:
         return []
-    return [f"AUTO_MODEB_NONPHYSICAL_VALUE: {name} reaches {value:.6g}" + ("" if unit in ("", "1") else f" {unit}") + " at "
+    open_balances = [
+        f"AUTO_MODEB_UNENFORCED_BALANCE: law `{law}` takes the difference of two modelled quantities and nothing reads "
+        f"{symbol}, so the balance is never enforced. Solve the balance for the state it determines (remove that state "
+        "from the design variables), or delete the law if it is only informational."
+        for symbol, law in unenforced_balances(cand, assumed)]
+    return open_balances + [f"AUTO_MODEB_NONPHYSICAL_VALUE: {name} reaches {value:.6g}" + ("" if unit in ("", "1") else f" {unit}") + " at "
             + ", ".join(f"{k}={v:.6g}" for k, v in point.items())
             + f". {name} cannot take that value physically, so an assumed law, constant or range is wrong (a sign, a "
             "missing term or an order of magnitude). Correct your own law or constants; keep every user-stated value and "
@@ -2794,6 +2818,8 @@ def _plain_limit(con: Any) -> str:
 
 
 _PLAIN_QUESTIONS = {
+    "AUTO_MODEB_UNENFORCED_BALANCE": "An assumed balance is written down but never enforced, so a quantity physics "
+                                     "should determine is being picked freely. Which quantity should the balance fix?",
     "AUTO_MODEB_NONPHYSICAL_VALUE": "An assumed law gives a physically impossible value inside your ranges. Which law "
                                     "or constant should change?",
     "CONSTRAINT_INDEPENDENT_OF_DESIGN": "One of the limits does not change with any design variable, so it would not be "

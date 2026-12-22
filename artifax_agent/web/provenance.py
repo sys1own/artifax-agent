@@ -22,7 +22,7 @@ from ..service.expression_preflight import (
 from ..service.lock import normalize_thousands
 from .box_feasibility import BoxModel, Frozen, build_box_model
 
-__all__ = ["Provenance", "classify_provenance", "lost_user_limits", "moved_user_values", "user_limit_clauses",
+__all__ = ["Provenance", "classify_provenance", "lost_user_limits", "missing_user_equations", "user_equations", "moved_user_values", "user_limit_clauses",
            "user_pins", "user_quantities", "user_stated_equation"]
 
 _NUMBER = r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
@@ -195,6 +195,48 @@ def _stated_keys(text: str) -> set[str]:
             except ValueError:
                 continue
     return stated
+
+
+def _key(expr: str) -> str | None:
+    try:
+        return canonical_orchestration_rhs_key(expr)
+    except ValueError:
+        return None
+
+
+def user_equations(user_text: str) -> list[tuple[str, str]]:
+    """(left-hand name, right-hand expression) of every relation between named quantities the user wrote."""
+    text = normalize_statement(user_text or "")
+    found: list[tuple[str, str]] = []
+    for match in re.finditer(r"\b([A-Za-z_]\w*)\s*=(?!=)\s*([^=;,\n<>]+)", text):
+        if text[:match.start()].rstrip().endswith(("*", "/", "+", "-", "^")):
+            continue                                        # the name is only the tail of a longer left side
+        words = match.group(2).strip().rstrip(".").split()
+        for end in range(len(words), 0, -1):
+            expr = " ".join(words[:end]).rstrip(".")
+            if _key(expr) is None:
+                continue
+            names = set(orchestration_rhs_symbols(expr)) - {"pi", "e"}
+            if names and re.search(r"[*/^+\-(]", expr):
+                found.append((match.group(1), expr))
+            break
+    return list(dict.fromkeys(found))
+
+
+def missing_user_equations(cand: Any, user_text: str, reserved: Iterable[str] = ()) -> list[str]:
+    """Relations the user wrote that the draft no longer carries, as they wrote them."""
+    laws = [(str(eq.lhs_expr).strip(), str(eq.rhs_expr)) for eq in cand.governing_equations]
+    laws += [(str(item.metric_port).rsplit(".", 1)[-1], item.definition_expr)
+             for item in (*cand.objectives, *cand.constraints) if getattr(item, "definition_expr", None)]
+    carried = {_key(rhs) for _lhs, rhs in laws} | {_key(lhs) for lhs, _rhs in laws}
+    skip = set(reserved)
+    missing = []
+    for lhs, rhs in user_equations(user_text):
+        if lhs in skip or set(orchestration_rhs_symbols(rhs)) & (skip - {"pi", "e"}) or _key(rhs) in carried:
+            continue
+        if not any(name == lhs and user_stated_equation(name, expr, user_text) for name, expr in laws):
+            missing.append(f"{lhs} = {rhs}")
+    return missing
 
 
 def user_stated_equation(lhs: str, rhs: str, user_text: str) -> bool:
