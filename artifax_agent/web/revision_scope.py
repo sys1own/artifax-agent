@@ -21,8 +21,12 @@ __all__ = ["Targets", "targeted_items", "restore_untargeted", "inherit_unchanged
            "expression_key", "unrequested_additions", "wants_change", "revision_guard", "sealed_parent"]
 
 # the whole parent design is being turned into something else: nothing of it is pinned
+# The verb must act on the design as a whole: a "converter", "transformer" or "pivot" is a part, not a repurposing.
 _REPURPOSE_RE = re.compile(
-    r"\b(?:adapt|repurpos|convert|transform|redesign|rework|pivot|turn\s+(?:this|it)\s+into)\w*", re.I)
+    r"\brepurpos(?:e|es|ed|ing)\b|"
+    r"\b(?:adapt(?:ed|ing)?|convert(?:ed|ing)?|transform(?:ed|ing)?|redesign(?:ed|ing)?|rework(?:ed|ing)?|turn(?:ed|ing)?)"
+    r"\s+(?:this|it|the\s+(?:(?:whole|entire|existing|current|same)\s+)?(?:design|project|concept))"
+    r"(?:\s+(?:design|project|concept))?\s+into\b", re.I)
 _NUMBER_WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
                  "first": "1", "second": "2", "third": "3", "fourth": "4", "fifth": "5", "sixth": "6"}
 _STOP = frozenset(

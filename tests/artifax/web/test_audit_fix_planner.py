@@ -300,3 +300,11 @@ def test_roundoff_noise_never_reaches_a_question() -> None:
                                suggested_answers=[])
     cleaned = _sanitize_clarify_questions([noisy], "", None)[0].question
     assert cleaned == "Only no margin separates them; is k_b = 1.380649e-23 J/K right?"
+
+
+@pytest.mark.parametrize("follow_up,repurposed", [
+    ("Adapt this into a storage vessel.", True), ("Repurpose the design for cryogen storage.", True),
+    ("Lower the converter loss limit.", False), ("Widen the transformer pivot bound of d_2.", False),
+    ("Convert the result to millimetres and relax the d_2 lower bound.", False)])
+def test_only_a_whole_design_repurposing_unpins_the_parent(follow_up: str, repurposed: bool) -> None:
+    assert targeted_items(sample_task_draft(), [follow_up]).everything is repurposed
