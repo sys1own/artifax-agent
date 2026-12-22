@@ -797,7 +797,8 @@ def degeneracy(cand: Any) -> tuple[set[str], bool]:
     directions = {str(o.metric_port).rsplit(".", 1)[-1]: -1.0 if o.direction == "MAXIMIZE" else 1.0
                   for o in cand.objectives}
     names = [n for n in model.objectives if n in directions]
-    if len(names) < 2 or len(names) != len(cand.objectives):
+    # a limit that cannot be evaluated here (an implicit balance) may be exactly what makes the objectives trade off
+    if len(names) < 2 or len(names) != len(cand.objectives) or len(model.constraints) != len(cand.constraints):
         return inactive, False
     points = [[directions[n] * e.env.get(n, math.nan) for n in names] for e in evals if e.feasible]
     points = [p for p in points if all(math.isfinite(x) for x in p)]

@@ -12,6 +12,7 @@ from artifax_agent.service.design_dependence import independent_constraints
 from artifax_agent.service.engine_preflight import run_engine_preflight
 from artifax_agent.service.lock import draft_to_task_spec
 from artifax_agent.service.revision import changes_vs_parent, keep_parent_wording
+from artifax_agent.web.box_feasibility import degeneracy
 from artifax_agent.web.log_projector import sanitize_log_text
 from artifax_agent.web.provenance import lost_user_limits
 from artifax_agent.web.revision_scope import _Draft, inherit_unchanged, unrequested_additions
@@ -228,3 +229,17 @@ def test_shbt_classical_core_is_told_apart_from_a_pack_law() -> None:
     assert fsm._proof_uses_pack() is True
     fsm.ctx = {"infeasibility_law_components": []}
     assert fsm._proof_uses_pack() is False, "a core without component laws names no pack law"
+
+
+def test_a_limit_solved_implicitly_never_makes_objectives_look_non_conflicting() -> None:
+    draft = _draft(
+        design_variables=[{"name": "area", "unit_expr": "m^2", "lo": 0.05, "hi": 0.4},
+                          {"name": "eps", "unit_expr": "1", "lo": 0.2, "hi": 0.95}],
+        objectives=[{"objective_id": "min_area", "metric_port": "area", "direction": "MINIMIZE", "unit_expr": "m^2"},
+                    {"objective_id": "min_eps", "metric_port": "eps", "direction": "MINIMIZE", "unit_expr": "1"}],
+        constraints=[{"constraint_id": "surface", "description": "Surface temperature", "metric_port": "T_s",
+                      "comparator": "<=", "threshold": 363.0, "unit_expr": "K"}],
+        global_constants=[{"name": "q_in", "value": 240.0, "unit_expr": "W"}],
+        governing_equations=[{"equation_id": "balance", "lhs_expr": "q_in",
+                              "rhs_expr": "eps*area*T_s", "unit_expr": "W"}])
+    assert degeneracy(draft)[1] is False
