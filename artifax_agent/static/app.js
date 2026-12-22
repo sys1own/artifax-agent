@@ -331,6 +331,7 @@
       stripProjectTag: stripProjectTag,
       resolveAutoIntent: resolveAutoIntent,
       sanitizeHtml: sanitizeHtml,
+      diagnosticHeadline: diagnosticHeadline,
       texFallback: texFallback,
       renderMathExpr: renderMathExpr,
       renderMarkdown: renderMarkdown,
@@ -1363,6 +1364,32 @@
     if (label) label.textContent = text;
   }
 
+  function diagnosticHeadline(text) {
+    var first = String(text || '').split('\n')[0];
+    if (first.length <= 240) return first;
+    var cut = first.slice(0, 240);
+    var space = cut.lastIndexOf(' ');
+    return (space > 0 ? cut.slice(0, space) : cut) + ' …';
+  }
+
+  // Short messages render as-is; long diagnostics keep a readable headline and the whole text in a scrollable block.
+  function setDiagnosticText(container, text) {
+    var full = String(text || '');
+    var head = diagnosticHeadline(full);
+    container.textContent = head;
+    if (head === full) return;
+    var details = document.createElement('details');
+    details.className = 'diag-details';
+    var summary = document.createElement('summary');
+    summary.textContent = 'Full diagnostic';
+    var pre = document.createElement('pre');
+    pre.className = 'diag-block';
+    pre.textContent = full;
+    details.appendChild(summary);
+    details.appendChild(pre);
+    container.appendChild(details);
+  }
+
   function showClarifyNotice(card, text) {
     var notice = card.querySelector('.clarify-notice');
     if (!notice) {
@@ -1371,23 +1398,23 @@
       card.appendChild(notice);
     }
     notice.hidden = false;
-    notice.textContent = text;
+    setDiagnosticText(notice, text);
   }
 
   function autoFailureText(resp, err) {
     if (err) return err.message || String(err);
     var prop = resp && resp.proposal;
     var bits = [];
-    if (prop && prop.draft_errors && prop.draft_errors.length) bits.push(prop.draft_errors.join(' | '));
+    if (prop && prop.draft_errors && prop.draft_errors.length) bits.push(prop.draft_errors.join('\n\n'));
     if (!bits.length && prop && prop.warnings && prop.warnings.length) bits.push(prop.warnings.join(' | '));
     if (!bits.length && resp && resp.message_md) bits.push(resp.message_md);
-    return bits.join(' | ') || 'Auto-fill did not produce a runnable plan.';
+    return bits.join('\n\n') || 'Auto-fill did not produce a runnable plan.';
   }
 
   function renderAutoCompletedPlan(resp) {
     var prop = resp.proposal;
     var preview = String(prop.directive_text || '');
-    if (preview.length > 700) preview = preview.slice(0, 697) + '…';
+    if (preview.length > 700) preview = preview.slice(0, 697).replace(/\s+\S*$/, '') + ' …';
     var meta = '$' + Number((resp.usage && resp.usage.cost_usd) || 0).toFixed(4) + ' · auto-completed';
     var card = addMessage('assistant', preview, {
       label: 'Auto-Completed Plan',
@@ -1675,10 +1702,11 @@
       if (!prop.task_spec_draft && hardErrs.length) {
         // P2-2: no valid executable draft and hard lint errors: refuse a blind prose run until repaired or confirmed
         runBtn.disabled = true;
-        runBtn.title = 'The proposed TaskSpecDraft failed validation: ' + hardErrs.join(' | ');
+        runBtn.title = 'The proposed TaskSpecDraft failed validation: ' + diagnosticHeadline(hardErrs[0]);
         var he = document.createElement('div');
         he.className = 'muted-note';
-        he.textContent = 'Run disabled, draft invalid: ' + hardErrs.join(' | ') + ' (edit the directive and ask again, or apply it to the input to run as prose)';
+        setDiagnosticText(he, 'Run disabled, draft invalid (edit the directive and ask again, or apply it to the input to run as prose): '
+          + hardErrs.join('\n\n'));
         card.appendChild(he);
       } else {
         var runPreflightReason = runPreflightBlockerText();

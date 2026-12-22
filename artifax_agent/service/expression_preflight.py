@@ -9,7 +9,14 @@ from typing import Any
 
 from ..composition.rhs_expr import canonical_expr_key, eval_rhs_ast, parse_rhs, rhs_ast, rhs_symbols
 
-__all__ = ["parse_orchestration_rhs", "orchestration_rhs_symbols", "canonical_orchestration_rhs_key", "eval_orchestration_rhs"]
+__all__ = [
+    "parse_orchestration_rhs",
+    "orchestration_rhs_symbols",
+    "canonical_orchestration_rhs_key",
+    "eval_orchestration_rhs",
+    "orchestration_rhs_node",
+    "eval_orchestration_node",
+]
 
 
 def parse_orchestration_rhs(expr: str) -> Any:
@@ -26,3 +33,12 @@ def canonical_orchestration_rhs_key(expr: str) -> str:
 
 def eval_orchestration_rhs(expr: str, env: dict[str, float]) -> float:
     return eval_rhs_ast(rhs_ast(expr), env)
+
+
+def orchestration_rhs_node(expr: str) -> dict[str, Any]:
+    """The validated AST of one expression, so a caller that evaluates it many times parses it once."""
+    return rhs_ast(expr)
+
+
+def eval_orchestration_node(node: dict[str, Any], env: dict[str, float]) -> float:
+    return eval_rhs_ast(node, env)

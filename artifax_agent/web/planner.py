@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 import uuid
@@ -44,9 +45,11 @@ from ..service.lock import check_variable_bound_fidelity
 from ..service.readonly import latest_run, open_db
 from ..storage.billing_ledger import BillingLedger
 from ..storage.state_db import StateDB, utc_now
+from .box_feasibility import BoxAnalysis, Frozen, analyze_design_box, build_box_model
 from .config import WebConfig, resolve_budget_limits
 from .preflight import Preflight
 from .project_store import ProjectStore
+from .provenance import Provenance, classify_provenance, lost_user_limits, user_quantities
 from .schemas import (
     BudgetFit,
     ClarifyingQuestion,
@@ -76,6 +79,8 @@ __all__ = [
 ]
 
 PLANNER_STAGE = "artifax_planner"
+MAX_PREFLIGHT_REPAIRS = 3          # targeted repair re-asks after a failed engine preflight
+MAX_DIAGNOSTIC_CHARS = 12_000      # far above any real report; cut (if ever) at a word boundary
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _FENCE_RE = re.compile(r"^\s*```[a-zA-Z0-9_-]*\s*\n(.*?)\n```\s*$", re.DOTALL)
 _FAILURE_TEXT_RE = re.compile(
@@ -178,9 +183,13 @@ BUDGET PRESET: {{budget_preset}} (cap ${{max_cost_usd}}, {{max_cycles}} cycles)
 """
 
 
-AUTO_COMPLETE_OVERRIDE = """AUTO-COMPLETE OVERRIDE: the user explicitly delegated every remaining unspecified detail. The original goal, every earlier partial answer in this conversation, the requested physics profile, the budget context, and any tagged project digest are binding user input and must be preserved. Do not ask any more clarifying questions: return kind="directive" with questions=[]. Autonomously choose physically realistic, internally coherent SI defaults for every missing detail: global constants with realistic magnitudes, strictly interior design-variable bounds that avoid singularities and division-by-zero corners, concrete objectives, and realistic hard constraints that at least one point in the design box can satisfy. Populate assumptions with 3-8 concise concrete assumed defaults. The executable draft MUST stay compact: use exactly 2 objectives, 2-4 design variables, and at least 1 but never more than 3 physical sanity constraints. Every objective or constraint metric that is not itself a design variable or locked constant MUST be defined either by its definition_expr or by a governing equation whose lhs_expr is exactly that metric name. Never emit both unless definition_expr copies the governing right-hand side exactly; when in doubt, omit the redundant definition_expr and keep the governing equation. Use only smooth closed-form algebra in these definitions: no piecewise/conditional branches, lookup tables, min/max/clamp/step/abs, implicit solver loops, or transcendental functions such as exp/ln/trigonometric calls. Every symbol in every definition_expr, rhs_expr, and governing equation must close over design variables, locked constants, pi/e, or another explicitly defined metric; every denominator must remain strictly positive over the whole closed design box. If more constraint ideas seem useful, keep only the most safety-critical three instead of exceeding that limit. Do not invent a separate minimum-performance, minimum-area, maximum-cost, or maximum-mass constraint that merely duplicates an objective; constraints must add independent safety, temperature, stress, or manufacturability limits. Before writing any numeric performance threshold, evaluate the same closed-form algebra at the box corners and choose a threshold the box can actually reach with margin. Keep prose and structure exactly numerically consistent: every number written in directive_text must appear with the same value and coherent SI unit in the structured draft, and every structured number must be copied into directive_text. Never transform a user-stated range into a different quantity (for example diameter into radius); user-selected bounds must remain the same values in the same SI units. If an assumed value such as a temperature is mentioned in prose, lock exactly that value as a constant or remove the mention. Return a complete directive_text and a valid executable task draft now, ready for immediate execution."""
+AUTO_COMPLETE_OVERRIDE = """AUTO-COMPLETE OVERRIDE: the user explicitly delegated every remaining unspecified detail. The original goal, every earlier partial answer in this conversation, the requested physics profile, the budget context, and any tagged project digest are binding user input and must be preserved. Do not ask any more clarifying questions: return kind="directive" with questions=[]. Autonomously choose physically realistic, internally coherent SI defaults for every missing detail: global constants with realistic magnitudes, strictly interior design-variable bounds that avoid singularities and division-by-zero corners, concrete objectives, and realistic hard constraints that at least one point in the design box can satisfy. Populate assumptions with 3-8 concise concrete assumed defaults. The executable draft MUST stay compact: use exactly 2 objectives, 2-4 design variables, and at least 1 but never more than 3 physical sanity constraints. Every objective or constraint metric that is not itself a design variable or locked constant MUST be defined either by its definition_expr or by a governing equation whose lhs_expr is exactly that metric name. Never emit both unless definition_expr copies the governing right-hand side exactly; when in doubt, omit the redundant definition_expr and keep the governing equation. Use only smooth closed-form algebra in these definitions: no piecewise/conditional branches, lookup tables, min/max/clamp/step/abs, implicit solver loops, or transcendental functions such as exp/ln/trigonometric calls. Every symbol in every definition_expr, rhs_expr, and governing equation must close over design variables, locked constants, pi/e, or another explicitly defined metric; every denominator must remain strictly positive over the whole closed design box. If more constraint ideas seem useful, keep only the most safety-critical three instead of exceeding that limit. Do not invent a separate minimum-performance, minimum-area, maximum-cost, or maximum-mass constraint that merely duplicates an objective; constraints must add independent safety, temperature, stress, or manufacturability limits. Before writing any numeric performance threshold, evaluate the same closed-form algebra at the box corners and choose a threshold the box can actually reach with margin. Keep prose and structure exactly numerically consistent: every number written in directive_text must appear with the same value and coherent SI unit in the structured draft, and every structured number must be copied into directive_text. Never transform a user-stated range into a different quantity (for example diameter into radius); user-selected bounds must remain the same values in the same SI units. If an assumed value such as a temperature is mentioned in prose, lock exactly that value as a constant or remove the mention. Return a complete directive_text and a valid executable task draft now, ready for immediate execution.
 
-TAGGED_REVISION_AUTO_COMPLETE_ADDENDUM = """TAGGED REVISION AUTO-COMPLETE: You are creating a Linked Revision of the tagged parent project in <project_context>. Preserve EVERY unchanged parent constant, design variable name and bound, objective, constraint, and governing equation verbatim. Only modify or add the specific bounds, variables, constants, constraints, objectives, or governing equations requested by the user's follow-up. List every newly chosen default in "assumptions" (1-8 concise items) and list each delta in "changes_vs_parent". Ensure the revised box has at least one feasible corner or midpoint satisfying every hard constraint (inherited + new) with margin."""
+WORK IN THIS ORDER. (1) Pick ONE physically realistic nominal design point first, with an order-of-magnitude for every design variable and constant taken from real hardware. (2) Evaluate every governing equation and definition numerically at that point, carrying units (J vs kJ, Pa vs MPa, m vs mm, mass ratios vs percentages): every intermediate value must be physically plausible. (3) Check every hard constraint at that point with real margin; if one fails, fix the constant, the law or your own assumption now. (4) Only then draw each [lo, hi] box around the nominal point. Prefer short, smooth, unit-consistent laws over long nested rational expressions that blow up at the box edges. Every constraint you invent is a liability: when the user stated a hard limit, add at most one of your own, and only after computing it at the nominal point with at least 20% margin. A quantity you cannot derive reliably belongs in a design variable or a locked constant with a realistic value, not in a long chain of assumed laws.
+
+WHO OWNS WHAT. Numbers, limits, bounds and formulas stated by the user (or locked by a parent project) are binding: copy them exactly and never relax, weaken or drop them. Everything else is your assumption and is yours to get right. Put the names of the design variables and constants, and the ids of the constraints, that the user themselves stated into "user_mandated"."""
+
+TAGGED_REVISION_AUTO_COMPLETE_ADDENDUM = """TAGGED REVISION AUTO-COMPLETE: You are creating a Linked Revision of the tagged parent project in <project_context>. Preserve EVERY unchanged parent constant, design variable name and bound, objective, constraint, and governing equation verbatim. Only modify or add the specific bounds, variables, constants, constraints, objectives, or governing equations requested by the user's follow-up. List every newly chosen default in "assumptions" (1-8 concise items) and list each delta in "changes_vs_parent". Ensure the revised box has at least one feasible point inside it (corner, midpoint or interior) satisfying every hard constraint (inherited + new) with margin."""
 
 
 def self_infeasibility_errors(task: Any) -> list[str]:
@@ -453,6 +462,7 @@ def _rename_auto_symbol_case_collisions(cand: PlannerDirectiveLLM) -> PlannerDir
         "constants": constants,
         "governing_equations": equations,
         "assumptions": [rewrite(a) or "" for a in cand.assumptions],
+        "user_mandated": [mapping.get(n, n) for n in cand.user_mandated],
     })
 
 
@@ -632,53 +642,15 @@ def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "") -> lis
     return errors[:12]
 
 
-def _auto_closed_box_feasibility_errors(cand: PlannerDirectiveLLM) -> list[str]:
-    """Zero-token plausibility gate for delegated drafts: evaluate explicit acyclic algebra on the closed design box.
-
-    This is not a certificate and does not replace INIT_LOCK or Falsum. It merely enforces the planner's own delegated-design
-    contract before launch, preventing an auto-filled requirement that is nowhere satisfiable in its own box.
-    """
+def _input_equality_errors(cand: PlannerDirectiveLLM) -> list[str]:
+    """An equality written over swept inputs only must hold on the whole box, not at one lucky point."""
     names = [dv.name for dv in cand.design_variables]
-    if not names or len(names) > 4:
+    if not names or len(names) > 10:
         return []
     corners = [[]]
     for dv in cand.design_variables:
         corners = [p + [float(dv.lo)] for p in corners] + [p + [float(dv.hi)] for p in corners]
     points = [[(float(dv.lo) + float(dv.hi)) / 2.0 for dv in cand.design_variables]] + corners
-
-    definitions: dict[str, str] = {}
-    for eq in cand.governing_equations:
-        lhs = eq.lhs_expr.strip()
-        if _IDENT_RE.fullmatch(lhs):
-            definitions.setdefault(lhs, eq.rhs_expr)
-    for item in (*cand.objectives, *cand.constraints):
-        metric = str(item.metric_port).rsplit(".", 1)[-1]
-        if getattr(item, "definition_expr", None):
-            definitions.setdefault(metric, item.definition_expr)
-
-    def environment(point: list[float]) -> dict[str, float]:
-        env = {c.name: float(c.value) for c in cand.constants}
-        env.update({"pi": 3.141592653589793, "e": 2.718281828459045, "e_euler": 2.718281828459045})
-        env.update({dv.name: float(x) for dv, x in zip(cand.design_variables, point)})
-        for _ in range(len(definitions) + 1):
-            progressed = False
-            for metric, expr in definitions.items():
-                if metric in env and math_isfinite(env[metric]):
-                    continue
-                try:
-                    value = eval_orchestration_rhs(expr, env)
-                except Exception:
-                    continue
-                if math_isfinite(value):
-                    env[metric] = value
-                    progressed = True
-            if not progressed:
-                break
-        return env
-
-    def math_isfinite(value: float) -> bool:
-        return value == value and value not in (float("inf"), float("-inf"))
-
     fixed_inputs = {c.name: float(c.value) for c in cand.constants}
     fixed_inputs.update({"pi": 3.141592653589793, "e": 2.718281828459045, "e_euler": 2.718281828459045})
     input_symbols = set(fixed_inputs) | set(names)
@@ -696,65 +668,161 @@ def _auto_closed_box_feasibility_errors(cand: PlannerDirectiveLLM) -> list[str]:
                 rhs = eval_orchestration_rhs(eq.rhs_expr, env)
             except (ArithmeticError, ValueError):
                 continue
-            if (math_isfinite(lhs) and math_isfinite(rhs)
+            if (math.isfinite(lhs) and math.isfinite(rhs)
                     and abs(lhs - rhs) > eq.rel_tolerance * max(abs(lhs), abs(rhs), 1e-12)):
                 return [f"AUTO_MODEB_INPUT_EQUALITY_MISMATCH: governing equation {eq.equation_id} "
                         f"({eq.lhs_expr} = {eq.rhs_expr}) does not hold over the swept box "
                         f"({lhs:g} != {rhs:g} at {dict(zip(names, point))}). If it is a limit, use a hard inequality; "
                         "if it is a required equality, eliminate a dependent input using a closed-form law."]
+    return []
 
-    def holds(con: Any, env: dict[str, float]) -> tuple[bool, float, float]:
-        metric = str(con.metric_port).rsplit(".", 1)[-1]
-        lhs = float(env.get(metric, float("nan")))
-        if con.rhs_expr:
-            try:
-                rhs = float(eval_orchestration_rhs(con.rhs_expr, env))
-            except Exception:
-                rhs = float("nan")
-        else:
-            rhs = float(con.threshold)
-        if not (math_isfinite(lhs) and math_isfinite(rhs)):
-            return False, lhs, rhs
-        op = con.comparator
-        ok = {"<=": lhs <= rhs, "<": lhs < rhs, ">=": lhs >= rhs, ">": lhs > rhs, "==": lhs == rhs}.get(op, False)
-        return bool(ok), lhs, rhs
 
-    evaluated: list[tuple[list[float], dict[str, float]]] = []
-    best: tuple[int, list[str], dict[str, float], list[float]] | None = None
-    for point in points:
-        env = environment(point)
-        evaluated.append((point, env))
-        violated: list[str] = []
-        for con in cand.constraints:
-            ok, lhs, rhs = holds(con, env)
-            if not ok:
-                violated.append(f"{con.constraint_id} ({con.metric_port} {con.comparator} {rhs:g}; got {lhs:g})")
-        if not violated:
-            return []
-        rank = len(violated)
-        if best is None or rank < best[0]:
-            best = (rank, violated, env, point)
-    detail = "; ".join(best[1][:3]) if best else "no evaluable constraints"
-    achievable = ""
-    if best and cand.constraints:
-        worst_id = best[1][0].split(" ", 1)[0] if best[1] else ""
-        con = next((c for c in cand.constraints if c.constraint_id == worst_id), cand.constraints[0])
-        rows = []
-        for point, env in evaluated:
-            ok, lhs, rhs = holds(con, env)
-            if math_isfinite(lhs):
-                rows.append((lhs, point))
-        if rows:
-            want_min = con.comparator in ("<=", "<")
-            lhs, point = (min if want_min else max)(rows, key=lambda x: x[0])
-            assign = ", ".join(f"{dv.name}={x:g}" for dv, x in zip(cand.design_variables, point))
-            direction = "minimum" if want_min else "maximum"
-            achievable = (f" Best grid-{direction} for {con.metric_port} is {lhs:g} at ({assign}); "
-                          f"the threshold {con.threshold if con.threshold is not None else con.rhs_expr} is unreachable.")
-    return ["AUTO_MODEB_BOX_INFEASIBLE: no corner or midpoint of the auto-chosen closed design box satisfies every hard "
-            "constraint under the explicit closed-form governing algebra; best grid point still violates " + detail +
-            "." + achievable + " Evaluate the formulas before answering, then relax the AI-assumed threshold/load, widen realistic bounds, remove a redundant objective-duplicating constraint, or "
-            "choose physically stronger constants; do not launch an auto-completed requirement that is infeasible as drafted."]
+def _auto_box_gate(cand: PlannerDirectiveLLM, frozen: Frozen = Frozen()) -> tuple[list[str], BoxAnalysis | None]:
+    """Zero-token plausibility gate for delegated drafts: is every hard requirement satisfiable somewhere in the box?
+
+    Not a certificate (INIT_LOCK and Falsum remain the authorities); it stops an auto-filled requirement that is nowhere
+    satisfiable in its own box before launch, and hands the repair model the full arithmetic of why."""
+    if not cand.design_variables:
+        return [], None
+    if mismatch := _input_equality_errors(cand):
+        return mismatch, None
+    analysis = analyze_design_box(cand, frozen=frozen)
+    return ([] if analysis.feasible else [analysis.report]), analysis
+
+
+def _auto_closed_box_feasibility_errors(cand: PlannerDirectiveLLM) -> list[str]:
+    return _auto_box_gate(cand)[0]
+
+
+_STRUCTURAL_LITERALS = frozenset({0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0})
+
+
+def _user_impossibility(cand: PlannerDirectiveLLM, prov: Provenance, user_text: str) -> tuple[bool, bool]:
+    """(the user-stated constraints alone cannot hold and no AI assumption can cure it, the user also wrote every law).
+
+    Only the first flag makes an infeasible draft a faithful specification the engine may certify as infeasible."""
+    mine = [c for c in cand.constraints if c.constraint_id in prov.constraints]
+    if not mine:
+        return False, False
+    restricted = cand.model_copy(update={"constraints": mine})
+    alone = analyze_design_box(restricted, frozen=prov.frozen)
+    if alone.feasible or alone.anchor is not None or alone.constant_fixes:
+        return False, False
+    model = build_box_model(restricted)
+    symbols: set[str] = set()
+    for con in model.constraints:
+        symbols |= model.constraint_symbols(con)
+    laws = symbols & set(model.definitions)
+    stated = {q.raw for q in user_quantities(user_text)}
+    for name in laws - prov.laws:
+        for literal in re.findall(r"(?<![A-Za-z_0-9.])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", model.definitions[name][0]):
+            if float(literal) not in _STRUCTURAL_LITERALS and float(literal) not in stated:
+                return False, False        # an invented literal factor may be the real mistake
+    return True, laws <= prov.laws
+
+
+def _calibrate_to_anchor(cand: PlannerDirectiveLLM, analysis: BoxAnalysis) -> PlannerDirectiveLLM | None:
+    """Last resort, zero LLM: move only AI-assumed bounds (modestly) so the box contains the verified feasible anchor."""
+    anchor = analysis.anchor
+    if anchor is None or anchor.expansion > 5.0:
+        return None
+    variables = [dv.model_copy(update={"lo": anchor.bounds[dv.name][0], "hi": anchor.bounds[dv.name][1]})
+                 for dv in cand.design_variables]
+    moved = cand.model_copy(update={"design_variables": variables})
+    text = _sync_text_with_draft(cand.directive_text, cand, moved)
+    names = {change[0] for change in anchor.changed}
+    notes = [f"{dv.name} range = [{dv.lo:g}, {dv.hi:g}] {dv.unit_expr} (assumed; recalibrated to a verified feasible box)"
+             for dv in variables if dv.name in names]
+    kept = [a for a in cand.assumptions
+            if not any(re.search(rf"(?<![A-Za-z0-9_]){re.escape(n)}(?![A-Za-z0-9_])", a) for n in names)]
+    return moved.model_copy(update={"directive_text": text[:3300], "assumptions": (kept[:8 - len(notes)] + notes)[:8]})
+
+
+def _sync_assumptions(assumptions: list[str], draft: Any) -> list[str]:
+    """A repaired or trimmed draft must not ship an `name = old value` or `name in [old, old]` assumption."""
+    constants = getattr(draft, "global_constants", None) or getattr(draft, "constants", ())
+    number = r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+
+    def differs(stated: str, actual: float) -> bool:
+        return abs(float(stated) - actual) > 2e-3 * max(abs(float(stated)), abs(actual), 1e-300)
+
+    out = []
+    for text in assumptions:
+        for c in constants:
+            m = re.search(rf"(?<![A-Za-z0-9_]){re.escape(c.name)}\s*=\s*{number}(?![\d./*^])", text)
+            if m and differs(m.group(1), float(c.value)):
+                unit = "" if str(c.unit_expr).strip() in ("", "1") else f" {c.unit_expr}"
+                text = f"{c.name} = {c.value:g}{unit} (assumed)"
+        for dv in draft.design_variables:
+            m = re.search(rf"(?<![A-Za-z0-9_]){re.escape(dv.name)}(?![A-Za-z0-9_])[^\[\]]{{0,24}}\[\s*{number}\s*,\s*{number}\s*\]", text)
+            if m and (differs(m.group(1), float(dv.lo)) or differs(m.group(2), float(dv.hi))):
+                unit = "" if str(dv.unit_expr).strip() in ("", "1") else f" {dv.unit_expr}"
+                text = f"{dv.name} range = [{dv.lo:g}, {dv.hi:g}]{unit} (assumed)"
+        out.append(text)
+    return list(dict.fromkeys(out))
+
+
+def _user_statement_text(req: PlannerRequest) -> str:
+    """Only what the user said: the planner's own question text echoed inside an answer message is not a user statement."""
+    parts = [req.draft]
+    for message in req.messages:
+        if message.role != "user":
+            continue
+        text = message.text
+        if text.lstrip().startswith("Clarification answers:"):
+            text = "\n".join(line.rsplit("?", 1)[-1] for line in text.splitlines()[1:])
+        parts.append(text)
+    if req.clarification_state is not None:
+        parts.extend(a.answer for a in req.clarification_state.answers)
+    return "\n".join(dict.fromkeys(filter(None, parts)))
+
+
+def _clip_words(text: str, limit: int) -> str:
+    """Shorten at a word boundary (never mid-identifier or mid-number)."""
+    if len(text) <= limit:
+        return text
+    cut = text[: max(0, limit - 2)]
+    boundary = max(cut.rfind(" "), cut.rfind("\n"))
+    return (cut[:boundary] if boundary > 0 else cut).rstrip(" ,;:(") + " \u2026"
+
+
+def _repair_feedback(cand: PlannerDirectiveLLM, prov: Provenance, rejected: list[str], *, last: bool = False) -> str:
+    """Who owns which value, and what has already failed, for one bounded auto-complete repair turn."""
+    constants = [c.name for c in cand.constants]
+    mine_bounds = [f"{n}.{end}" for n, end in sorted(prov.endpoints)]
+    mine = sorted(prov.constraints) + sorted(prov.constants) + mine_bounds
+    free_bounds = [dv.name for dv in cand.design_variables
+                   if not {(dv.name, "lo"), (dv.name, "hi")} <= prov.endpoints]
+    free = [c for c in constants if c not in prov.constants]
+    lines = [
+        "\nUSER-STATED (binding, never relax, weaken, rescale or drop): " + (", ".join(mine) or "none identified"),
+        "AI-ASSUMED (yours to correct): bounds of " + (", ".join(free_bounds) or "none")
+        + "; constants " + (", ".join(free) or "none")
+        + "; constraints " + (", ".join(c.constraint_id for c in cand.constraints
+                                        if c.constraint_id not in prov.constraints) or "none")
+        + "; the form and scaling of your own equations.",
+        "Never alter a law of physics to make a user-stated limit reachable. If the user's own limits are physically "
+        "impossible, keep the faithful physics and the user's limits unchanged.",
+        "Constraints you invented are optional: delete a failing one, together with the laws only it needs, rather than "
+        "tuning it again (keep at least one constraint, and every user-stated one).",
+        "After the repair, directive_text, assumptions and every structured number must agree with each other.",
+    ]
+    if last:
+        lines.append("LAST ATTEMPT: do not patch. Rebuild the model with the fewest, shortest closed-form laws you can verify "
+                     "numerically by hand, keeping every user-stated value and limit, and no assumed limit you have not checked.")
+    if rejected:
+        lines.append("Already rejected, do not repeat: " + " | ".join(rejected[-3:]))
+    return "\n".join(lines)
+
+
+def _draft_signature(cand: PlannerDirectiveLLM) -> str:
+    bounds = "; ".join(f"{dv.name}[{dv.lo:g},{dv.hi:g}]" for dv in cand.design_variables)
+    constants = "; ".join(f"{c.name}={c.value:g}" for c in cand.constants)
+    limits = "; ".join(f"{c.metric_port}{c.comparator}{c.rhs_expr or f'{c.threshold:g}'}" for c in cand.constraints)
+    laws = "; ".join(f"{e.lhs_expr}={e.rhs_expr}" for e in cand.governing_equations)
+    laws += "; ".join(f"{i.metric_port}={i.definition_expr}" for i in (*cand.objectives, *cand.constraints)
+                      if i.definition_expr)
+    return f"bounds {bounds} / constants {constants} / limits {limits} / laws {laws}"
 
 
 def normalize_task_id(v: Any) -> Any:
@@ -789,6 +857,7 @@ class PlannerDirectiveLLM(BaseModel):
     profile_rationale: str = Field("", max_length=300)
     assumptions: list[str] = Field(default_factory=list, max_length=8)
     changes_vs_parent: list[str] = Field(default_factory=list, max_length=12)
+    user_mandated: list[str] = Field(default_factory=list, max_length=24)
 
 
 class PlannerLLMOut(BaseModel):
@@ -1568,12 +1637,14 @@ class PlannerService:
                     task_spec_draft=None, recommended_physics_profile=cand.recommended_physics_profile,
                     profile_rationale=cand.profile_rationale[:300], assumptions=list(cand.assumptions)[:8],
                     warnings=["AUTO_COMPLETE_FAILED: the AI-completed draft did not pass deterministic validation; do not launch it."][:8],
-                    draft_errors=[redact_secrets(e)[:300] for e in errors[:4]], refines_project_id=req.tagged_project_id,
+                    draft_errors=[_clip_words(redact_secrets(e), MAX_DIAGNOSTIC_CHARS) for e in errors[:4]],
+                    refines_project_id=req.tagged_project_id,
                     changes_vs_parent=list(cand.changes_vs_parent)[:12], budget_fit=bfit, ready=False,
                     preflight_digest=None, contract_digest=contract.contract_digest, repairs_applied=[],
                     preflight_findings=[PreflightFindingView(
                         code=(re.match(r"[A-Z][A-Z0-9_]{3,}", e) or [None])[0] or "AUTO_COMPLETE_INVALID",
-                        severity="BLOCK", stage="PLANNER", message=redact_secrets(e)[:240], offenders=[], auto_fix="REGEN_LLM")
+                        severity="BLOCK", stage="PLANNER", message=_clip_words(redact_secrets(e).split("\n", 1)[0], 240),
+                        offenders=[], auto_fix="REGEN_LLM")
                         for e in errors[:8]],
                     handoff=None)
 
@@ -1591,12 +1662,14 @@ class PlannerService:
                     task_spec_draft=None, recommended_physics_profile=req.physics_profile,
                     profile_rationale="No runnable physics profile recommendation because completion failed.",
                     assumptions=[], warnings=["AUTO_COMPLETE_FAILED: no executable draft is available; do not launch this plan."],
-                    draft_errors=[redact_secrets(e)[:300] for e in errors[:4]], refines_project_id=req.tagged_project_id,
+                    draft_errors=[_clip_words(redact_secrets(e), MAX_DIAGNOSTIC_CHARS) for e in errors[:4]],
+                    refines_project_id=req.tagged_project_id,
                     changes_vs_parent=[], budget_fit=bfit, ready=False, preflight_digest=None,
                     contract_digest=contract.contract_digest, repairs_applied=[],
                     preflight_findings=[PreflightFindingView(
                         code="AUTO_COMPLETE_INVALID", severity="BLOCK", stage="PLANNER",
-                        message=redact_secrets(e)[:240], offenders=[], auto_fix="REGEN_LLM") for e in errors[:8]],
+                        message=_clip_words(redact_secrets(e).split("\n", 1)[0], 240), offenders=[], auto_fix="REGEN_LLM")
+                        for e in errors[:8]],
                     handoff=None)
 
             def _auto_structural_errors(candidate: PlannerLLMOut) -> list[str]:
@@ -1746,20 +1819,71 @@ class PlannerService:
 
                 def _as_findings(errs: list[str]) -> list[Finding]:
                     return [Finding(code=(re.match(r"[A-Z][A-Z0-9_]{3,}", e) or [None])[0] or "PLANNER_DRAFT_INVALID",
-                                    severity="BLOCK", stage="S0", message=e[:220], auto_fix="REGEN_LLM", detail=e) for e in errs]
+                                    severity="BLOCK", stage="S0", message=_clip_words(e.split("\n", 1)[0], 220),
+                                    auto_fix="REGEN_LLM", detail=e) for e in errs]
 
-                def _evaluate(cand: PlannerDirectiveLLM, *, trim: bool = False,
-                              render_from_draft: bool = False) -> tuple[Any, str, list[Finding]]:
+                statement_text = _user_statement_text(req)
+                parent_lock = parent_ms if is_revision else None
+                analyses: dict[str, BoxAnalysis] = {}
+                passthrough_drafts: set[str] = set()
+
+                def _provenance(cand: PlannerDirectiveLLM) -> Provenance:
+                    return classify_provenance(cand, statement_text, parent_lock)
+
+                def _box_errors(cand: PlannerDirectiveLLM, passthrough: bool) -> list[str]:
+                    """Box feasibility; an impossibility the user stated themselves is kept faithful for the engine to certify."""
+                    signature = _draft_signature(cand)
+                    prov = _provenance(cand)
+                    errors, analysis = _auto_box_gate(cand, prov.frozen)
+                    if analysis is None:
+                        return errors
+                    analyses[signature] = analysis
+                    if analysis.feasible or signature in passthrough_drafts:
+                        return []
+                    mine, laws_stated = _user_impossibility(cand, prov, statement_text)
+                    if mine and (laws_stated or passthrough):
+                        passthrough_drafts.add(signature)
+                        return []
+                    if mine:
+                        errors = [errors[0] + "\nThe user-stated limits alone cannot hold under the current laws. Check your laws "
+                                  "once; if they are the correct physics, return them and the user's limits unchanged."]
+                    return errors
+
+                def _static_errors(cand: PlannerDirectiveLLM, text: str) -> list[str]:
+                    """Engine findings (units, symbols, scope) of a box-rejected draft, so one repair turn fixes both."""
+                    try:
+                        run = run_engine_preflight(
+                            TaskSpecDraft(
+                                task_id=cand.task_id, physical_regime=cand.regime,
+                                required_subsystems=tuple(cand.subsystems), design_variables=tuple(cand.design_variables),
+                                objectives=tuple(cand.objectives), constraints=tuple(cand.constraints),
+                                global_constants=tuple(cand.constants),
+                                governing_equations=tuple(cand.governing_equations)),
+                            text, contract, profile=engine_profile, user_goal=all_user_text or req.draft,
+                            last_user_text=last_user_text or req.draft, auto_repair=True, infeasibility_ms=None,
+                            delegated=delegated, placeholders=not is_revision)
+                    except (ValidationError, ValueError):
+                        return []
+                    return [f.detail for f in run.blocks[:3]]
+
+                def _evaluate(cand: PlannerDirectiveLLM, *, trim: bool = False, render_from_draft: bool = False,
+                              passthrough: bool = False) -> tuple[Any, str, list[Finding]]:
                     """Engine preflight S0-S10 of one candidate. Runs for EVERY directive (not only delegated / draft requests)."""
                     text = _text_for(cand)
                     early = _open_ended_errors(cand, strict_compact=auto_active, is_revision=is_revision) if delegated else []
                     if auto_active:
                         early.extend(_objective_answer_errors(cand, objective_answers))
                         early.extend(_auto_modeb_errors(cand, user_text=all_user_text or req.draft))
-                        if not early:
-                            early.extend(_auto_closed_box_feasibility_errors(cand))
+                        if lost := lost_user_limits(cand, statement_text, parent_lock, revision=is_revision,
+                                                    follow_up=user_goal):
+                            early.append("AUTO_USER_CONSTRAINT_LOST: the draft no longer enforces these user-stated hard "
+                                         "limits: " + "; ".join(lost) + ". Add each one as a hard constraint with exactly the "
+                                         "user's value and direction (never relax, weaken or drop it); change your own "
+                                         "assumptions instead.")
                     if early:
                         return None, text, _as_findings(early)
+                    if auto_active and (box := _box_errors(cand, passthrough)):
+                        return None, text, _as_findings(box + _static_errors(cand, text))
                     try:
                         tsd = TaskSpecDraft(
                             task_id=cand.task_id, physical_regime=cand.regime, required_subsystems=tuple(cand.subsystems),
@@ -1772,10 +1896,12 @@ class PlannerService:
                         text = _structured_auto_text(source, tsd)
                     if auto_active and len(text) > 3300:
                         return None, text, _as_findings(["AUTO_COMPLETE_DIRECTIVE_TOO_LONG: directive exceeds the lock limit."])
+                    # a faithful user-stated impossibility must reach the engine: its own prover certifies it
+                    s6_budget = None if auto_active and _draft_signature(cand) in passthrough_drafts else S6_HTTP_BUDGET_MS
                     run = run_engine_preflight(
                         tsd, text, contract, profile=engine_profile, user_goal=all_user_text or req.draft,
                         last_user_text=last_user_text or req.draft, auto_repair=True, auto_trim=trim,
-                        infeasibility_ms=S6_HTTP_BUDGET_MS, delegated=delegated, placeholders=not is_revision)
+                        infeasibility_ms=s6_budget, delegated=delegated, placeholders=not is_revision)
                     new_text = text
                     if run.draft is not tsd:
                         new_text = (_structured_auto_text(source, run.draft) if render_from_draft
@@ -1785,7 +1911,7 @@ class PlannerService:
                             run = run_engine_preflight(
                                 run.draft, new_text, contract, profile=engine_profile, user_goal=all_user_text or req.draft,
                                 last_user_text=last_user_text or req.draft, auto_repair=False,
-                                infeasibility_ms=S6_HTTP_BUDGET_MS, delegated=delegated, placeholders=not is_revision)
+                                infeasibility_ms=s6_budget, delegated=delegated, placeholders=not is_revision)
                             run.report = run.report.model_copy(update={"repaired": repaired_first})
                     findings = run.blocks
                     if auto_active and (lost := check_variable_bound_fidelity(run.draft, source)):
@@ -1793,8 +1919,22 @@ class PlannerService:
                                                   + "; ".join(lost)])
                     return run, new_text, findings
 
-                def _score(blocks: list[Finding]) -> tuple[int, int]:
-                    return len(blocks), sum(score_error_text(f.code + " " + f.message) for f in blocks)
+                def _depth(run: Any, blocks: list[Finding]) -> int:
+                    """How far a candidate got: 0 rejected on shape or algebra, 1 on box feasibility, 2 engine preflight."""
+                    if run is not None:
+                        return 2
+                    return int(any(f.code in ("AUTO_MODEB_BOX_INFEASIBLE", "AUTO_MODEB_INPUT_EQUALITY_MISMATCH")
+                                   for f in blocks))
+
+                def _score(cand: PlannerDirectiveLLM, run: Any, blocks: list[Finding]) -> tuple[bool, int, int, int, float]:
+                    analysis = analyses.get(_draft_signature(cand))
+                    distance = 0.0 if not blocks else (
+                        analysis.violation if analysis is not None and not analysis.feasible else 1e18)
+                    relaxed = any(f.code == "AUTO_USER_CONSTRAINT_LOST" for f in blocks)   # never a base to repair from
+                    # finding counts of different stages are not comparable: a draft that got further is closer to done
+                    depth = (_depth(run, blocks) if blocks else 3) if auto_active else 0
+                    return (relaxed, -depth, len(blocks),
+                            sum(score_error_text(f.code + " " + f.message) for f in blocks), distance)
 
                 def _repair_numeric_prose(cand, candidate_run, text, findings):
                     if auto_active and findings and all(f.code == "LOCK_NUMERIC_FIDELITY" for f in findings):
@@ -1808,12 +1948,15 @@ class PlannerService:
                     run, text_now, blocks = _repair_numeric_prose(d, run, text_now, blocks)
                 best = (d, run, text_now, blocks)
                 stagnant = 0
-                repair_round_limit = max(0, 2 - auto_repairs_used) if auto_active else 3
-                for _repair_round in range(repair_round_limit):
+                seen_drafts = {_draft_signature(d)}
+                discarded = ""
+                rejected = [_clip_words(_draft_signature(d), 600)]
+                for _repair_round in range(MAX_PREFLIGHT_REPAIRS):
                     if not blocks or any(f.auto_fix == "ASK_USER" for f in blocks):
                         break
-                    # Bounded repair re-asks (at most two in auto-complete, three otherwise): the exact diagnostics go back to the model, and a round is accepted
-                    # only if it strictly reduces (#BLOCK, severity); two non-reducing rounds stop the loop
+                    # Bounded repair re-asks: the exact, untruncated diagnostics go back to the model. An explicit
+                    # (non-auto-complete) draft stops after two rounds that do not reduce (#BLOCK, severity); auto-complete
+                    # uses its whole small budget and stops at the first clean pass.
                     compact_instruction = (
                         "COMPACTNESS IS HARD for this delegated completion: return exactly 2 objectives, "
                         "2-4 design variables, and 1-3 physical sanity constraints, every one backed by a smooth closed-form definition. "
@@ -1824,10 +1967,14 @@ class PlannerService:
                         "and 1-3 physical sanity constraints. Preserve every objective, design variable and constraint explicitly required "
                         "by the user; do not narrow the draft to the stricter auto-fill shape. "
                     )
+                    diagnostics = _clip_words("\n".join(f.detail for f in blocks[:4]), MAX_DIAGNOSTIC_CHARS)
+                    if auto_active:
+                        diagnostics += discarded + _repair_feedback(
+                            d, _provenance(d), list(dict.fromkeys(rejected)),
+                            last=_repair_round == MAX_PREFLIGHT_REPAIRS - 1)
                     repair_msgs = messages + [
                         {"role": "assistant", "content": redact_secrets(out.model_copy(update={"directive": d}).model_dump_json())},
-                        {"role": "user", "content": "The previous draft failed the engine preflight:\n"
-                         + "\n".join(f.detail[:600] for f in blocks[:4])
+                        {"role": "user", "content": "The previous draft failed the engine preflight:\n" + diagnostics
                          + "\nRepair the draft above rather than generating a new one. Resolve every undeclared symbol through a "
                          "declared variable, an explicit SI constant, or a governing equation using only defined symbols; use only "
                          "the allowed functions; copy every structured number into the directive text exactly, and make every number in the "
@@ -1849,27 +1996,61 @@ class PlannerService:
                     if auto_active:
                         d2 = _rename_auto_symbol_case_collisions(d2)
                         d2 = _drop_conflicting_auto_metric_definitions(d2)
+                    signature = _draft_signature(d2)
+                    repeated = signature in seen_drafts
+                    seen_drafts.add(signature)
                     run2, text2, blocks2 = _evaluate(d2, trim=_repair_round >= 1)
                     run2, text2, blocks2 = _repair_numeric_prose(d2, run2, text2, blocks2)
-                    if _score(blocks2) < _score(best[3]):
-                        best, stagnant = (d2, run2, text2, blocks2), 0
+                    if blocks2:
+                        rejected.append(_clip_words(signature, 600))
+                    new_score, best_score = _score(d2, run2, blocks2), _score(best[0], best[1], best[3])
+                    # on a tie auto-complete moves on, so the model always sees what its latest draft got wrong
+                    if new_score < best_score or (auto_active and new_score == best_score):
+                        best, discarded = (d2, run2, text2, blocks2), ""
+                        stagnant = 0 if new_score < best_score else stagnant + 1
                     else:
                         stagnant += 1
+                        discarded = ("\nYour latest repair was worse and was discarded, do not repeat its mistake: "
+                                     + _clip_words(blocks2[0].detail.split("\n", 1)[0], 500)) if blocks2 else ""
                     d, run, text_now, blocks = best[0], best[1], best[2], best[3]
                     out = out.model_copy(update={"directive": d})
-                    if stagnant >= 2 or not blocks:
+                    if not blocks or (stagnant >= 2 and not auto_active):
                         break
+                    if auto_active and repeated and blocks2 and _user_impossibility(d2, _provenance(d2), statement_text)[0]:
+                        break      # the model kept faithful physics twice: the user's own limits are the conflict
                 d, run, text_now, blocks = best
                 run, text_now, blocks = _repair_numeric_prose(d, run, text_now, blocks)
 
+                if blocks and auto_active:
+                    kept = _evaluate(d, passthrough=True)
+                    if not kept[2] or (_draft_signature(d) in passthrough_drafts):
+                        run, text_now, blocks = _repair_numeric_prose(d, *kept)
+                    else:
+                        analysis = analyses.get(_draft_signature(d))
+                        moved = _calibrate_to_anchor(d, analysis) if analysis is not None else None
+                        if moved is not None:
+                            candidate = _repair_numeric_prose(moved, *_evaluate(moved))
+                            if not candidate[2]:
+                                d, (run, text_now, blocks) = moved, candidate
+                                warnings.append("AI-assumed bounds were recalibrated deterministically to a verified "
+                                                "feasible box; no user-stated value changed.")
+                if auto_active:
+                    out = out.model_copy(update={"directive": d})
+                    if not blocks and _draft_signature(d) in passthrough_drafts:
+                        warnings.append("Your stated limits cannot all hold under the stated physics. They are kept exactly "
+                                        "as written so the engine can certify infeasibility; no limit was relaxed.")
+                    elif not blocks and (checked := analyses.get(_draft_signature(d))) is not None:
+                        warnings.extend(checked.warnings)
+
                 if blocks:
                     if auto_active:
-                        errors = [(f.detail or f"{f.code}: {f.message}")[:600] for f in blocks[:4]]
+                        errors = [f.detail or f"{f.code}: {f.message}" for f in blocks[:4]]
                         failure_proposal = _auto_failure_proposal(d, errors)
                         return _finish(
                             "directive",
                             "Auto-fill could not produce an executable engineering plan after bounded repair. The deterministic "
-                            "validator still rejects the draft; inspect draft_errors, edit the goal, or answer the missing details explicitly.",
+                            "validator still rejects the draft; inspect draft_errors, edit the goal, or answer the missing details "
+                            "explicitly.\n\n" + _clip_words(errors[0].split("\n", 1)[0], 600),
                             [], failure_proposal, assumed_defaults=list(d.assumptions)[:8], auto_completed=False)
                     # never ship an unchecked "ready" directive: ask the user the targeted question instead
                     qs: list[ClarifyingQuestion] = []
@@ -1877,7 +2058,7 @@ class PlannerService:
                         topic = {"S1": "constants", "S2": "bounds_units", "S0": "bounds_units", "S3": "objective", "S5": "bounds_units",
                                  "S6": "constraint", "S8": "scope", "S9": "constants"}.get(f.stage, "scope")
                         q = f.question or (f"The draft still violates {f.code}: {f.message} How should it be restated?")
-                        qs.append(ClarifyingQuestion(id=f"q{len(qs) + 1}", topic=topic, question=q[:300]))
+                        qs.append(ClarifyingQuestion(id=f"q{len(qs) + 1}", topic=topic, question=_clip_words(q, 300)))
                     clarify = ("Before I can hand this to the engine I need to settle " + ("this point" if len(qs) == 1
                                else "these points") + ".", qs)
                 else:
@@ -1916,7 +2097,9 @@ class PlannerService:
                         directive_text=cleaned_text[:3300], summary=summary,
                         task_spec_draft=draft_dict if (req.want_task_spec_draft or auto_active) else None,
                         recommended_physics_profile=rec_profile, profile_rationale=d.profile_rationale[:300],
-                        assumptions=list(d.assumptions)[:8], warnings=warnings[:8], draft_errors=[],
+                        assumptions=(_sync_assumptions(list(d.assumptions), tsd_final) if auto_active
+                                     else list(d.assumptions))[:8],
+                        warnings=warnings[:8], draft_errors=[],
                         refines_project_id=req.tagged_project_id, changes_vs_parent=list(d.changes_vs_parent)[:12],
                         budget_fit=bfit, ready=True, preflight_digest=digest, contract_digest=contract.contract_digest,
                         repairs_applied=list(run.report.repaired)[:12],

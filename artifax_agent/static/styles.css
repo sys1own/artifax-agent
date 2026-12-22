@@ -570,6 +570,18 @@ body[data-rail="expanded"] #rail { display: flex; }
   font-size: 12px;
   line-height: 1.45;
 }
+.diag-details { margin-top: 6px; }
+.diag-details summary { cursor: pointer; font-weight: 650; }
+.diag-block {
+  margin: 6px 0 0;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text2);
+}
 .msg-head-group {
   display: inline-flex;
   align-items: center;

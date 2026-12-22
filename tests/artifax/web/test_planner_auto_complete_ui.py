@@ -394,3 +394,54 @@ def test_auto_fill_remains_visible_but_disabled_on_preflight_downgraded_cards(tm
     finally:
         server.should_exit = True
         thread.join(timeout=5.0)
+
+
+LONG_DIAGNOSTIC = (
+    "AUTO_MODEB_BOX_INFEASIBLE: no point of the closed design box satisfies every hard constraint; wall_temp_limit "
+    "(T_t3 <= 1600 K): best T_t3 = 4154.34 (limit 1600, 2.6x over the limit)\n"
+    "Best design point: R_c=0.07, A_e_ratio=2.5\n"
+    + "\n".join(f"- derived_quantity_{i} = a_very_long_identifier_{i}*another_identifier_{i} = {i}.5" for i in range(40))
+    + "\nSuspect AI-assumed constant: cp_gas = 1150 J/(kg*K) <script>window.__xss=1</script> END_OF_DIAGNOSTIC"
+)
+
+
+@pytest.mark.browser
+def test_long_failure_diagnostic_is_shown_whole_in_a_scrollable_block(tmp_path: Path) -> None:
+    server, thread, base_url = _server(tmp_path)
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    external_requests: list[str] = []
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(**_launch_kwargs())
+            page = browser.new_context(viewport={"width": 900, "height": 750}).new_page()
+            _install_common_guards(page, base_url, console_errors, page_errors, external_requests)
+
+            def _planner(route):
+                body = json.loads(route.request.post_data or "{}")
+                payload = _clarify_response()
+                if body.get("auto_complete"):
+                    payload = _auto_response(ready=False)
+                    payload["proposal"]["draft_errors"] = [LONG_DIAGNOSTIC]
+                route.fulfill(status=200, content_type="application/json", body=json.dumps(payload))
+
+            page.route("**/api/v1/planner/plan", _planner)
+            _start_clarification(page, base_url)
+            page.click(".auto-fill-btn")
+            notice = page.locator(".clarify-notice:not([hidden])")
+            notice.wait_for(timeout=8000)
+
+            headline = notice.evaluate("el => el.firstChild.textContent")
+            first_line = LONG_DIAGNOSTIC.split("\n")[0]
+            assert headline == first_line, "the headline is never cut mid-identifier"
+            notice.locator("summary").click()
+            block = notice.locator("pre.diag-block")
+            playwright_sync.expect(block).to_be_visible()
+            assert block.evaluate("el => el.textContent") == LONG_DIAGNOSTIC
+            assert block.evaluate("el => el.scrollHeight > el.clientHeight") is True
+            assert page.evaluate("() => window.__xss === undefined") is True
+            assert external_requests == [] and console_errors == [] and page_errors == []
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5.0)

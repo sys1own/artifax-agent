@@ -1,0 +1,334 @@
+"""User-explicit versus AI-assumed provenance of an auto-completed draft (deterministic, zero LLM).
+
+Auto-fill may recalibrate only what the AI itself assumed. A value counts as user-stated when the user's own words (prompt,
+earlier answers, chosen chips) or the locked parent TaskSpec carry it; the planner model's own claim is never enough.
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass
+from typing import Any, Iterable, Mapping
+
+from hypo_verify.ir.units import UnitError, parse_unit
+
+from ..service.expression_preflight import (
+    canonical_orchestration_rhs_key,
+    eval_orchestration_node,
+    orchestration_rhs_node,
+    orchestration_rhs_symbols,
+)
+from ..service.lock import normalize_thousands
+from .box_feasibility import BoxModel, Frozen, build_box_model
+
+__all__ = ["Provenance", "classify_provenance", "lost_user_limits", "user_limit_clauses", "user_quantities"]
+
+_NUMBER = r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
+_UNIT = r"(?:°\s?[CF]|[A-Za-z%µμ°][A-Za-z0-9_/^*.\-%°]{0,14})"
+_QUANTITY_RE = re.compile(
+    rf"(?<![A-Za-z_0-9.$€£])(?P<num>-?{_NUMBER})(?:\s*/\s*(?P<den>{_NUMBER}))?(?:\s*(?P<unit>{_UNIT}))?")
+_VALUE = rf"(?P<num>-?{_NUMBER})(?:\s*/\s*(?P<den>{_NUMBER}))?(?![0-9])(?:\s*(?P<unit>{_UNIT}))?"
+_HEDGE = r"(?:(?:about|approximately|roughly|around|a|an)\s+|~\s*)?"
+_UPPER_WORDS = (
+    r"at\s+most|no\s+more\s+than|not\s+more\s+than|(?:not|never)\s+(?:to\s+)?exceed(?:ing)?|without\s+exceeding|below|under|"
+    r"less\s+than|limit(?:ed)?\s+(?:of|to)|capped\s+at|cap\s+of|ceiling\s+of|max(?:imum|\.)?(?:\s+[A-Za-z_\-/]+){0,3}?\s+of"
+)
+_LOWER_WORDS = (
+    r"at\s+least|no\s+less\s+than|not\s+less\s+than|more\s+than|greater\s+than|above|(?:must|shall|should)\s+exceed|"
+    r"floor\s+of|min(?:imum|\.)?(?:\s+[A-Za-z_\-/]+){0,3}?\s+of"
+)
+_SYMBOLIC_RE = re.compile(rf"(?<![-=<>!])(?P<op><=|>=|<|>)\s*{_VALUE}")
+_VERBAL_UPPER_RE = re.compile(rf"\b(?:{_UPPER_WORDS})\s+{_HEDGE}{_VALUE}", re.I)
+_VERBAL_LOWER_RE = re.compile(rf"\b(?:{_LOWER_WORDS})\s+{_HEDGE}{_VALUE}", re.I)
+_TRAILING_UPPER_RE = re.compile(rf"(?<![A-Za-z_0-9.$]){_VALUE}\s+(?:or\s+(?:less|lower|below)|max(?:imum)?\b)", re.I)
+_TRAILING_LOWER_RE = re.compile(rf"(?<![A-Za-z_0-9.$]){_VALUE}\s+(?:or\s+(?:more|greater|higher|above)|min(?:imum)?\b)", re.I)
+_CHAIN_HEAD_RE = re.compile(rf"{_NUMBER}\s*(?:[A-Za-z°µμ%][A-Za-z0-9_/^*.\-]{{0,14}}\s*)?<=?\s*[A-Za-z_][A-Za-z0-9_{{}}]*\s*$")
+_NEGATION_RE = re.compile(r"\b(?:not|never|no)\s+$", re.I)
+_RELAX_RE = re.compile(
+    r"\b(?:relax\w*|loosen\w*|tighten\w*|remov\w+|drop\w*|chang\w+|rais\w+|increas\w+|decreas\w+|reduc\w+|lower\w*|"
+    r"widen\w*|instead|replac\w+|no\s+longer)\b", re.I)
+
+
+def normalize_statement(text: str) -> str:
+    """Flatten thousands separators, scientific and LaTeX/Unicode relation syntax to plain `<=`, `>=`, `2.5e-7`."""
+    out = normalize_thousands(text or "")
+    out = re.sub(r"(\d)\s*(?:\\times|×|⋅|\*|x)\s*10\s*\^\s*\{?\s*([+-]?\d+)\s*\}?", r"\1e\2", out)
+    for src, dst in (("\\leqslant", "<="), ("\\geqslant", ">="), ("\\leq", "<="), ("\\geq", ">="), ("\\le ", "<= "),
+                     ("\\ge ", ">= "), ("≤", "<="), ("≥", ">="), ("\\,", " "), ("$$", " ")):
+        out = out.replace(src, dst)
+    out = re.sub(r"\\(?:text|mathrm|textrm|rm)\s*\{\s*([^{}]*?)\s*\}", r" \1 ", out)
+    return re.sub(r"^\s*\(?\d+[.)]\s", "", out, flags=re.M)   # list numbering is not a quantity
+
+
+@dataclass(frozen=True)
+class Quantity:
+    raw: float
+    unit: str | None
+    readings: tuple[tuple[float, tuple[Any, ...] | None], ...]   # (coherent SI value, dimension or None)
+
+    def matches(self, si: float, dim: tuple[Any, ...] | None) -> bool:
+        for value, own in self.readings:
+            if own is not None and dim is not None and own != dim:
+                continue
+            if _close(value, si):
+                return True
+        return False
+
+
+@dataclass(frozen=True)
+class Clause:
+    direction: str      # "upper" | "lower"
+    quantity: Quantity
+    text: str
+
+
+def _close(a: float, b: float) -> bool:
+    return abs(a - b) <= 2e-3 * max(abs(a), abs(b)) or abs(a - b) <= 1e-12
+
+
+def _parse(unit: str | None) -> Any | None:
+    if not unit:
+        return None
+    try:
+        return parse_unit(unit.replace("° ", "°"))
+    except (UnitError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _si(value: float, unit: str) -> tuple[float, tuple[Any, ...] | None]:
+    parsed = _parse(unit) if str(unit).strip() not in ("", "1") else None
+    if parsed is None:
+        return value, (None if str(unit).strip() not in ("", "1") else _parse("%").dim)
+    try:
+        return value * float(parsed.scale) + float(parsed.offset), parsed.dim
+    except (TypeError, ValueError):
+        return value, parsed.dim
+
+
+def _quantity(num: str, den: str | None, unit: str | None) -> Quantity | None:
+    try:
+        value = float(num) / (float(den) if den else 1.0)
+    except (ValueError, ZeroDivisionError):
+        return None
+    token = (unit or "").rstrip(".,;:-/^*") or None
+    parsed = _parse(token)
+    if parsed is None:
+        return Quantity(value, None, ((value, None),))
+    readings = [_si(value, token)]  # type: ignore[arg-type]
+    if token == "C":                # written for degrees Celsius far more often than for coulomb
+        readings.append(_si(value, "°C"))
+    return Quantity(value, token, tuple(readings))
+
+
+def user_quantities(text: str) -> list[Quantity]:
+    out = []
+    for m in _QUANTITY_RE.finditer(normalize_statement(text)):
+        q = _quantity(m.group("num"), m.group("den"), m.group("unit"))
+        if q is not None:
+            out.append(q)
+    return out
+
+
+def user_limit_clauses(text: str, *, revision: bool = False) -> list[Clause]:
+    """Hard limits the user wrote as limits (`<= 1600 K`, `at least 5 kN`). Verbal forms need a physical unit."""
+    source = normalize_statement(text)
+    found: dict[tuple[str, int], Clause] = {}
+    patterns = ((_SYMBOLIC_RE, None), (_VERBAL_UPPER_RE, "upper"), (_VERBAL_LOWER_RE, "lower"),
+                (_TRAILING_UPPER_RE, "upper"), (_TRAILING_LOWER_RE, "lower"))
+    for pattern, direction in patterns:
+        for m in pattern.finditer(source):
+            q = _quantity(m.group("num"), m.group("den"), m.group("unit"))
+            if q is None or q.raw == 0.0:
+                continue
+            side = direction or ("upper" if m.group("op").startswith("<") else "lower")
+            if direction is None:
+                if _CHAIN_HEAD_RE.search(source[:m.start()]):
+                    continue        # `a <= X <= b` states a variable interval; the bound-fidelity gate owns it
+            else:
+                if q.unit is None:
+                    continue
+                if _NEGATION_RE.search(source[max(0, m.start() - 12):m.start()]) and not m.group(0).lower().startswith(
+                        ("not ", "never ")):
+                    continue        # "no less than" is not "less than", "no more than" is not "more than"
+            if revision and _RELAX_RE.search(source[max(0, m.start() - 60):m.start()]):
+                continue
+            found.setdefault((side, m.start("num")), Clause(side, q, " ".join(m.group(0).split()).rstrip(".,;:")))
+    return [found[key] for key in sorted(found, key=lambda k: k[1])]
+
+
+@dataclass(frozen=True)
+class Provenance:
+    constraints: frozenset[str] = frozenset()
+    constants: frozenset[str] = frozenset()
+    endpoints: frozenset[tuple[str, str]] = frozenset()
+    laws: frozenset[str] = frozenset()      # derived symbols whose defining expression the user (or parent) wrote
+
+    @property
+    def frozen(self) -> Frozen:
+        return Frozen(self.endpoints, self.constants)
+
+
+def _named_value(text: str, name: str, value: float) -> bool:
+    """`name ... value` within a short span: the user tied this number to this identifier."""
+    for m in re.finditer(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text):
+        for n in re.finditer(rf"-?{_NUMBER}", text[m.end():m.end() + 60]):
+            if _close(float(n.group(0)), value):
+                return True
+    return False
+
+
+def _user_laws(text: str, model: BoxModel) -> set[str]:
+    squeezed = re.sub(r"\s+", "", text)
+    stated: set[str] = set()
+    for fragment in re.findall(r"=\s*([^=;,\n<>]+)", text):
+        words = fragment.strip().rstrip(".").split()
+        for end in range(len(words), 0, -1):
+            try:
+                stated.add(canonical_orchestration_rhs_key(" ".join(words[:end]).rstrip(".")))
+                break
+            except ValueError:
+                continue
+    out = set()
+    for symbol, (expr, _node) in model.definitions.items():
+        compact = re.sub(r"\s+", "", expr)
+        try:
+            key = canonical_orchestration_rhs_key(expr)
+        except ValueError:
+            continue
+        if key in stated or (re.search(r"[*/^+\-]", compact) and compact in squeezed):
+            out.add(symbol)
+    return out
+
+
+def _parent_items(parent: Mapping[str, Any] | None, key: str) -> Iterable[Mapping[str, Any]]:
+    return (parent or {}).get(key) or ()
+
+
+def _same_rhs(parent_rhs: Any, con: Any) -> bool:
+    if con.rhs_expr:
+        return str(parent_rhs).replace(" ", "") == con.rhs_expr.replace(" ", "")
+    try:
+        return con.threshold is not None and _close(float(parent_rhs), float(con.threshold))
+    except (TypeError, ValueError):
+        return False
+
+
+def _fixed_rhs(model: BoxModel, expr: str) -> tuple[float | None, set[str]]:
+    """(value, dependencies) of a right-hand side no design variable moves; value None when it does or is undefined."""
+    try:
+        names = model.dependencies(orchestration_rhs_symbols(expr))
+        if names & {v.name for v in model.variables}:
+            return None, names
+        value = eval_orchestration_node(orchestration_rhs_node(expr), model.env([v.lo for v in model.variables]))
+    except (ValueError, ArithmeticError):
+        return None, set()
+    return (value if math.isfinite(value) else None), names
+
+
+def classify_provenance(cand: Any, user_text: str, parent: Mapping[str, Any] | None = None) -> Provenance:
+    model = build_box_model(cand)
+    text = normalize_statement(user_text)
+    quantities = user_quantities(user_text)
+    with_units = [q for q in quantities if q.unit is not None]
+    specific = [q for q in quantities if q.unit is None and (q.raw != int(q.raw) or abs(q.raw) >= 100)]
+    clauses = user_limit_clauses(user_text)
+    tagged = {str(t).strip() for t in getattr(cand, "user_mandated", ()) or ()}
+
+    def stated(si: float, dim: Any) -> bool:
+        return any(q.matches(si, dim) for q in (*with_units, *specific))
+
+    constants: set[str] = set()
+    for c in getattr(cand, "constants", None) or getattr(cand, "global_constants", ()):
+        si, dim = _si(float(c.value), c.unit_expr)
+        if (stated(si, dim) or _named_value(text, c.name, float(c.value))
+                or (c.name in tagged and any(_close(q.raw, float(c.value)) for q in quantities))
+                or any(p.get("name") == c.name and _close(float(p.get("value", math.nan)), float(c.value))
+                       for p in _parent_items(parent, "constants"))):
+            constants.add(c.name)
+
+    endpoints: set[tuple[str, str]] = set()
+    for dv in cand.design_variables:
+        for end, value in (("lo", float(dv.lo)), ("hi", float(dv.hi))):
+            si, dim = _si(value, dv.unit_expr)
+            if (any(q.matches(si, dim) for q in with_units) or _named_value(text, dv.name, value)
+                    or (dv.name in tagged and any(_close(q.raw, value) for q in quantities))
+                    or any(p.get("name") == dv.name and _close(float(p.get(end, math.nan)), value)
+                           for p in _parent_items(parent, "design_variables"))):
+                endpoints.add((dv.name, end))
+
+    constraints: set[str] = set()
+    for con in cand.constraints:
+        metric = str(con.metric_port).rsplit(".", 1)[-1]
+        if any(str(p.get("metric", "")).rsplit(".", 1)[-1] == metric and p.get("cmp") == con.comparator
+               and _same_rhs(p.get("rhs"), con) for p in _parent_items(parent, "constraints")):
+            constraints.add(con.constraint_id)
+            continue
+        side = "upper" if con.comparator.startswith("<") else "lower"
+        if con.rhs_expr:
+            value, names = _fixed_rhs(model, con.rhs_expr)
+            used = names & set(model.constants)
+            if value is None:
+                continue
+            if used and used <= constants:
+                constraints.add(con.constraint_id)
+                continue
+        elif con.threshold is not None:
+            value = float(con.threshold)
+        else:
+            continue
+        si, dim = _si(value, con.unit_expr)
+        if stated(si, dim) or any(c.direction == side and c.quantity.matches(si, dim) for c in clauses):
+            constraints.add(con.constraint_id)
+
+    laws = _user_laws(user_text or "", model)
+    for eq in _parent_items(parent, "governing_equations"):
+        symbol = str(eq.get("lhs", "")).strip()
+        if symbol in model.definitions and str(eq.get("rhs", "")).replace(" ", "") == model.definitions[symbol][0].replace(" ", ""):
+            laws.add(symbol)
+    return Provenance(frozenset(constraints), frozenset(constants), frozenset(endpoints), frozenset(laws))
+
+
+def lost_user_limits(cand: Any, user_text: str, parent: Mapping[str, Any] | None = None,
+                     *, revision: bool = False, follow_up: str = "") -> list[str]:
+    """User-stated limits (and locked parent constraints) that no longer appear as hard limits in the draft."""
+    model = build_box_model(cand)
+    lost: list[str] = []
+    in_constraints: set[str] = set()
+    for con in model.constraints:
+        in_constraints |= model.constraint_symbols(con)
+
+    for clause in user_limit_clauses(user_text, revision=revision):
+        upper = clause.direction == "upper"
+        kept = False
+        for con in cand.constraints:
+            if con.comparator.startswith("<") != upper:
+                continue
+            value = _fixed_rhs(model, con.rhs_expr)[0] if con.rhs_expr else con.threshold
+            if value is not None and clause.quantity.matches(*_si(float(value), con.unit_expr)):
+                kept = True
+                break
+        if not kept:   # a limit on an input is a design-variable bound
+            kept = any(clause.quantity.matches(*_si(v.hi if upper else v.lo, v.unit)) for v in model.variables)
+        if not kept:   # or a constant / literal inside the algebra a constraint is computed from
+            kept = any(clause.quantity.matches(*_si(model.constants[name], model.units.get(name, "")))
+                       for name in in_constraints & set(model.constants))
+        if not kept:
+            kept = any(clause.quantity.matches(float(n), None)
+                       for name in in_constraints if name in model.definitions
+                       for n in re.findall(rf"(?<![A-Za-z_0-9.]){_NUMBER}", model.definitions[name][0]))
+        if not kept:
+            lost.append(f"'{clause.text}'")
+
+    if parent and not _RELAX_RE.search(follow_up or ""):
+        carried = ({str(c.metric_port).rsplit(".", 1)[-1] for c in (*cand.objectives, *cand.constraints)}
+                   | set(model.definitions) | {v.name for v in model.variables})
+        for p in _parent_items(parent, "constraints"):
+            metric = str(p.get("metric", "")).rsplit(".", 1)[-1]
+            side = str(p.get("cmp", ""))[:1]
+            # a metric the follow-up repurposed away is gone on purpose; one still modelled keeps its locked limit
+            if metric in carried and not any(
+                    str(c.metric_port).rsplit(".", 1)[-1] == metric and c.comparator.startswith(side)
+                    and _same_rhs(p.get("rhs"), c) for c in cand.constraints):
+                lost.append(f"locked parent constraint {p.get('id')}: {metric} {p.get('cmp')} {p.get('rhs')} "
+                            f"{p.get('unit') or ''}".strip())
+    return list(dict.fromkeys(lost))
