@@ -27,7 +27,7 @@ from ..service.expression_preflight import (
 )
 
 __all__ = ["BoxAnalysis", "BoxAnchor", "Frozen", "analyze_design_box", "build_box_model", "coherent_si",
-           "is_fundamental_constant"]
+           "degeneracy", "is_fundamental_constant"]
 
 BUILTIN_VALUES = {"pi": math.pi, "e": math.e, "e_euler": math.e}
 INTERIOR_SAMPLES = 512
@@ -779,3 +779,32 @@ def analyze_design_box(cand: Any, *, frozen: Frozen = Frozen(), repairs: bool = 
                          "and order of magnitude (e.g. kJ vs J, MPa vs Pa).")
     analysis.report = "\n".join(lines)
     return analysis
+
+
+def degeneracy(cand: Any) -> tuple[set[str], bool]:
+    """(constraints that hold at every sampled design, whether one design is best for every objective).
+
+    Judged only where the whole box can be evaluated here: a constraint or objective some component or implicit balance
+    still has to produce is never called inactive or non-conflicting."""
+    model = _closed_only(build_box_model(cand))
+    if not model.variables:
+        return set(), False
+    edge, interior = _box_points(len(model.variables), INTERIOR_SAMPLES)
+    evals = [_evaluate(model, _to_values(model, u), {}) for u in (*edge, *interior)]
+    inactive = {con.cid for i, con in enumerate(model.constraints)
+                if all(len(e.rows) > i and e.rows[i][4] for e in evals)}
+
+    directions = {str(o.metric_port).rsplit(".", 1)[-1]: -1.0 if o.direction == "MAXIMIZE" else 1.0
+                  for o in cand.objectives}
+    names = [n for n in model.objectives if n in directions]
+    if len(names) < 2 or len(names) != len(cand.objectives):
+        return inactive, False
+    points = [[directions[n] * e.env.get(n, math.nan) for n in names] for e in evals if e.feasible]
+    points = [p for p in points if all(math.isfinite(x) for x in p)]
+    if len(points) < 2:
+        return inactive, False
+    ideal = [min(p[i] for p in points) for i in range(len(names))]
+    spans = [max(p[i] for p in points) - ideal[i] for i in range(len(names))]
+    one_point = any(all(p[i] - ideal[i] <= 1e-9 * max(spans[i], abs(ideal[i]), 1e-30) for i in range(len(names)))
+                    for p in points)
+    return inactive, one_point

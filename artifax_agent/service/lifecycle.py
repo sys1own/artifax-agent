@@ -166,20 +166,28 @@ def _recover_post_run_reservations(fsm: Any, log: Callable[[str], None]) -> None
             log(f"recovered {promoted} post-run reservation(s) as CRASH_CHARGED")
 
 
+RevisionGuard = Callable[[Any, Any, str], "tuple[Any, list[str]]"]   # (parent, child, directive) -> (child, reverted)
+
+
 def _revise_lock(ws: Path, db: Any, run_id: str, agent: Any, goal: str, parent_spec: Mapping[str, Any],
-                 profile: str, epistemic_scope: str, shbt_pack_digest: Any) -> Any:
+                 profile: str, epistemic_scope: str, shbt_pack_digest: Any,
+                 revision_guard: RevisionGuard | None = None) -> Any:
     """P0-3: Linked Revision lock = parent's sealed TaskSpec + a structured delta (never a re-translation)."""
     from ..schemas.llm_io import TaskSpecDelta
     from ..schemas.task_spec import TaskSpec
     from .lineage import _HEADER_RE
-    from .revision import apply_delta, changes_vs_parent, task_to_draft
+    from .revision import apply_delta, changes_vs_parent, keep_parent_wording, task_to_draft
 
     parent = task_to_draft(TaskSpec.model_validate(dict(parent_spec)))
     directive = _HEADER_RE.sub("", goal).strip() or goal
 
+    def _child(delta: TaskSpecDelta) -> tuple[Any, list[str]]:
+        child = keep_parent_wording(parent, apply_delta(parent, delta, directive))
+        return revision_guard(parent, child, directive) if revision_guard is not None else (child, [])
+
     def _check(delta: TaskSpecDelta) -> str | None:
         try:
-            child = apply_delta(parent, delta, directive)
+            child, _reverted = _child(delta)
         except ConfigError as exc:
             return f"{exc.code}: {exc.message}"
         # the same preflight pipeline as a fresh lock (S0-S3, S5, S9, S10): operator allow-list, domain well-posedness and
@@ -198,8 +206,14 @@ def _revise_lock(ws: Path, db: Any, run_id: str, agent: Any, goal: str, parent_s
                                               "objectives": [o.objective_id for o in parent.objectives],
                                               "constraints": [c.constraint_id for c in parent.constraints]}},
                               validate=_check)
-    child = apply_delta(parent, delta, directive)
+    child, reverted = _child(delta)
     changes = changes_vs_parent(parent, child)
+    if reverted:
+        init_diag(ws, db, run_id, "REVISION_UNREQUESTED_CHANGES_REVERTED", {"reverted": reverted[:20]})
+        if not changes:
+            raise ConfigError("REVISION_CHANGE_UNCLEAR",
+                              "the directive did not name the parent value to change, so nothing was changed. Name it (or "
+                              "use the planner). Refused: " + "; ".join(reverted[:4]))
     web = ws / ART / "web"
     web.mkdir(parents=True, exist_ok=True)
     (web / "changes_vs_parent.json").write_text(json.dumps({"changes": changes}, indent=1, sort_keys=True),
@@ -227,6 +241,7 @@ def start_run(
     log: Callable[[str], None] | None = None,
     tech_spec: Any = None,
     init_max_output_tokens: int | None = None,
+    revision_guard: RevisionGuard | None = None,
 ) -> RunOutcome:
     """Start a new run or re-enter a provisional INIT_LOCK row (G3).
 
@@ -272,7 +287,7 @@ def start_run(
                         raise IntegrityError("TASK_LOCK_SEAL_MISMATCH", "the supplied TaskSpec seal does not verify")
                 else:
                     from .lineage import _HEADER_RE
-                    from .revision import changes_vs_parent, task_to_draft
+                    from .revision import changes_vs_parent, keep_parent_wording, task_to_draft
 
                     raw_goal = str(raw.pop("raw_goal_text", "") or "")
                     seed = TaskSpecDraft.model_validate(raw)
@@ -289,6 +304,7 @@ def start_run(
                     if parent_spec:
                         try:
                             parent_draft = task_to_draft(TaskSpec.model_validate(dict(parent_spec)))
+                            seed = keep_parent_wording(parent_draft, seed)
                             changes = changes_vs_parent(parent_draft, seed)
                             web = ws / ART / "web"
                             web.mkdir(parents=True, exist_ok=True)
@@ -376,7 +392,7 @@ def start_run(
                 try:
                     if parent_spec:
                         draft = _revise_lock(ws, db, run_id, init_agent, goal, parent_spec, profile, epistemic_scope,
-                                             shbt_pack_digest)
+                                             shbt_pack_digest, revision_guard)
                     else:
                         draft = init_agent.init_lock(
                             goal,

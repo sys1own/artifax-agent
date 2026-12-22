@@ -599,7 +599,8 @@ body[data-rail="expanded"] #rail { display: flex; }
 .auto-completed-card {
   border-left-color: var(--green);
 }
-.assumed-defaults {
+.assumed-defaults,
+.changes-vs-parent {
   margin-top: 9px;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -607,17 +608,20 @@ body[data-rail="expanded"] #rail { display: flex; }
   padding: 7px 10px;
   font-size: 12px;
 }
-.assumed-defaults summary {
+.assumed-defaults summary,
+.changes-vs-parent summary {
   cursor: pointer;
   color: var(--text2);
   font-weight: 650;
 }
-.assumed-defaults ul {
+.assumed-defaults ul,
+.changes-vs-parent ul {
   margin: 7px 0 2px 18px;
   padding: 0;
   color: var(--text2);
 }
-.assumed-defaults li + li { margin-top: 4px; }
+.assumed-defaults li + li,
+.changes-vs-parent li + li { margin-top: 4px; }
 .proposal-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -1007,3 +1011,12 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
 /* Tech Spec inspector tab */
 .spec-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 .spec-toolbar .badge { margin: 0; }
+
+.assumed-core {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--muted);
+  border-radius: 6px;
+  font-size: 13px;
+}
+.assumed-core ul { margin: 6px 0; padding-left: 18px; }

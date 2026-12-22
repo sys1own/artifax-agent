@@ -21,6 +21,7 @@ from ..service.lineage import verify_lineage
 from ..service.locking import is_pid_alive, read_lock_pid
 from ..service.readonly import latest_run, open_db
 from ..storage.state_db import utc_now
+from .assumptions import assumptions_in_core
 from .schemas import (
     BudgetView,
     ChatEntryOut,
@@ -690,6 +691,8 @@ class ProjectStore:
             allowed_intents=list(ALLOWED_INTENTS.get(status, [])),
             export=ExportAvailability(bundle=bundle_ok, sim=sim_status),
             lineage=lineage_view,
+            assumed_in_core=(assumptions_in_core(ws)
+                             if not running and verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED" else []),
         )
 
     def patch_project(

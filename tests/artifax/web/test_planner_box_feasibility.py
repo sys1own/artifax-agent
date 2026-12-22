@@ -18,7 +18,7 @@ GOOD_Q_ADD = 1200000.0
 
 def _combustor(q_add: float = HOT_Q_ADD, *, limit: float = 1600.0, extra_note: str = "") -> dict[str, Any]:
     text = (f"Size a combustor and nozzle. R_c in [0.07, 0.2] m and A_e_ratio in [2, 8]. Total temperature T_t3 <= {limit:g} K. "
-            f"T_t_in = 400 K, cp_gas = 1150 J/(kg*K), q_add = {q_add:.0f} J/kg.{extra_note}")
+            f"T_t_in = 400 K, cp_gas = 1150 J/(kg*K), q_add = {q_add:.0f} J/kg, dT_dr = 10 K/m.{extra_note}")
     return _valid_payload(
         task_id="compact_combustor",
         directive_text=text,
@@ -39,9 +39,11 @@ def _combustor(q_add: float = HOT_Q_ADD, *, limit: float = 1600.0, extra_note: s
             {"name": "T_t_in", "value": 400.0, "unit_expr": "K"},
             {"name": "cp_gas", "value": 1150.0, "unit_expr": "J/(kg*K)"},
             {"name": "q_add", "value": q_add, "unit_expr": "J/kg"},
+            # wall cooling: the temperature has to depend on the design, or its limit would enforce nothing
+            {"name": "dT_dr", "value": 10.0, "unit_expr": "K/m"},
         ],
         governing_equations=[{"equation_id": "combustor_energy", "lhs_expr": "T_t3",
-                              "rhs_expr": "T_t_in + q_add/cp_gas", "unit_expr": "K"}],
+                              "rhs_expr": "T_t_in + q_add/cp_gas - R_c*dT_dr", "unit_expr": "K"}],
         assumptions=["T_t_in = 400 K (assumed)", "cp_gas = 1150 J/(kg*K) (assumed)", f"q_add = {q_add:.0f} J/kg (assumed)"],
     )
 
@@ -62,11 +64,11 @@ def test_observed_thermal_limit_failure_gets_full_arithmetic_and_is_repaired(tmp
 
     feedback = seen[1][-1]["content"]
     for needed in (
-        "AUTO_MODEB_BOX_INFEASIBLE", "4154.34", "2.6x over the limit", "T_t3 = T_t_in + q_add/cp_gas",
-        "q_add/cp_gas -> 3754.34", "constant q_add = 4.31749e+06 J/kg (AI-assumed)", "R_c = 0.135 m in [0.07, 0.2]",
-        "d(T_t3)/d(A_e_ratio) = 0", "WIDENING VARIABLE BOUNDS ALONE IS NOT SUFFICIENT", "Suspect AI-assumed constant: q_add",
+        "AUTO_MODEB_BOX_INFEASIBLE", "4152.34", "2.6x over the limit", "T_t3 = T_t_in + q_add/cp_gas - R_c*dT_dr",
+        "q_add/cp_gas -> 3754.34", "constant q_add = 4.31749e+06 J/kg (AI-assumed)", "R_c = 0.2 m in [0.07, 0.2]",
+        "d(T_t3)/d(A_e_ratio) = 0", "d(T_t3)/d(R_c) = -10", "WIDENING VARIABLE BOUNDS ALONE IS NOT SUFFICIENT", "Suspect AI-assumed constant: q_add",
         "USER-STATED (binding, never relax, weaken, rescale or drop): wall_temp_limit",
-        "AI-ASSUMED (yours to correct): bounds of R_c, A_e_ratio; constants T_t_in, cp_gas, q_add",
+        "AI-ASSUMED (yours to correct): bounds of R_c, A_e_ratio; constants T_t_in, cp_gas, q_add, dT_dr",
     ):
         assert needed in feedback, needed
 
@@ -218,10 +220,12 @@ def test_user_statement_extraction_and_provenance() -> None:
 
 def test_planner_question_text_inside_an_answer_is_not_a_user_limit(tmp_path: Path) -> None:
     answer = "Clarification answers:\n- Should temperature stay <= 900 K or higher? Use your judgement"
-    body, seen = _plan(tmp_path, [_combustor(GOOD_Q_ADD)], "Design a combustor.",
+    body, seen = _plan(tmp_path, [_combustor(GOOD_Q_ADD)] * 2, "Design a combustor.",
                        messages=[{"role": "user", "text": answer}])
     assert body["auto_completed"] is True, body["proposal"]["draft_errors"]
-    assert len(seen) == 1
+    # nothing here is the user's, so the AI's never-active limit earns one improvement turn and nothing else
+    assert len(seen) == 2 and "degenerate" in seen[1][-1]["content"]
+    assert "AUTO_USER_CONSTRAINT_LOST" not in seen[1][-1]["content"]
 
 
 BETZ_PROMPT = ("Design a wind rotor whose power coefficient satisfies Cp >= 0.62 with Cp = 4*a*(1-a)^2, axial induction "
@@ -300,7 +304,7 @@ def _unit_mistake(q_add: float = GOOD_Q_ADD) -> dict[str, Any]:
     payload = _combustor(q_add)
     payload["constraints"].append(
         {"constraint_id": "wall_heating", "description": "heating floor", "metric_port": "T_heated", "comparator": ">=",
-         "threshold": 100.0, "unit_expr": "K", "definition_expr": "T_t_in + cp_gas*T_t_in"})
+         "threshold": 100.0, "unit_expr": "K", "definition_expr": "T_t_in + cp_gas*T_t_in + R_c*dT_dr"})
     return payload
 
 
@@ -381,7 +385,7 @@ def test_direct_plan_with_an_infeasible_box_is_repaired_and_says_so(tmp_path: Pa
     assert body["kind"] == "directive" and body["proposal"]["ready"] is True, body
     assert body["auto_completed"] is False and len(seen) == 2
     feedback = seen[1][-1]["content"]
-    for needed in ("AUTO_MODEB_BOX_INFEASIBLE", "4154.34", "Suspect AI-assumed constant: q_add",
+    for needed in ("AUTO_MODEB_BOX_INFEASIBLE", "4152.34", "Suspect AI-assumed constant: q_add",
                    "USER-STATED (binding", "T_t_in", "Keep every constraint of the draft",
                    "Keep the draft's objectives, design variables and constraints"):
         assert needed in feedback, needed
@@ -395,7 +399,7 @@ def test_direct_plan_that_stays_infeasible_becomes_a_question_not_a_ready_plan(t
     assert 2 <= len(seen) <= 4
     question, = body["questions"]
     assert question["topic"] == "constraint"
-    assert question["question"].startswith("Which should change") and "T_t3 <= 1600 K" in question["question"]
+    assert "Which should change" in question["question"] and "T_t3 <= 1600 K" in question["question"]
 
 
 def test_direct_repair_may_not_move_a_user_constant_drop_a_limit_or_narrow_a_range(tmp_path: Path) -> None:

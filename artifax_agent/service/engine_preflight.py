@@ -8,7 +8,7 @@ both sides read (`get_engine_contract`).
 Stages: S0 unit/box/case/length, S1 symbol closure, S2 SI consistency (all inside `draft_to_task_spec`), S3 operator allow-list,
 S4 reserved-symbol rename, S5 closed-box well-posedness, S6 self-infeasibility (planner only, wall-clock bounded), S7 divisor
 floor, S8 unsupported-class advisory, S9 numeric / bound / placeholder fidelity against the drafted directive text, S10 round-trip
-digest.
+digest. S5 also refuses a hard constraint that depends on no design variable.
 """
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from ..composition.engine_contract_build import build_engine_contract
 from ..control.capability_preflight import blocking_findings, divisor_floor_findings, ranked_hints
 from ..schemas.engine_contract import EngineContract
 from ..schemas.errors import ConfigError
+from .design_dependence import describe_constraint, independent_constraints
 from .lock import check_numeric_fidelity, draft_to_task_spec, placeholder_constants
 from .lock_domain import check_domain_wellposedness, constraint_evidence, domain_diagnostic, rename_reserved_symbols, \
     repair_auxiliary_bounds
@@ -250,6 +251,19 @@ def run_engine_preflight(draft: Any, directive_text: str, contract: EngineContra
                 detail=("LOCK_PLACEHOLDER_CONSTANT: these constants were locked as the placeholder 1 but the goal states no "
                         "such value: " + "; ".join(ph) + ". Use the numeric value the goal states for each constant; never "
                         "invent a value or default to 1."))
+        # S5 every hard limit must act on the design: one computed from constants alone is vacuous, never enforced
+        vacuous = independent_constraints(draft)
+        if vacuous:
+            names = "; ".join(describe_constraint(c) for c in vacuous[:4])
+            msg = (f"CONSTRAINT_INDEPENDENT_OF_DESIGN: hard constraint(s) {names} depend on no design variable, so no design "
+                   "choice can satisfy or violate them")
+            add("CONSTRAINT_INDEPENDENT_OF_DESIGN", "BLOCK", "S5", msg,
+                offenders=tuple(c.constraint_id for c in vacuous), fix="REGEN_LLM",
+                question=(f"The limit {_clip(names, 160)} applies to a fixed value, so no design choice affects it. "
+                          "Which quantity computed from the design variables should it limit?"),
+                detail=(msg + ". Apply each limit to a quantity that is computed from the design variables (define that "
+                        "quantity by a governing equation or definition_expr), or delete a limit you invented yourself. "
+                        "Never restate a fixed constant as the limited quantity."))
         # S5 closed-box well-posedness (always, not only for delegated requests)
         if include_domain:
             goal_for_domain = directive_text if user_goal is None else user_goal

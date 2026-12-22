@@ -15,10 +15,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Protocol, Sequence
 
+from hypo_verify.ir.expr_ast import expr_free_symbols
 
 from ..composition.slot_roles import is_producing_port
 from ..composition.rhs_expr import RhsError, rhs_symbols
-from ..composition.system_ir import build_system_ir, extend_wiring, open_metrics
+from ..composition.system_ir import build_system_ir, expr_of, extend_wiring, open_metrics
 from ..composition.tx_store import TxStore
 from ..composition.vault_admission import AdmittedComponent, AdmittedRefutation, admit_bundle
 from ..consistency.gate_l1_static import normalize_wire_units
@@ -1842,10 +1843,31 @@ class ArtifaxFSM:
                 if cid and cid not in law_ids:
                     law_ids.append(cid)
         self.ctx["infeasibility_mus"] = mus
+        self.ctx["infeasibility_law_components"] = sorted(
+            {label[4:].split(".", 1)[0] for label in cert.law_vault_runs or () if label.startswith("law:")})
         self.ctx["infeasibility_conflicting_component_ids"] = law_ids
         self.ctx["infeasibility_conflicting_constraint_ids"] = [
             label.split(":", 1)[1] for label in mus if label.startswith("constraint:")]
         self.diagnostic("INFEASIBILITY_CERTIFICATE", {"digest": cert.certificate_blake3, **cert.payload()})
+
+    def _proof_uses_pack(self) -> bool:
+        """Does any component law behind the certificate name an SHBT pack constant or a pack law's output?"""
+        pack = self._get_shbt_pack()
+        names = set(pack.constants) | {p.name for law in pack.laws.values() for p in law.ports if p.role == "output_port"}
+        cids = set(self.ctx.get("infeasibility_law_components") or ())
+        if not cids:
+            return False
+        ir = self.store.active()
+        found = [c for c in (ir.components if ir else ()) if c.component_id in cids]
+        if len(found) != len(cids):
+            return True     # a law we cannot read is not called classical
+        for c in found:
+            for e in c.equations:
+                if e.get("kind") != "assign":
+                    return True
+                if names & ({e["target"]} | set(expr_free_symbols(expr_of(e["expr"])))):
+                    return True
+        return False
 
     def _evaluate(self) -> str:
         ir = self.active_ir()
@@ -1939,6 +1961,9 @@ class ArtifaxFSM:
             reason += (f"; certified region covers {cov['box_fraction']:.1%} of the declared design box and "
                        f"{cov['feasible_fraction']:.1%} of its constraint-feasible designs "
                        f"({cov['feasible_certified']}/{cov['feasible']} probes)")
+        if verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED" and self._shbt_active() and not self._proof_uses_pack():
+            reason += ("; no SHBT pack law or pack constant appears in the minimal core (classical and locked relations "
+                       "only), so the CONDITIONAL_SHBT_MODEL tag reflects the run's physics profile")
         if (
             verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED"
             and self.task.physics_profile == "AUTO_FRONTIER"

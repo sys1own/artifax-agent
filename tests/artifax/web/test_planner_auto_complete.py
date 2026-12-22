@@ -18,7 +18,7 @@ from .conftest import PRICING_FIXTURE, seed_workspace
 
 VALID_DIRECTIVE_TEXT = (
     "Design a closed rectangular storage vessel. length, width and depth are each in [0.1, 0.2] m. "
-    "rho = 800 kg/m^3. Maximize usable volume and minimize mass. depth <= 0.25 m."
+    "rho = 800 kg/m^3. Maximize usable volume and minimize mass. depth <= 0.18 m."
 )
 
 
@@ -41,7 +41,7 @@ def _valid_payload(**overrides: Any) -> dict[str, Any]:
         ],
         "constraints": [
             {"constraint_id": "depth_limit", "description": "Depth manufacturability limit", "metric_port": "depth",
-             "comparator": "<=", "threshold": 0.25, "unit_expr": "m"}
+             "comparator": "<=", "threshold": 0.18, "unit_expr": "m"}
         ],
         "constants": [{"name": "rho", "value": 800.0, "unit_expr": "kg/m^3"}],
         "governing_equations": [],
@@ -50,7 +50,7 @@ def _valid_payload(**overrides: Any) -> dict[str, Any]:
         "assumptions": [
             "Material density: rho = 800 kg/m^3 (assumed)",
             "Interior vessel dimensions: each dimension in [0.1, 0.2] m (assumed)",
-            "Manufacturing depth limit: depth <= 0.25 m (assumed)",
+            "Manufacturing depth limit: depth <= 0.18 m (assumed)",
         ],
         "changes_vs_parent": [],
     }

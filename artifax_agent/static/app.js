@@ -137,6 +137,31 @@
     return '<span class="math-fallback">' + esc(texFallback(expr)) + '</span>';
   }
 
+  function superscriptUnits(root) {
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    var nodes = [];
+    while (walker.nextNode()) {
+      var parent = walker.currentNode.parentElement;
+      if (parent && !parent.closest('code, pre, .katex, .math-fallback') && walker.currentNode.nodeValue.indexOf('^') >= 0) {
+        nodes.push(walker.currentNode);
+      }
+    }
+    nodes.forEach(function (node) {
+      var parts = node.nodeValue.split(/([A-Za-z\)])\^(\(-?\d+(?:\/\d+)?\)|-?\d+(?:\.\d+)?)/);
+      if (parts.length === 1) return;
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < parts.length; i += 3) {
+        frag.appendChild(document.createTextNode(parts[i] + (parts[i + 1] || '')));
+        if (parts[i + 2]) {
+          var sup = document.createElement('sup');
+          sup.textContent = parts[i + 2].replace(/[()]/g, '');
+          frag.appendChild(sup);
+        }
+      }
+      node.parentNode.replaceChild(frag, node);
+    });
+  }
+
   function renderMarkdownInto(container, md) {
     var text = String(md || '');
     var codeSlots = [];
@@ -162,7 +187,7 @@
     text = text.replace(/\\\[([\s\S]+?)\\\]/g, function (_, e) { return parkMath(e.trim(), true); });
     text = text.replace(/\\\(([\s\S]+?)\\\)/g, function (_, e) { return parkMath(e.trim(), false); });
     text = text.replace(/(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, function (full, pre, inner) {
-      if (/^\d+(?:[.,]\d+)?(?:\s|$)/.test(inner) && !/[\\^_=+\-*/<>a-zA-Z]/.test(inner)) {
+      if (/^\d+(?:[.,]\d+)?\s/.test(inner) && !/[\\^_=+\-*/<>a-zA-Z]/.test(inner)) {
         return full;
       }
       return pre + parkMath(inner.trim(), false);
@@ -205,6 +230,7 @@
       el.className = 'math-fallback';
       el.textContent = texFallback(slot.expr);
     }
+    container.querySelectorAll('td, th').forEach(superscriptUnits);
   }
 
   function renderMarkdown(md) {
@@ -234,7 +260,7 @@
     text = text.replace(/\\\(([\s\S]+?)\\\)/g, function (_, e) { return parkMath(e.trim(), false); });
     // Inline $...$ heuristic: avoid currency like "$1.50 and $2"
     text = text.replace(/(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, function (full, pre, inner) {
-      if (/^\d+(?:[.,]\d+)?(?:\s|$)/.test(inner) && !/[\\^_=+\-*/<>a-zA-Z]/.test(inner)) {
+      if (/^\d+(?:[.,]\d+)?\s/.test(inner) && !/[\\^_=+\-*/<>a-zA-Z]/.test(inner)) {
         return full;
       }
       return pre + parkMath(inner.trim(), false);
@@ -796,6 +822,12 @@
     state.activePlanSession = null;
   }
 
+  // A cancelled or launched plan must never leak its goal or limits into the next one.
+  function endPlanConversation() {
+    clearActivePlanSession();
+    state.plannerMessages = [];
+  }
+
   function setTag(projectId) {
     if (state.taggedId !== projectId) {
       state.plannerMessages = [];
@@ -1013,6 +1045,62 @@
     return rec;
   }
 
+  function reviveRunCard(rec) {
+    rec.terminal = false;
+    rec.pauseBtn.disabled = false;
+    rec.stopBtn.disabled = false;
+  }
+
+  // A project that is not running has no stream to fill its card: take every figure from its detail record.
+  function hydrateRunCard(rec, projectId, detail) {
+    var b = detail.budget || {};
+    var run = detail.run || {};
+    rec.pauseBtn.disabled = true;
+    rec.stopBtn.disabled = true;
+    rec.title.textContent = 'RUN · ' + projectId + ' · ' + (detail.verdict || detail.status_label || detail.status);
+    rec.maxSpent = Number(b.spent_usd || 0);
+    var pct = Math.min(100, Math.max(0, Number(b.pct || 0)));
+    rec.meterTxt.textContent = '$' + rec.maxSpent.toFixed(3) + ' / $' + Number(b.cap_usd || 0).toFixed(2) +
+      ' (' + pct.toFixed(0) + '%)';
+    rec.meterFill.style.width = pct + '%';
+    setCycleBadge(rec, b.substantive_cycles_used != null ? b.substantive_cycles_used : (run.cycle || 0),
+                  b.cycles_cap || 0, b.retry_cycles_used || 0);
+    if (detail.verdict) updateStepper(rec, 'finalize', false);
+    renderAssumedCore(rec, projectId, detail.assumed_in_core);
+  }
+
+  // A certified infeasibility that rests on AI assumptions says so, lists them and offers to change them.
+  function renderAssumedCore(rec, projectId, items) {
+    if (!items || !items.length || rec.card.querySelector('.assumed-core')) return;
+    var box = document.createElement('div');
+    box.className = 'assumed-core';
+    var head = document.createElement('strong');
+    head.textContent = 'Infeasible given these assumptions (not proved for your request alone):';
+    box.appendChild(head);
+    var ul = document.createElement('ul');
+    items.forEach(function (item) {
+      var li = document.createElement('li');
+      li.textContent = item;
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+    var revise = document.createElement('button');
+    revise.type = 'button';
+    revise.className = 'small revise-assumptions-btn';
+    revise.textContent = 'Revise these assumptions';
+    revise.addEventListener('click', function () {
+      setTag(projectId);
+      state.plannerOn = true;
+      $('planner-toggle').checked = true;
+      $('directive').value = 'Continue this project as a linked revision and change these assumptions: ' +
+        items.join('; ');
+      updateComposerState();
+      $('directive').focus();
+    });
+    box.appendChild(revise);
+    rec.card.insertBefore(box, rec.logEl);
+  }
+
   function updateStepper(rec, phaseKey, failed) {
     var reached = false;
     for (var i = 0; i < STEPS.length; i++) {
@@ -1122,6 +1210,11 @@
       var verdictLabel = d.verdict || d.status || 'finished';
       rec.title.textContent = 'RUN · ' + projectId + ' · ' + verdictLabel;
       if (d.tech_spec) rec.specBtn.hidden = false;
+      if (verdictLabel === 'DEFINITIVE_INFEASIBILITY_CERTIFIED') {
+        api('/api/v1/projects/' + encodeURIComponent(projectId)).then(function (detail) {
+          renderAssumedCore(rec, projectId, detail.assumed_in_core);
+        }).catch(function () {});
+      }
       refreshProjects();
     } else if (t === 'error') {
       appendLogLine(rec, payload.ts, d.message || d.code || 'Error', 'error');
@@ -1235,11 +1328,11 @@
   async function restoreProjectRun(projectId) {
     try {
       var detail = await api('/api/v1/projects/' + encodeURIComponent(projectId));
-      if (detail.status === 'RUNNING' || detail.run) {
-        ensureRunCard(projectId);
-        if (detail.status === 'RUNNING') {
-          startStream(projectId);
-        }
+      if (detail.status === 'RUNNING') {
+        reviveRunCard(ensureRunCard(projectId));
+        startStream(projectId);
+      } else if (detail.run) {
+        hydrateRunCard(ensureRunCard(projectId), projectId, detail);
       }
     } catch (_e) {}
   }
@@ -1274,13 +1367,66 @@
     return prefix + ': ' + reason;
   }
 
-  function originalPlannerGoal() {
-    for (var i = 0; i < state.plannerMessages.length; i++) {
-      if (state.plannerMessages[i].role === 'user' && state.plannerMessages[i].text) {
-        return state.plannerMessages[i].text;
+  // The project a planner response was computed for (null = a new run). Never the tag at click time.
+  function planParentId(resp) {
+    return resp.tagged_project_id || (resp.proposal && resp.proposal.refines_project_id) || null;
+  }
+
+  // The user's selector wins; a different profile is used only after the card said so.
+  function launchProfile(prop) {
+    var picked = state.physicsProfile || 'standard';
+    return (picked === 'standard' && prop._surfacedProfile) ? prop._surfacedProfile : picked;
+  }
+
+  function appendNote(card, className, text) {
+    var note = document.createElement('div');
+    note.className = className;
+    note.textContent = text;
+    card.appendChild(note);
+    return note;
+  }
+
+  function appendDetails(card, details, title, items) {
+    var summary = document.createElement('summary');
+    summary.textContent = title;
+    details.appendChild(summary);
+    var ul = document.createElement('ul');
+    items.forEach(function (item) {
+      var li = document.createElement('li');
+      li.textContent = item;
+      ul.appendChild(li);
+    });
+    details.appendChild(ul);
+    card.appendChild(details);
+  }
+
+  // Everything the user should see before (or as) a plan launches: AI assumptions, laws it chose, degeneracy notes and,
+  // for a linked revision, the numeric diff against the parent.
+  function renderPlanExtras(card, resp) {
+    var prop = resp.proposal || {};
+    var defaults = (Array.isArray(resp.assumed_defaults) && resp.assumed_defaults.length)
+      ? resp.assumed_defaults : (prop.assumptions || []);
+    var laws = (prop.assumed_laws || []).map(function (law) { return 'Assumed law: ' + law; });
+    var items = defaults.concat(laws);
+    if (items.length) {
+      var details = document.createElement('details');
+      details.className = 'assumed-defaults';
+      appendDetails(card, details, 'Assumed defaults (' + items.length + ')', items);
+    }
+    (prop.model_notes || []).forEach(function (n) { appendNote(card, 'muted-note model-note', 'Note: ' + n); });
+    if (planParentId(resp)) {
+      var diff = prop.changes_vs_parent || [];
+      if (diff.length) {
+        var changes = document.createElement('details');
+        changes.className = 'changes-vs-parent';
+        changes.open = true;
+        appendDetails(card, changes, 'Changes vs parent (' + diff.length + ')', diff);
+      }
+      if ((prop.unapplied_changes || []).length) {
+        appendNote(card, 'muted-note unapplied-note',
+          'Not applied (not asked for, parent value kept): ' + prop.unapplied_changes.join(' | '));
       }
     }
-    return '';
   }
 
   function recordPlannerUserMessage(text) {
@@ -1431,21 +1577,9 @@
     head.insertBefore(headGroup, labelEl);
     if (labelEl) headGroup.appendChild(labelEl);
     headGroup.appendChild(pill);
-    var defaults = Array.isArray(resp.assumed_defaults) ? resp.assumed_defaults : [];
-    if (defaults.length) {
-      var details = document.createElement('details');
-      details.className = 'assumed-defaults';
-      var summary = document.createElement('summary');
-      summary.textContent = 'Assumed defaults (' + defaults.length + ')';
-      details.appendChild(summary);
-      var ul = document.createElement('ul');
-      defaults.forEach(function (item) {
-        var li = document.createElement('li');
-        li.textContent = item;
-        ul.appendChild(li);
-      });
-      details.appendChild(ul);
-      card.appendChild(details);
+    renderPlanExtras(card, resp);
+    if (prop.warnings && prop.warnings.length) {
+      appendNote(card, 'muted-note plan-warnings', 'Warnings: ' + prop.warnings.join(' | '));
     }
     scrollFeed();
     return card;
@@ -1467,14 +1601,13 @@
     card.querySelectorAll('.clarify-notice').forEach(function (n) { n.hidden = true; });
     if (autoComplete && autoBtn) autoBtn.textContent = 'Resolving specs…';
     setClarifyStatus(card, autoComplete ? 'Resolving specs…' : 'Submitting answers…');
-    var origGoal = (cardSession && cardSession.originalPrompt) || originalPlannerGoal();
+    var origGoal = (cardSession && cardSession.originalPrompt) || '';
     var draftText = autoComplete ? (origGoal || answerText) : answerText;
     var clarificationState = clarificationStateFromCard(card, answers);
     try {
-      var resp = await api('/api/v1/planner/plan', {
-        method: 'POST',
-        body: plannerRequestBody(draftText, autoComplete, clarificationState, cardSession)
-      });
+      var body = plannerRequestBody(draftText, autoComplete, clarificationState, cardSession);
+      if (!autoComplete) body.added_structured_answer = true;
+      var resp = await api('/api/v1/planner/plan', { method: 'POST', body: body });
       updatePlannerChip(resp.usage);
       state.plannerMessages.push({ role: 'assistant', text: resp.message_md || '' });
       var ready = !!(resp.proposal && resp.proposal.ready && resp.proposal.task_spec_draft);
@@ -1482,10 +1615,14 @@
         renderPlannerResponse(resp, clarificationState, cardSession);
         return;
       }
+      if (ready && resp.proposal.needs_confirmation) {
+        setClarifyStatus(card, 'Review the changes below before launching');
+        renderPlannerResponse(resp, clarificationState, cardSession);
+        return;
+      }
       if (ready) {
-        var revParentId = resp.tagged_project_id || (resp.proposal && resp.proposal.refines_project_id) ||
-          (cardSession && cardSession.taggedProjectId) || state.taggedId || null;
-        var isRevision = resp.target_action === 'revision' || !!revParentId;
+        var revParentId = planParentId(resp);
+        var isRevision = !!revParentId;
         if (autoBtn) {
           if (isRevision) autoBtn.textContent = 'Launching revision…';
           else autoBtn.textContent = 'Launching run…';
@@ -1525,9 +1662,12 @@
       extraClass: 'planner-card'
     });
 
-    var resolvedTaggedId = resp.tagged_project_id || (resp.proposal && resp.proposal.refines_project_id) ||
-      (priorSession && priorSession.taggedProjectId) || state.taggedId || null;
+    var resolvedTaggedId = planParentId(resp);
     var targetAction = resp.target_action || (resolvedTaggedId ? 'revision' : 'new_run');
+    var priorCard = state.activePlanSession && state.activePlanSession.card;
+    if (priorCard && priorCard !== card && (resp.kind === 'clarify' || resp.kind === 'directive')) {
+      setClarifyLocked(priorCard, true);   // superseded: only the newest card of a plan can be acted on
+    }
 
     if (resp.kind === 'clarify') {
       var questions = Array.isArray(resp.questions) ? resp.questions : [];
@@ -1539,7 +1679,7 @@
         history: state.plannerMessages.slice(-12),
         pendingQuestions: questions,
         clarificationState: card._clarificationState,
-        originalPrompt: (priorSession && priorSession.originalPrompt) || originalPlannerGoal(),
+        originalPrompt: (priorSession && priorSession.originalPrompt) || '',
         round: ((priorSession && priorSession.round) || 0) + 1,
         card: card
       };
@@ -1623,11 +1763,7 @@
       cancelBtn.className = 'small clarify-cancel-btn';
       cancelBtn.textContent = 'Cancel plan';
       cancelBtn.addEventListener('click', function () {
-        if (state.activePlanSession && state.activePlanSession.card === card) {
-          clearActivePlanSession();
-        } else {
-          clearActivePlanSession();
-        }
+        endPlanConversation();
         setClarifyLocked(card, true);
         setClarifyStatus(card, 'Plan cancelled');
         updateComposerState();
@@ -1652,7 +1788,8 @@
       clearActivePlanSession();
       updateComposerState();
       var prop = resp.proposal;
-      var isRevisionProposal = targetAction === 'revision' || !!resolvedTaggedId;
+      var cardParentId = resolvedTaggedId;    // fixed when the card is drawn
+      var isRevisionProposal = !!cardParentId;
       var grid = document.createElement('div');
       grid.className = 'proposal-grid';
 
@@ -1670,6 +1807,13 @@
         bf.est_cost_usd_low.toFixed(2) + '–$' + bf.est_cost_usd_high.toFixed(2) + ' vs cap $' + bf.max_cost_usd.toFixed(2);
       grid.appendChild(fitBox);
       card.appendChild(grid);
+      renderPlanExtras(card, resp);
+      var recommended = prop.recommended_physics_profile;
+      if (recommended && recommended !== 'standard' && (state.physicsProfile || 'standard') === 'standard') {
+        prop._surfacedProfile = recommended;
+        appendNote(card, 'muted-note profile-note', 'This run will use the recommended physics profile: ' + recommended +
+          (prop.profile_rationale ? ' (' + prop.profile_rationale + ')' : ''));
+      }
 
       if (prop.warnings && prop.warnings.length) {
         var w = document.createElement('div');
@@ -1698,6 +1842,7 @@
       runBtn.type = 'button';
       runBtn.className = 'primary';
       runBtn.textContent = isRevisionProposal ? 'Run Linked Revision' : 'Run Directive';
+      if (prop.needs_confirmation) runBtn.textContent = 'Confirm changes and run';
       var hardErrs = (prop.draft_errors || []);
       if (!prop.task_spec_draft && hardErrs.length) {
         // P2-2: no valid executable draft and hard lint errors: refuse a blind prose run until repaired or confirmed
@@ -1715,9 +1860,11 @@
           runBtn.title = runDisabledTitle('Run disabled by server preflight', runPreflightReason);
         }
       }
-      runBtn.addEventListener('click', function () {
-        if (isRevisionProposal && resolvedTaggedId) prop._targetParentId = resolvedTaggedId;
-        runFromProposal(prop);
+      runBtn.addEventListener('click', async function () {
+        if (runBtn.disabled) return;
+        runBtn.disabled = true;
+        if (await runFromProposal(prop, false, cardParentId)) runBtn.textContent = 'Launched';
+        else runBtn.disabled = false;
       });
       acts.appendChild(applyBtn);
       acts.appendChild(runBtn);
@@ -1780,7 +1927,7 @@
     });
   })();
 
-  async function runFromProposal(prop, throwOnError, parentIdOverride) {
+  async function runFromProposal(prop, throwOnError, parentId) {
     if (state.startInFlight) {
       showToast('A run is already being started.', 'warn');
       if (throwOnError) throw new Error('A run is already being started.');
@@ -1792,10 +1939,9 @@
       directive: prop.directive_text,
       directive_mode: mode,
       task_spec_draft: prop.task_spec_draft || null,
-      physics_profile: prop.recommended_physics_profile || state.physicsProfile,
+      physics_profile: launchProfile(prop),
       budget: buildBudgetBody()
     };
-    var parentId = parentIdOverride || prop._targetParentId || prop.refines_project_id || state.taggedId || null;
     try {
       if (parentId) {
         payload.intent = 'iterate';
@@ -1803,7 +1949,7 @@
           method: 'POST',
           body: payload
         });
-        clearActivePlanSession();
+        endPlanConversation();
         addMessage('system', 'Revision of ' + rev.parent_project_id + ' started -> ' + rev.child_project_id);
         await refreshProjects();
         setTag(rev.child_project_id);
@@ -1811,7 +1957,7 @@
         startStream(rev.child_project_id);
       } else {
         var proj = await startNewProject(prop.summary.task_id_hint, payload.physics_profile, payload);
-        clearActivePlanSession();
+        endPlanConversation();
         await refreshProjects();
         setTag(proj.project_id);
         ensureRunCard(proj.project_id);
@@ -1863,11 +2009,25 @@
           var eq = kv.indexOf('=');
           if (eq > 0) pt[kv.slice(0, eq)] = Number(kv.slice(eq + 1));
         });
+        if (!Object.keys(pt).length) {
+          var par = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/pareto');
+          var dvs = par.design_variables || [];
+          addMessage('system', dvs.length
+            ? 'Usage: /probe ' + dvs.map(function (d) { return d.name + '=<value>'; }).join(' ') + '\nVariables: ' +
+              dvs.map(function (d) { return d.name + ' in [' + d.lo + ', ' + d.hi + '] ' + d.unit; }).join('; ') +
+              '. A variable you leave out is set to the middle of its range.'
+            : 'No design variables yet: this project has no sealed model to probe.');
+          return;
+        }
         var sim = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/simulate', {
           method: 'POST',
           body: { point: pt, allow_out_of_bounds: false }
         });
-        addMessage('system', 'Probe (' + sim.fidelity + ', 0 tokens): objectives=' + JSON.stringify(sim.objectives));
+        var used = Object.keys(sim.point || {}).map(function (k) {
+          return k + '=' + sim.point[k] + ((sim.defaulted || []).indexOf(k) >= 0 ? ' (default: mid-range)' : '');
+        });
+        addMessage('system', 'Probe (' + sim.fidelity + ', 0 tokens): point ' + used.join(', ') +
+          ' · objectives=' + JSON.stringify(sim.objectives));
       } else if (cmd === '/export') {
         var kind = (parts[1] || 'bundle').toLowerCase();
         if (kind === 'bundle') {
@@ -1913,19 +2073,18 @@
       updateComposerState();
       state.plannerMessages.push({ role: 'user', text: text });
       var cState = sess.clarificationState || null;
-      if (sess.card && sess.pendingQuestions && sess.pendingQuestions.length === 1) {
-        var onlyQ = sess.pendingQuestions[0];
-        cState = clarificationStateFromCard(sess.card, [{
-          id: onlyQ.id || 'q1',
-          question: onlyQ.question || 'Answer',
-          answer: text
-        }]);
+      if (sess.card) {
+        var picked = collectClarificationAnswers(sess.card);
+        if (sess.pendingQuestions && sess.pendingQuestions.length === 1) {
+          var onlyQ = sess.pendingQuestions[0];
+          picked = [{ id: onlyQ.id || 'q1', question: onlyQ.question || 'Answer', answer: text }];
+        }
+        cState = clarificationStateFromCard(sess.card, picked);
       }
       try {
-        var contResp = await api('/api/v1/planner/plan', {
-          method: 'POST',
-          body: plannerRequestBody(text, false, cState, sess)
-        });
+        var replyBody = plannerRequestBody(text, false, cState, sess);
+        replyBody.added_structured_answer = false;   // typed words: the planner reads them, whatever they answer
+        var contResp = await api('/api/v1/planner/plan', { method: 'POST', body: replyBody });
         state.plannerMessages.push({ role: 'assistant', text: contResp.message_md || '' });
         renderPlannerResponse(contResp, cState, sess);
       } catch (err) {
@@ -1956,7 +2115,7 @@
           }
         });
         state.plannerMessages.push({ role: 'assistant', text: resp.message_md || '' });
-        renderPlannerResponse(resp);
+        renderPlannerResponse(resp, null, { originalPrompt: text });
       } catch (err) {
         addMessage('error', err.message);
       }
@@ -1998,7 +2157,7 @@
           body: { budget: buildBudgetBody(), intent: 'resume' }
         });
         addMessage('system', 'Resuming project ' + state.taggedId);
-        ensureRunCard(state.taggedId);
+        reviveRunCard(ensureRunCard(state.taggedId));
         startStream(state.taggedId);
         refreshProjects();
       } catch (err) {
@@ -2253,6 +2412,7 @@
       field.className = 'sim-field';
       var lbl = document.createElement('span');
       lbl.textContent = dv.name + ' [' + dv.lo + ', ' + dv.hi + '] ' + dv.unit;
+      superscriptUnits(lbl);
       var inp = document.createElement('input');
       inp.type = 'number';
       inp.step = 'any';

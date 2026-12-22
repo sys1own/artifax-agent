@@ -100,7 +100,9 @@ def translation_failure_reason(error: Any) -> str:
 
 def sanitize_log_text(text: str, *, max_len: int = 240) -> str:
     """Redact secrets, strip control characters, collapse whitespace, and cap length."""
-    cleaned = strip_markup(redact_secrets(str(text or "")))
+    # `$0.01` is money, not a math delimiter: keep any `$` before a digit that does not close a `$...$` pair
+    money = re.sub(r"\$(?=\d)(?![^$\n]*?(?<![\s])\$(?!\d))", "\ue000", redact_secrets(str(text or "")))
+    cleaned = strip_markup(money).replace("\ue000", "$")
     cleaned = _CTRL_RE.sub(" ", cleaned).replace("\r", " ").replace("\n", " ")
     cleaned = " ".join(cleaned.split())
     if len(cleaned) > max_len:

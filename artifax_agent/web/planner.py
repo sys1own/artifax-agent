@@ -33,6 +33,7 @@ from ..schemas.llm_io import (
     ObjectiveDraft,
     TaskSpecDraft,
 )
+from ..service.design_dependence import dependency_map, describe_constraint, independent_constraints
 from ..service.engine_preflight import S6_HTTP_BUDGET_MS, Finding, get_engine_contract, run_engine_preflight
 from ..service.expression_preflight import (
     canonical_orchestration_rhs_key,
@@ -45,7 +46,16 @@ from ..service.lock import check_variable_bound_fidelity
 from ..service.readonly import latest_run, open_db
 from ..storage.billing_ledger import BillingLedger
 from ..storage.state_db import StateDB, utc_now
-from .box_feasibility import BoxAnalysis, Frozen, analyze_design_box, build_box_model, coherent_si
+from .assumptions import (
+    assumed_laws,
+    assumed_of,
+    draft_key,
+    planner_record_path,
+    project_record,
+    provenance_record,
+    write_record,
+)
+from .box_feasibility import BoxAnalysis, Frozen, analyze_design_box, build_box_model, coherent_si, degeneracy
 from .config import WebConfig, resolve_budget_limits
 from .preflight import Preflight
 from .project_store import ProjectStore
@@ -56,6 +66,19 @@ from .provenance import (
     moved_user_values,
     user_pins,
     user_quantities,
+    user_stated_equation,
+)
+from .revision_scope import (
+    Targets,
+    expression_key,
+    inherit_unchanged,
+    inherited_keys,
+    parent_diff,
+    restore_untargeted,
+    sealed_parent,
+    targeted_items,
+    unrequested_additions,
+    wants_change,
 )
 from .schemas import (
     BudgetFit,
@@ -339,10 +362,19 @@ _DELEGATED_SCOPE = re.compile(
 )
 
 
-def _open_ended_errors(d: PlannerDirectiveLLM, *, strict_compact: bool = False, is_revision: bool = False) -> list[str]:
+def _open_ended_errors(d: PlannerDirectiveLLM, *, strict_compact: bool = False, is_revision: bool = False,
+                       user_specified: bool = False, parent: TaskSpecDraft | None = None) -> list[str]:
+    """Shape and unit rules for what the planner itself invents (not for the user's own problem or a sealed parent)."""
     board = (len(d.objectives), len(d.design_variables), len(d.constraints))
     errors = []
-    if is_revision:
+    sealed: set[tuple[str, str]] = set()
+    boxes: set[tuple[str, float, float]] = set()
+    if parent is not None:
+        sealed = {(x.name, x.unit_expr) for x in (*parent.design_variables, *parent.global_constants)}
+        boxes = {(x.name, x.lo, x.hi) for x in parent.design_variables}
+    if user_specified:
+        pass
+    elif is_revision:
         if board[0] < 1 or board[1] < 1:
             errors.append(f"Revision requires at least 1 objective and 1 design variable; got {board}.")
     elif strict_compact:
@@ -351,9 +383,11 @@ def _open_ended_errors(d: PlannerDirectiveLLM, *, strict_compact: bool = False, 
     elif not (2 <= board[0] <= 3 and 3 <= board[1] <= 5 and 1 <= board[2] <= 3):
         errors.append(f"Use 2–3 objectives, 3–5 design variables and 1–3 physical sanity constraints; got {board}.")
     for dv in d.design_variables:
-        if dv.lo <= 0 <= dv.hi:
+        if dv.lo <= 0 <= dv.hi and (dv.name, dv.lo, dv.hi) not in boxes:
             errors.append(f"{dv.name}: use a strictly interior box that does not touch or cross zero.")
     for item in (*d.design_variables, *d.constants):
+        if (item.name, item.unit_expr) in sealed:
+            continue
         try:
             u = parse_unit(item.unit_expr)
             if u.scale != 1 or u.offset:
@@ -512,7 +546,40 @@ def _drop_conflicting_auto_metric_definitions(cand: PlannerDirectiveLLM) -> Plan
     return cand.model_copy(update={"objectives": objectives, "constraints": constraints})
 
 
-def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "") -> list[str]:
+def _implicit_relations(cand: PlannerDirectiveLLM) -> list[Any]:
+    """Governing equations that are balances to be solved, not definitions of a new symbol."""
+    direct = {dv.name for dv in cand.design_variables} | {c.name for c in cand.constants}
+    found = []
+    for eq in cand.governing_equations:
+        lhs = eq.lhs_expr.strip()
+        try:
+            rhs = orchestration_rhs_symbols(eq.rhs_expr)
+        except ValueError:
+            continue
+        if not _IDENT_RE.fullmatch(lhs) or lhs in direct or lhs in rhs:
+            found.append(eq)
+    return found
+
+
+def _user_solved_unknowns(cand: PlannerDirectiveLLM, user_text: str) -> set[str]:
+    """Unknowns solved by implicit balances the user wrote themselves (the engine's implicit path carries them)."""
+    solvable = dependency_map(cand).implicit
+    found: set[str] = set()
+    for eq in _implicit_relations(cand):
+        if user_stated_equation(eq.lhs_expr, eq.rhs_expr, user_text):
+            found |= (orchestration_rhs_symbols(eq.rhs_expr) | _expr_symbols(eq.lhs_expr)) & solvable
+    return found
+
+
+def _expr_symbols(expr: str) -> set[str]:
+    try:
+        return set(orchestration_rhs_symbols(expr))
+    except ValueError:
+        return set()
+
+
+def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "",
+                       inherited: frozenset[str] = frozenset()) -> list[str]:
     """Deterministic zero-LLM Mode-B compatibility preflight for an auto-completed draft.
 
     Auto-completion may choose physics, so it must choose physics the verifier-facing algebra can actually carry: compact,
@@ -520,6 +587,9 @@ def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "") -> lis
     bounded away from the verifier's zero/pole floor. Explicit non-delegated user drafts are intentionally unaffected."""
     errors: list[str] = []
     direct = {dv.name for dv in cand.design_variables} | {c.name for c in cand.constants}
+    solved = _user_solved_unknowns(cand, user_text)
+    balances = {eq.equation_id for eq in _implicit_relations(cand)
+                if user_stated_equation(eq.lhs_expr, eq.rhs_expr, user_text)}
     backing: dict[str, str] = {}
     signatures: dict[str, tuple[str, str]] = {}
     unbacked: list[str] = []
@@ -548,9 +618,9 @@ def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "") -> lis
     for con in cand.constraints:
         register(f"constraint {con.constraint_id}", con.metric_port, con.definition_expr)
     for eq in cand.governing_equations:
-        if _IDENT_RE.fullmatch(eq.lhs_expr.strip()):
+        if _IDENT_RE.fullmatch(eq.lhs_expr.strip()) and eq.equation_id not in balances:
             define(f"governing equation {eq.equation_id}", eq.lhs_expr.strip(), eq.rhs_expr)
-    unbacked = [x for x in unbacked if x.rsplit("`", 2)[1] not in backing]
+    unbacked = [x for x in unbacked if x.rsplit("`", 2)[1] not in backing and x.rsplit("`", 2)[1] not in solved]
     for item in unbacked[:4]:
         errors.append("AUTO_MODEB_UNBACKED_METRIC: " + item +
                       " is not a design variable/constant and has no explicit definition_expr or governing equation "
@@ -569,11 +639,13 @@ def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "") -> lis
         expressions.append((f"governing equation {eq.equation_id} lhs_expr", eq.lhs_expr))
         expressions.append((f"governing equation {eq.equation_id} rhs_expr", eq.rhs_expr))
 
-    known = set(direct) | set(backing) | {"pi", "e", "e_euler"}
+    known = set(direct) | set(backing) | solved | {"pi", "e", "e_euler"}
     dimensional = ({dv.name for dv in cand.design_variables if str(dv.unit_expr).strip() not in ("", "1")}
                    | {c.name for c in cand.constants if str(c.unit_expr).strip() not in ("", "1")})
     allowed_transcendental = _user_allowed_transcendental_calls(user_text)
     for label, expr in expressions:
+        if expression_key(expr) in inherited:
+            continue                    # verbatim from the sealed parent: certified physics, not a new choice
         calls = _expr_calls(expr)
         piecewise = sorted(calls & _PIECEWISE_CALLS)
         if piecewise:
@@ -618,6 +690,8 @@ def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "") -> lis
 
     for metric in sorted(dependency_graph):
         visit(metric, (metric,))
+    cyclic = {m for m in cyclic if not (user_stated_equation(m, backing[m], user_text)
+                                        or expression_key(backing[m]) in inherited)}
     if cyclic:
         errors.append("AUTO_MODEB_IMPLICIT_EXPRESSION: derived metric definitions form an implicit cyclic dependency "
                       f"over {', '.join(sorted(cyclic))}; auto-completion must write explicit acyclic closed-form definitions.")
@@ -646,7 +720,11 @@ def _auto_modeb_errors(cand: PlannerDirectiveLLM, *, user_text: str = "") -> lis
     for finding in divisor_floor_findings(formulas, ranges):
         errors.append(f"AUTO_MODEB_POLE_RISK: {finding.detail}. Factor correlated subtractions into manifestly positive "
                       "terms, narrow/rescale the box, or introduce a strictly positive intermediate quantity.")
-    return errors[:12]
+    vacuous = [
+        f"CONSTRAINT_INDEPENDENT_OF_DESIGN: constraint {describe_constraint(con)} does not depend on any design variable, "
+        "so it is the same for every design and enforces nothing. Put the limit on the quantity the design actually "
+        "changes, through a law that uses the design variables." for con in independent_constraints(cand)]
+    return (vacuous + errors)[:12]
 
 
 def _input_equality_errors(cand: PlannerDirectiveLLM) -> list[str]:
@@ -693,7 +771,8 @@ def _auto_box_gate(cand: PlannerDirectiveLLM, frozen: Frozen = Frozen()) -> tupl
         return [], None
     if mismatch := _input_equality_errors(cand):
         return mismatch, None
-    analysis = analyze_design_box(cand, frozen=frozen)
+    # a metric an implicit balance solves for cannot be evaluated here; the engine's solver judges it
+    analysis = analyze_design_box(cand, frozen=frozen, closed_only=bool(dependency_map(cand).implicit))
     return ([] if analysis.feasible else [analysis.report]), analysis
 
 
@@ -704,18 +783,37 @@ def _auto_closed_box_feasibility_errors(cand: PlannerDirectiveLLM) -> list[str]:
 _STRUCTURAL_LITERALS = frozenset({0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0})
 
 
+def _impossible_user_constraints(cand: PlannerDirectiveLLM, prov: Provenance, *,
+                                 closed_only: bool = False) -> tuple[list[Any], bool]:
+    """(user-stated constraints that alone cannot hold, whether the rest of the draft is feasible without them)."""
+    mine = [c for c in cand.constraints if c.constraint_id in prov.constraints]
+    if not mine:
+        return [], True
+
+    def analyze(constraints: list[Any]) -> BoxAnalysis:
+        return analyze_design_box(cand.model_copy(update={"constraints": constraints}), frozen=prov.frozen,
+                                  closed_only=closed_only)
+
+    alone = analyze(mine)
+    if alone.feasible or alone.anchor is not None or alone.constant_fixes:
+        return [], True
+    each = [c for c in mine if not analyze([c]).feasible]
+    culprits = each or mine
+    rest = [c for c in cand.constraints if c not in culprits]
+    return culprits, analyze(rest).feasible
+
+
 def _user_impossibility(cand: PlannerDirectiveLLM, prov: Provenance, user_text: str, *,
                         closed_only: bool = False) -> tuple[bool, bool]:
     """(the user-stated constraints alone cannot hold and no AI assumption can cure it, the user also wrote every law).
 
-    Only the first flag makes an infeasible draft a faithful specification the engine may certify as infeasible."""
+    Only the first flag makes an infeasible draft a faithful specification the engine may certify as infeasible. The
+    rest of the draft must be feasible on its own: a certificate may not also rest on a broken AI assumption."""
+    culprits, rest_feasible = _impossible_user_constraints(cand, prov, closed_only=closed_only)
+    if not culprits or not rest_feasible:
+        return False, False
     mine = [c for c in cand.constraints if c.constraint_id in prov.constraints]
-    if not mine:
-        return False, False
     restricted = cand.model_copy(update={"constraints": mine})
-    alone = analyze_design_box(restricted, frozen=prov.frozen, closed_only=closed_only)
-    if alone.feasible or alone.anchor is not None or alone.constant_fixes:
-        return False, False
     model = build_box_model(restricted)
     symbols: set[str] = set()
     for con in model.constraints:
@@ -998,12 +1096,17 @@ def _format_si_option(val: float, unit: str) -> str:
     return f"{num} {unit}".strip() if unit and unit != "1" else num
 
 
+# "a 6.94e-16 m margin" is floating-point round-off, never something to ask the user about
+_ROUNDOFF_MARGIN = re.compile(r"\b(?:an? )?\d+(?:\.\d+)?e-1[2-9](?: [A-Za-z/^*0-9()]+)? margin\b")
+
+
 def _sanitize_clarify_questions(
     questions: list[ClarifyingQuestion],
     user_text: str,
     parent_ms: Mapping[str, Any] | None,
 ) -> list[ClarifyingQuestion]:
     """Deterministic directional option hygiene: strip contradictory chips (e.g. 'keep current' or >= lo on lower-bound relaxation)."""
+    questions = [q.model_copy(update={"question": _ROUNDOFF_MARGIN.sub("no margin", q.question)}) for q in questions]
     if not questions or not parent_ms:
         return questions
     dvs = list(parent_ms.get("design_variables") or [])
@@ -1527,6 +1630,8 @@ class PlannerService:
 
         parent_ws: Path | None = None
         parent_ms: dict[str, Any] | None = None
+        parent_draft: TaskSpecDraft | None = None
+        parent_goal = ""
         project_context = ""
         if req.tagged_project_id:
             parent_ws = self.store.resolve_dir(req.tagged_project_id, must_exist=True)
@@ -1540,6 +1645,9 @@ class PlannerService:
                     parent_ms = ctx_obj.model_summary
                 except Exception:
                     parent_ms = None
+                parent_draft, parent_goal = _sealed_parent(parent_ws)
+                if parent_ms is not None:
+                    parent_ms = {**parent_ms, "assumed": assumed_of(project_record(parent_ws))}
 
         custom = req.budget_custom
         limits = resolve_budget_limits(
@@ -1644,7 +1752,8 @@ class PlannerService:
                     n_subsystems=len(cand.subsystems), n_design_variables=len(cand.design_variables), parent_ws=parent_ws)
                 return DirectiveProposal(
                     directive_text=clean_prompt_text(cand.directive_text)[:3300], summary=_summary_for(cand),
-                    task_spec_draft=None, recommended_physics_profile=cand.recommended_physics_profile,
+                    task_spec_draft=None, recommended_physics_profile=(
+                        req.physics_profile if req.physics_profile != "standard" else cand.recommended_physics_profile),
                     profile_rationale=cand.profile_rationale[:300], assumptions=list(cand.assumptions)[:8],
                     warnings=["AUTO_COMPLETE_FAILED: the AI-completed draft did not pass deterministic validation; do not launch it."][:8],
                     draft_errors=[_clip_words(redact_secrets(e), MAX_DIAGNOSTIC_CHARS) for e in errors[:4]],
@@ -1693,6 +1802,8 @@ class PlannerService:
                 if candidate.directive is not None:
                     assumptions = [a.strip() for a in candidate.directive.assumptions if a.strip()]
                     min_assumptions = 1 if is_revision else 3
+                    if _specified_by_user(candidate.directive, _user_statement_text(req), parent_ms):
+                        min_assumptions = 0                # nothing was left for the AI to choose
                     if not min_assumptions <= len(assumptions) <= 8:
                         errors.append(
                             f"AUTO_COMPLETE_ASSUMPTIONS_REQUIRED: provide {min_assumptions}-8 concise concrete assumed defaults in assumptions."
@@ -1705,12 +1816,27 @@ class PlannerService:
                 remaining = [q for q in state.questions if q.id not in answered]
                 latest_user = user_goal or next((m.text for m in reversed(req.messages) if m.role == "user"), "")
                 explicit_delegation = bool(_DELEGATED_SCOPE.search(latest_user or ""))
-                if answered and remaining and not explicit_delegation:
+                added = req.added_structured_answer
+                if added is None:       # older clients: only a turn that carries a recorded answer is structured
+                    added = (not latest_user or latest_user.startswith("Clarification answers:")
+                             or any(a in latest_user for a in answered.values()))
+                if answered and remaining and added and not explicit_delegation:
                     return _finish(
                         "clarify",
                         "I recorded the answer(s) you provided. Please answer the remaining question(s), or use "
                         "Auto-fill & Run to delegate them explicitly.",
                         remaining, None, assumed_defaults=[], auto_completed=False)
+
+            if req.added_structured_answer is False and req.clarification_state is not None and not auto_active:
+                state = req.clarification_state
+                recorded = {a.question_id: a.answer.strip() for a in state.answers if a.answer.strip()}
+                if state.questions:
+                    lines = [f"- {q.id}: {_sanitize_context_str(q.question)}"
+                             + (f" [already answered: {_sanitize_context_str(recorded[q.id])}]" if q.id in recorded else "")
+                             for q in state.questions]
+                    messages.append({"role": "user", "content": "My latest message replies, in my own words, to these pending "
+                                     "questions. Apply every answer it contains and ask again only about what it leaves "
+                                     "open:\n" + "\n".join(lines)})
 
             auto_repairs_used = 0
 
@@ -1800,7 +1926,8 @@ class PlannerService:
                     raise ConfigError("PLANNER_BAD_OUTPUT", "planner returned failure text as directive")
 
                 warnings: list[str] = []
-                rec_profile = d.recommended_physics_profile
+                # an explicit selector choice is the user's: the model's recommendation never replaces it
+                rec_profile = req.physics_profile if req.physics_profile != "standard" else d.recommended_physics_profile
                 caps = self.preflight.capabilities_snapshot()
                 if rec_profile in ("shbt", "auto-frontier") and not caps.shbt.available:
                     warnings.append(f"Downgraded physics profile from {rec_profile} to standard (SHBT pack unavailable).")
@@ -1834,6 +1961,32 @@ class PlannerService:
 
                 statement_text = _user_statement_text(req)
                 parent_lock = parent_ms if is_revision else None
+                sealed = parent_draft if is_revision else None
+                said = [m.text for m in req.messages if m.role == "user"
+                        and not (req.clarification_state is not None and m.text.startswith("Clarification answers:"))]
+                said = list(dict.fromkeys(filter(None, [req.draft if not req.draft.startswith("Clarification answers:")
+                                                        else "", *said])))
+                targets = (targeted_items(sealed, said, _answered_pairs(req), parent_goal)
+                           if sealed is not None else Targets())
+                locked_ids = targets.constraints if sealed is not None else None
+                inherited = frozenset(inherited_keys(sealed)) if sealed is not None else frozenset()
+                restorations: dict[str, list[str]] = {}
+
+                def _pin_parent(cand: PlannerDirectiveLLM) -> PlannerDirectiveLLM:
+                    """Put back every parent item the follow-up did not ask to change."""
+                    if sealed is None:
+                        return cand
+                    restored, changed = restore_untargeted(sealed, cand, targets)
+                    if not targets.everything:
+                        restored = inherit_unchanged(sealed, restored)
+                    if changed:
+                        try:
+                            text = _structured_auto_text("\n".join(said), _as_task_draft(restored))[:3300]
+                            restored = restored.model_copy(update={"directive_text": text})
+                        except (ValidationError, ValueError):
+                            pass
+                    restorations[_draft_signature(restored)] = changed
+                    return restored
                 analyses: dict[str, BoxAnalysis] = {}
                 passthrough_drafts: set[str] = set()
 
@@ -1841,7 +1994,9 @@ class PlannerService:
                     return classify_provenance(cand, statement_text, parent_lock)
 
                 # what a repair must keep once it starts changing numbers; filled from the first draft
-                guard: dict[str, Any] = {"pins": [], "lost": set(), "constraints": set(), "box_failed": False}
+                guard: dict[str, Any] = {"pins": [], "lost": set(), "constraints": set(), "box_failed": False,
+                                         "vacuous": False}
+                box_questions: set[str] = set()
 
                 def _box_errors(cand: PlannerDirectiveLLM, passthrough: bool, shipped: Any = None) -> list[str]:
                     """Box feasibility; an impossibility the user stated themselves is kept faithful for the engine to certify.
@@ -1861,19 +2016,26 @@ class PlannerService:
                     analyses[signature] = analysis
                     if analysis.feasible or signature in passthrough_drafts:
                         return []
-                    mine, laws_stated = _user_impossibility(cand, prov, statement_text, closed_only=shipped is not None)
+                    closed_only = shipped is not None
+                    mine, laws_stated = _user_impossibility(cand, prov, statement_text, closed_only=closed_only)
                     if mine and (laws_stated or passthrough):
                         passthrough_drafts.add(signature)
                         return []
+                    culprits, rest_feasible = _impossible_user_constraints(cand, prov, closed_only=closed_only)
+                    if culprits and not rest_feasible and errors:
+                        errors = [errors[0] + "\nEven without the user's limit the draft has no feasible design: your own "
+                                  "assumed values, ranges or laws are inconsistent. Fix those and keep the user's limit."]
                     if mine:
                         errors = [errors[0] + "\nThe user-stated limits alone cannot hold under the current laws. Check your laws "
                                   "once; if they are the correct physics, return them and the user's limits unchanged."]
                     return errors
 
-                def _direct_box_findings(errors: list[str]) -> list[Finding]:
-                    missed = errors[0].split("\n", 1)[0].split("hard constraint; ")[-1]
-                    question = ("Which should change: that limit, a variable's range, or an assumed value? "
-                                "No design in the stated ranges meets " + missed)
+                def _direct_box_findings(errors: list[str], cand: PlannerDirectiveLLM) -> list[Finding]:
+                    analysis = analyses.get(_draft_signature(cand))
+                    failing = set(analysis.violated) if analysis is not None else set()
+                    limits = [_plain_limit(c) for c in cand.constraints if c.constraint_id in failing]
+                    question = ("No design in the stated ranges meets " + ("; ".join(limits[:3]) or "every limit at once")
+                                + ". Which should change: that limit, a variable's range, or an assumed value?")
                     return [f.model_copy(update={"stage": "S6", "question": _clip_words(question, 300)})
                             for f in _as_findings(errors)]
 
@@ -1882,7 +2044,8 @@ class PlannerService:
                     broken = moved_user_values(guard["pins"], cand)
                     if not auto_active:
                         broken += [limit for limit in lost_user_limits(cand, statement_text, parent_lock,
-                                                                       revision=is_revision, follow_up=user_goal)
+                                                                       revision=is_revision, follow_up=user_goal,
+                                                                       targeted=locked_ids)
                                    if limit not in guard["lost"]]
                         kept = {(str(c.metric_port).rsplit(".", 1)[-1], c.comparator[0]) for c in cand.constraints}
                         broken += [f"the {metric} {side} constraint" for metric, side in sorted(guard["constraints"] - kept)]
@@ -1910,17 +2073,19 @@ class PlannerService:
                               passthrough: bool = False) -> tuple[Any, str, list[Finding]]:
                     """Engine preflight S0-S10 of one candidate. Runs for EVERY directive (not only delegated / draft requests)."""
                     text = _text_for(cand)
-                    early = _open_ended_errors(cand, strict_compact=auto_active, is_revision=is_revision) if delegated else []
+                    early = (_open_ended_errors(cand, strict_compact=auto_active, is_revision=is_revision, parent=sealed,
+                                                user_specified=_specified_by_user(cand, statement_text, parent_lock))
+                             if delegated else [])
                     if auto_active:
                         early.extend(_objective_answer_errors(cand, objective_answers))
-                        early.extend(_auto_modeb_errors(cand, user_text=all_user_text or req.draft))
+                        early.extend(_auto_modeb_errors(cand, user_text=all_user_text or req.draft, inherited=inherited))
                         if lost := lost_user_limits(cand, statement_text, parent_lock, revision=is_revision,
-                                                    follow_up=user_goal):
+                                                    follow_up=user_goal, targeted=locked_ids):
                             early.append("AUTO_USER_CONSTRAINT_LOST: the draft no longer enforces these user-stated hard "
                                          "limits: " + "; ".join(lost) + ". Add each one as a hard constraint with exactly the "
                                          "user's value and direction (never relax, weaken or drop it); change your own "
                                          "assumptions instead.")
-                    if (auto_active or guard["box_failed"]) and (broken := _broken_promises(cand)):
+                    if ((auto_active or guard["box_failed"] or guard["vacuous"]) and (broken := _broken_promises(cand))):
                         early.append("AUTO_USER_CONSTRAINT_LOST: the repair changed what the user stated: "
                                      + "; ".join(broken) + ". Restore it exactly and change only your own assumptions.")
                     if early:
@@ -1967,7 +2132,8 @@ class PlannerService:
                             and not (findings and _user_impossibility(cand, _provenance(cand), statement_text,
                                                                       closed_only=True)[0])):
                         guard["box_failed"] = True
-                        findings = _direct_box_findings(box)
+                        findings = _direct_box_findings(box, cand)
+                        box_questions.update(f.question for f in findings if f.question)
                     return run, new_text, findings
 
                 def _depth(run: Any, blocks: list[Finding]) -> int:
@@ -1998,12 +2164,19 @@ class PlannerService:
                             return repaired
                     return candidate_run, text, findings
 
+                d = _pin_parent(d)
+                out = out.model_copy(update={"directive": d})
                 guard["pins"] = user_pins(d, statement_text, parent_lock, strict=not auto_active)
                 if not auto_active:
+                    vacuous = {c.constraint_id for c in independent_constraints(d)}
+                    guard["vacuous"] = bool(vacuous)
+                    # a limit the first draft only "applied" to a constant still has to survive the repair
                     guard["lost"] = set(lost_user_limits(d, statement_text, parent_lock, revision=is_revision,
-                                                         follow_up=user_goal))
+                                                         follow_up=user_goal, require_dependence=False,
+                                                         targeted=locked_ids))
                     if not delegated:      # an explicit plan translates the user's specification: no constraint may vanish
-                        guard["constraints"] = {(str(c.metric_port).rsplit(".", 1)[-1], c.comparator[0]) for c in d.constraints}
+                        guard["constraints"] = {(str(c.metric_port).rsplit(".", 1)[-1], c.comparator[0])
+                                                for c in d.constraints if c.constraint_id not in vacuous}
                 run, text_now, blocks = _evaluate(d)
                 rejected_first = _draft_signature(d)
                 if any("the lock binds" in f.detail for f in blocks):
@@ -2033,6 +2206,9 @@ class PlannerService:
                         "by the user; do not narrow the draft to the stricter auto-fill shape. "
                     )
                     diagnostics = _clip_words("\n".join(f.detail for f in blocks[:4]), MAX_DIAGNOSTIC_CHARS)
+                    if restorations.get(_draft_signature(d)):
+                        diagnostics += ("\nThese parent values were not asked to change, so they are locked and were put "
+                                        "back: " + "; ".join(restorations[_draft_signature(d)][:6]))
                     if auto_active or guard["box_failed"]:
                         diagnostics += discarded + _repair_feedback(
                             d, _provenance(d), list(dict.fromkeys(rejected)),
@@ -2061,6 +2237,7 @@ class PlannerService:
                     if auto_active:
                         d2 = _rename_auto_symbol_case_collisions(d2)
                         d2 = _drop_conflicting_auto_metric_definitions(d2)
+                    d2 = _pin_parent(d2)
                     signature = _draft_signature(d2)
                     repeated = signature in seen_drafts
                     seen_drafts.add(signature)
@@ -2101,16 +2278,44 @@ class PlannerService:
                                 d, (run, text_now, blocks) = moved, candidate
                                 warnings.append("AI-assumed bounds were recalibrated deterministically to a verified "
                                                 "feasible box; no user-stated value changed.")
+                if (auto_active and not blocks and _draft_signature(d) not in passthrough_drafts
+                        and not _specified_by_user(d, statement_text, parent_lock) and sealed is None
+                        and (complaint := _degeneracy_complaint(d, _provenance(d)))):
+                    repair_msgs = messages + [
+                        {"role": "assistant", "content": redact_secrets(out.model_copy(update={"directive": d}).model_dump_json())},
+                        {"role": "user", "content": "The draft runs but is degenerate: " + complaint + " Revise only your own "
+                         "assumptions (laws, limits, constants, ranges or the second objective) so that at least one limit "
+                         "you chose actually restricts the design and the two objectives trade off. Keep every user-stated "
+                         "value, limit and choice exactly. Return the complete corrected JSON."}]
+                    try:
+                        again = _call_repairing(repair_msgs)
+                    except Exception:  # noqa: BLE001 - one bounded improvement attempt; the passing draft is kept
+                        again = None
+                    if again is not None and again.kind == "directive" and again.directive is not None:
+                        d3 = _drop_conflicting_auto_metric_definitions(
+                            _rename_auto_symbol_case_collisions(again.directive))
+                        run3, text3, blocks3 = _repair_numeric_prose(d3, *_evaluate(d3))
+                        if (not blocks3 and _draft_signature(d3) not in passthrough_drafts
+                                and not _degeneracy_complaint(d3, _provenance(d3))):
+                            d, run, text_now = d3, run3, text3
                 out = out.model_copy(update={"directive": d})
                 if not blocks and _draft_signature(d) in passthrough_drafts:
-                    warnings.append("Your stated limits cannot all hold under the stated physics. They are kept exactly "
-                                    "as written so the engine can certify infeasibility; no limit was relaxed.")
+                    warnings.append(_impossibility_warning(d, _provenance(d)))
                 elif not blocks and (checked := analyses.get(_draft_signature(d))) is not None:
                     warnings.extend(checked.warnings)
                 if revised_for_box and not auto_active:
                     warnings.append("The first draft had no feasible design in its ranges, so the planner revised its own "
                                     "assumptions. Your stated values are unchanged; review the rest before running.")
 
+                unapplied = list(restorations.get(_draft_signature(d), ()))
+                if not blocks and sealed is not None and unapplied and wants_change(said):
+                    if not parent_diff(sealed, run.draft):
+                        # the only changes the model made were to values nobody named: ask, do not re-run the parent
+                        blocks = [Finding(code="REVISION_CHANGE_UNCLEAR", severity="BLOCK", stage="S0", auto_fix="ASK_USER",
+                                          message="no requested change could be tied to a named parent item",
+                                          question="I could not tie your request to one value of the parent project. Which "
+                                                   "should change, and to what? Nothing was changed: " + unapplied[0],
+                                          detail="REVISION_CHANGE_UNCLEAR: " + "; ".join(unapplied[:4]))]
                 if blocks:
                     if auto_active:
                         errors = [f.detail or f"{f.code}: {f.message}" for f in blocks[:4]]
@@ -2119,20 +2324,33 @@ class PlannerService:
                             "directive",
                             "Auto-fill could not produce an executable engineering plan after bounded repair. The deterministic "
                             "validator still rejects the draft; inspect draft_errors, edit the goal, or answer the missing details "
-                            "explicitly.\n\n" + _clip_words(errors[0].split("\n", 1)[0], 600),
+                            "explicitly.\n\n" + _clip_words(_plain_question(blocks[0]), 600),
                             [], failure_proposal, assumed_defaults=list(d.assumptions)[:8], auto_completed=False)
                     # never ship an unchecked "ready" directive: ask the user the targeted question instead
                     qs: list[ClarifyingQuestion] = []
                     for f in blocks[:4]:
                         topic = {"S1": "constants", "S2": "bounds_units", "S0": "bounds_units", "S3": "objective", "S5": "bounds_units",
                                  "S6": "constraint", "S8": "scope", "S9": "constants"}.get(f.stage, "scope")
-                        q = f.question or (f"The draft still violates {f.code}: {f.message} How should it be restated?")
-                        qs.append(ClarifyingQuestion(id=f"q{len(qs) + 1}", topic=topic, question=_clip_words(q, 300)))
+                        q = _clip_words(f.question or _plain_question(f), 300)
+                        if any(x.question == q for x in qs):
+                            continue
+                        chips = (["Relax that limit", "Widen a variable range", "Change an assumed value"]
+                                 if f.question in box_questions else [])
+                        qs.append(ClarifyingQuestion(id=f"q{len(qs) + 1}", topic=topic, question=q, suggested_answers=chips))
                     clarify = ("Before I can hand this to the engine I need to settle " + ("this point" if len(qs) == 1
                                else "these points") + ".", qs)
                 else:
                     tsd_final = run.draft
                     cleaned_text = text_now
+                    final_prov = classify_provenance(tsd_final, statement_text, parent_lock)
+                    notes = _degeneracy_notes(tsd_final)
+                    diff = parent_diff(sealed, tsd_final) if sealed is not None else []
+                    additions = unrequested_additions(sealed, tsd_final, said, _answered_pairs(req)) if sealed else []
+                    if unapplied:
+                        warnings.append("Kept the parent's values (you did not ask to change them): "
+                                        + "; ".join(unapplied[:4]))
+                    if additions:
+                        warnings.append("Added without being asked, confirm before running: " + "; ".join(additions[:4]))
                     warnings.extend(f.message for f in run.findings if f.severity == "WARN")
                     warnings.extend("auto-repaired: " + r for r in run.report.repaired)
                     warnings.extend(open_ended_closure_lint(tsd_final))
@@ -2169,8 +2387,11 @@ class PlannerService:
                         assumptions=(_sync_assumptions(list(d.assumptions), tsd_final) if auto_active
                                      else list(d.assumptions))[:8],
                         warnings=warnings[:8], draft_errors=[],
-                        refines_project_id=req.tagged_project_id, changes_vs_parent=list(d.changes_vs_parent)[:12],
-                        budget_fit=bfit, ready=True, preflight_digest=digest, contract_digest=contract.contract_digest,
+                        refines_project_id=req.tagged_project_id,
+                        changes_vs_parent=(diff if sealed is not None else list(d.changes_vs_parent))[:12],
+                        assumed_laws=[_clip_words(x, 200) for x in assumed_laws(tsd_final, final_prov, statement_text)][:8],
+                        model_notes=notes[:4], unapplied_changes=[_clip_words(x, 200) for x in unapplied][:8],
+                        needs_confirmation=bool(additions), budget_fit=bfit, ready=True, preflight_digest=digest, contract_digest=contract.contract_digest,
                         repairs_applied=list(run.report.repaired)[:12],
                         preflight_findings=[PreflightFindingView(
                             code=f.code, severity=f.severity, stage=f.stage, message=f.message, offenders=list(f.offenders),
@@ -2179,6 +2400,8 @@ class PlannerService:
                             directive_text=cleaned_text[:3300], task_spec_draft=draft_dict, physics_profile=engine_profile,
                             contract_digest=contract.contract_digest, preflight_digest=digest,
                             repairs_applied=list(run.report.repaired)[:12]) if (req.want_task_spec_draft or auto_active) else None)
+                    write_record(planner_record_path(self.store.web_private, draft_key(draft_dict)),
+                                 provenance_record(tsd_final, final_prov, statement_text))
 
             auto_done = bool(auto_active and proposal is not None and proposal.ready)
             assumed = list(proposal.assumptions)[:8] if auto_done and proposal is not None else []
@@ -2212,3 +2435,128 @@ class PlannerService:
             raise ArtifaxError("PLANNER_BUDGET_EXHAUSTED", f"planner daily cap reached ({exc.axis})") from exc
         finally:
             db.close()
+
+
+def _sealed_parent(ws: Path) -> tuple[TaskSpecDraft | None, str]:
+    """(the parent's sealed spec as a draft, the goal it was locked from); (None, "") when there is none to inherit."""
+    try:
+        db = open_db(ws, read_only=True)
+        try:
+            row = latest_run(db)
+        finally:
+            db.close()
+        return sealed_parent(json.loads(row["task_spec_json"]))
+    except Exception:  # noqa: BLE001 - a project without a sealed task has nothing to pin
+        return None, ""
+
+
+def _answered_pairs(req: PlannerRequest) -> list[tuple[str, str]]:
+    """(question, answer) pairs of the clarification turn; a typed reply answers every question still open."""
+    state = req.clarification_state
+    if state is None:
+        return []
+    by_id = {a.question_id: a.answer.strip() for a in state.answers if a.answer.strip()}
+    pairs = [(q.question, by_id[q.id]) for q in state.questions if q.id in by_id]
+    reply = (req.draft or "").strip()
+    keeps = bool(re.search(r"\b(?:keep|unchanged|same|no change)\b", reply, re.I)) and not re.search(r"\d", reply)
+    if req.added_structured_answer is False and reply and not keeps:
+        pairs += [(q.question, "") for q in state.questions if q.id not in by_id]
+    return pairs
+
+
+def _as_task_draft(cand: PlannerDirectiveLLM) -> TaskSpecDraft:
+    return TaskSpecDraft(
+        task_id=cand.task_id, physical_regime=cand.regime, required_subsystems=tuple(cand.subsystems),
+        design_variables=tuple(cand.design_variables), objectives=tuple(cand.objectives),
+        constraints=tuple(cand.constraints), global_constants=tuple(cand.constants),
+        governing_equations=tuple(cand.governing_equations))
+
+
+def _specified_by_user(cand: Any, statement_text: str, parent: Mapping[str, Any] | None = None) -> bool:
+    """The user wrote the whole problem (every range and every limit): nothing about its shape was invented."""
+    if not cand.design_variables or not cand.constraints:
+        return False
+    prov = classify_provenance(cand, statement_text, parent)
+    return (all((dv.name, end) in prov.endpoints for dv in cand.design_variables for end in ("lo", "hi"))
+            and all(c.constraint_id in prov.constraints for c in cand.constraints))
+
+
+def _degeneracy_notes(cand: Any) -> list[str]:
+    inactive, one_point = degeneracy(cand)
+    notes = []
+    if inactive and len(inactive) == len(cand.constraints):
+        notes.append("No constraint is active across the box: every sampled design satisfies every limit.")
+    if one_point:
+        notes.append("The objectives do not conflict (single-point front): one design is best for all of them.")
+    return notes
+
+
+def _degeneracy_complaint(cand: Any, prov: Provenance) -> str:
+    """Why an AI-invented box cannot teach anything; "" when it can."""
+    inactive, one_point = degeneracy(cand)
+    assumed = {c.constraint_id for c in cand.constraints if c.constraint_id not in prov.constraints}
+    parts = []
+    if assumed and assumed <= inactive:
+        parts.append("every limit you assumed (" + ", ".join(sorted(assumed)) + ") holds at every design in the box.")
+    if one_point:
+        parts.append("the objectives do not conflict, so the whole front is a single point.")
+    return " ".join(parts)
+
+
+def _impossibility_warning(cand: PlannerDirectiveLLM, prov: Provenance) -> str:
+    """Say which conflicting items are the user's own and which the AI assumed."""
+    culprits, _rest = _impossible_user_constraints(cand, prov, closed_only=bool(dependency_map(cand).implicit))
+    model = build_box_model(cand)
+    used: set[str] = set()
+    for con in model.constraints:
+        if con.cid in {c.constraint_id for c in culprits}:
+            used |= model.constraint_symbols(con)
+    assumed = [f"{n} = {model.constants[n]:g}" for n in sorted(used & set(model.constants)) if n not in prov.constants]
+    assumed += [f"law {n} = {model.definitions[n][0]}" for n in model.order if n in used and n not in prov.laws]
+    assumed += [f"range {dv.name} in [{dv.lo:g}, {dv.hi:g}]" for dv in cand.design_variables
+                if dv.name in used and not {(dv.name, "lo"), (dv.name, "hi")} <= prov.endpoints]
+    text = ("Your stated limits cannot all hold under the stated physics"
+            + (" (yours: " + "; ".join(_plain_limit(c) for c in culprits[:3]) + ")" if culprits else "")
+            + ". They are kept exactly as written so the engine can certify infeasibility; no limit was relaxed.")
+    if assumed:
+        text += (" The certificate would also rest on AI-assumed items, so review them: " + "; ".join(assumed[:4]) + ".")
+    return text
+
+
+def _UNIT_TEXT(unit: Any) -> str:
+    return "" if str(unit).strip() in ("", "1") else f" {unit}"
+
+
+def _plain_limit(con: Any) -> str:
+    """One constraint in words an engineer reads (its description, else metric, comparator and value)."""
+    description = str(getattr(con, "description", "") or "").strip().rstrip(".")
+    rhs = con.rhs_expr if con.rhs_expr else f"{con.threshold:g}{_UNIT_TEXT(con.unit_expr)}"
+    law = f"{str(con.metric_port).rsplit('.', 1)[-1]} {con.comparator} {rhs}"
+    return f"{description} ({law})" if description else law
+
+
+_PLAIN_QUESTIONS = {
+    "CONSTRAINT_INDEPENDENT_OF_DESIGN": "One of the limits does not change with any design variable, so it would not be "
+                                        "enforced. Which quantity, affected by your design variables, should it apply to?",
+    "AUTO_MODEB_IMPLICIT_EXPRESSION": "Some quantities are defined in terms of each other. Which equation should be "
+                                      "solved for which unknown?",
+    "AUTO_MODEB_UNBACKED_METRIC": "I have no formula for one of the quantities. How is it computed from the design "
+                                  "variables and constants?",
+    "AUTO_MODEB_SYMBOL_NOT_CLOSED": "A formula uses a symbol I have no value for. What value or definition should it have?",
+}
+_STAGE_QUESTIONS = {
+    "S1": "Which value and unit should the undeclared constants have?",
+    "S2": "Which units and ranges should the design variables have?",
+    "S3": "Which quantities should be optimized, and in which direction?",
+    "S5": "Which ranges should the design variables have so that every formula stays well defined?",
+    "S6": "These limits cannot all hold in the stated ranges. Which should change: a limit, a range or an assumed value?",
+    "S9": "The written numbers and the structured values disagree. Which values are correct?",
+}
+
+
+def _plain_question(finding: Finding) -> str:
+    """A clarification question in engineering prose: validator codes and diagnostics never reach the user."""
+    if question := _PLAIN_QUESTIONS.get(finding.code) or _STAGE_QUESTIONS.get(finding.stage):
+        return question
+    detail = re.sub(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+:?\s*", "", finding.message).strip().rstrip(".")
+    return f"I could not turn this into a checkable specification yet: {detail}. How should it be stated?"

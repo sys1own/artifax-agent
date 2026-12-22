@@ -12,6 +12,7 @@ from typing import Any, Iterable, Mapping
 
 from hypo_verify.ir.units import UnitError, parse_unit
 
+from ..service.design_dependence import independent_constraints
 from ..service.expression_preflight import (
     canonical_orchestration_rhs_key,
     eval_orchestration_node,
@@ -22,7 +23,7 @@ from ..service.lock import normalize_thousands
 from .box_feasibility import BoxModel, Frozen, build_box_model
 
 __all__ = ["Provenance", "classify_provenance", "lost_user_limits", "moved_user_values", "user_limit_clauses",
-           "user_pins", "user_quantities"]
+           "user_pins", "user_quantities", "user_stated_equation"]
 
 _NUMBER = r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _UNIT = r"(?:°\s?[CF]|[A-Za-z%µμ°][A-Za-z0-9_/^*.\-%°]{0,14})"
@@ -178,8 +179,12 @@ def _named_value(text: str, name: str, value: float) -> bool:
     return False
 
 
-def _user_laws(text: str, model: BoxModel) -> set[str]:
-    squeezed = re.sub(r"\s+", "", text)
+def _squeeze(text: str) -> str:
+    return re.sub(r"\s+", "", (text or "").replace("**", "^"))
+
+
+def _stated_keys(text: str) -> set[str]:
+    """Canonical keys of every right-hand side the user wrote after an `=`."""
     stated: set[str] = set()
     for fragment in re.findall(r"=\s*([^=;,\n<>]+)", text):
         words = fragment.strip().rstrip(".").split()
@@ -189,6 +194,32 @@ def _user_laws(text: str, model: BoxModel) -> set[str]:
                 break
             except ValueError:
                 continue
+    return stated
+
+
+def user_stated_equation(lhs: str, rhs: str, user_text: str) -> bool:
+    """Did the user write this relation? Each side that carries algebra must appear in their own words."""
+    text = normalize_statement(user_text or "")
+    squeezed = _squeeze(text)
+    sides = [s.strip() for s in (lhs, rhs) if re.search(r"[*/^+\-(]", _squeeze(s))]
+    if not sides:
+        return False
+    keys = _stated_keys(text)
+
+    def written(side: str) -> bool:
+        if _squeeze(side) in squeezed:
+            return True
+        try:
+            return canonical_orchestration_rhs_key(side) in keys
+        except ValueError:
+            return False
+
+    return all(written(side) for side in sides)
+
+
+def _user_laws(text: str, model: BoxModel) -> set[str]:
+    squeezed = re.sub(r"\s+", "", text)
+    stated = _stated_keys(text)
     out = set()
     for symbol, (expr, _node) in model.definitions.items():
         compact = re.sub(r"\s+", "", expr)
@@ -234,6 +265,8 @@ def classify_provenance(cand: Any, user_text: str, parent: Mapping[str, Any] | N
     specific = [q for q in quantities if q.unit is None and (q.raw != int(q.raw) or abs(q.raw) >= 100)]
     clauses = user_limit_clauses(user_text)
     tagged = {str(t).strip() for t in getattr(cand, "user_mandated", ()) or ()}
+    # a value the parent's AI assumed stays an assumption: locking it once did not make it the user's
+    assumed: Mapping[str, Any] = (parent or {}).get("assumed") or {}
 
     def stated(si: float, dim: Any) -> bool:
         return any(q.matches(si, dim) for q in (*with_units, *specific))
@@ -243,8 +276,9 @@ def classify_provenance(cand: Any, user_text: str, parent: Mapping[str, Any] | N
         si, dim = _si(float(c.value), c.unit_expr)
         if (stated(si, dim) or _named_value(text, c.name, float(c.value))
                 or (c.name in tagged and any(_close(q.raw, float(c.value)) for q in quantities))
-                or any(p.get("name") == c.name and _close(float(p.get("value", math.nan)), float(c.value))
-                       for p in _parent_items(parent, "constants"))):
+                or (c.name not in assumed.get("constants", ())
+                    and any(p.get("name") == c.name and _close(float(p.get("value", math.nan)), float(c.value))
+                            for p in _parent_items(parent, "constants")))):
             constants.add(c.name)
 
     endpoints: set[tuple[str, str]] = set()
@@ -253,15 +287,17 @@ def classify_provenance(cand: Any, user_text: str, parent: Mapping[str, Any] | N
             si, dim = _si(value, dv.unit_expr)
             if (any(q.matches(si, dim) for q in with_units) or _named_value(text, dv.name, value)
                     or (dv.name in tagged and any(_close(q.raw, value) for q in quantities))
-                    or any(p.get("name") == dv.name and _close(float(p.get(end, math.nan)), value)
-                           for p in _parent_items(parent, "design_variables"))):
+                    or (f"{dv.name}.{end}" not in assumed.get("bounds", ())
+                        and any(p.get("name") == dv.name and _close(float(p.get(end, math.nan)), value)
+                                for p in _parent_items(parent, "design_variables")))):
                 endpoints.add((dv.name, end))
 
     constraints: set[str] = set()
     for con in cand.constraints:
         metric = str(con.metric_port).rsplit(".", 1)[-1]
         if any(str(p.get("metric", "")).rsplit(".", 1)[-1] == metric and p.get("cmp") == con.comparator
-               and _same_rhs(p.get("rhs"), con) for p in _parent_items(parent, "constraints")):
+               and _same_rhs(p.get("rhs"), con) and p.get("id") not in assumed.get("constraints", ())
+               for p in _parent_items(parent, "constraints")):
             constraints.add(con.constraint_id)
             continue
         side = "upper" if con.comparator.startswith("<") else "lower"
@@ -284,7 +320,13 @@ def classify_provenance(cand: Any, user_text: str, parent: Mapping[str, Any] | N
     laws = _user_laws(user_text or "", model)
     for eq in _parent_items(parent, "governing_equations"):
         symbol = str(eq.get("lhs", "")).strip()
-        if symbol in model.definitions and str(eq.get("rhs", "")).replace(" ", "") == model.definitions[symbol][0].replace(" ", ""):
+        if (symbol in model.definitions and symbol not in assumed.get("laws", ())
+                and str(eq.get("rhs", "")).replace(" ", "") == model.definitions[symbol][0].replace(" ", "")):
+            laws.add(symbol)
+    for item in (*_parent_items(parent, "objectives"), *_parent_items(parent, "constraints")):
+        symbol = str(item.get("metric", "")).rsplit(".", 1)[-1]
+        if (symbol in model.definitions and symbol not in assumed.get("laws", ()) and item.get("definition_expr")
+                and str(item["definition_expr"]).replace(" ", "") == model.definitions[symbol][0].replace(" ", "")):
             laws.add(symbol)
     return Provenance(frozenset(constraints), frozenset(constants), frozenset(endpoints), frozenset(laws))
 
@@ -338,19 +380,25 @@ def moved_user_values(pins: list[tuple[str, str, float]], cand: Any) -> list[str
 
 
 def lost_user_limits(cand: Any, user_text: str, parent: Mapping[str, Any] | None = None,
-                     *, revision: bool = False, follow_up: str = "") -> list[str]:
-    """User-stated limits (and locked parent constraints) that no longer appear as hard limits in the draft."""
+                     *, revision: bool = False, follow_up: str = "", require_dependence: bool = True,
+                     targeted: set[str] | None = None) -> list[str]:
+    """User-stated limits (and locked parent constraints) that no longer appear as hard limits in the draft.
+
+    A limit counts only through a constraint some design variable moves (`require_dependence`): a limit "applied" to a
+    constant is not enforced. `targeted` names the parent constraints a follow-up asked to change."""
     model = build_box_model(cand)
     lost: list[str] = []
+    vacuous = {c.constraint_id for c in independent_constraints(cand)} if require_dependence else set()
     in_constraints: set[str] = set()
     for con in model.constraints:
-        in_constraints |= model.constraint_symbols(con)
+        if con.cid not in vacuous:
+            in_constraints |= model.constraint_symbols(con)
 
     for clause in user_limit_clauses(user_text, revision=revision):
         upper = clause.direction == "upper"
         kept = False
         for con in cand.constraints:
-            if con.comparator.startswith("<") != upper:
+            if con.comparator.startswith("<") != upper or con.constraint_id in vacuous:
                 continue
             value = _fixed_rhs(model, con.rhs_expr)[0] if con.rhs_expr else con.threshold
             if value is not None and clause.quantity.matches(*_si(float(value), con.unit_expr)):
@@ -368,10 +416,12 @@ def lost_user_limits(cand: Any, user_text: str, parent: Mapping[str, Any] | None
         if not kept:
             lost.append(f"'{clause.text}'")
 
-    if parent and not _RELAX_RE.search(follow_up or ""):
+    if parent and (targeted is not None or not _RELAX_RE.search(follow_up or "")):
         carried = ({str(c.metric_port).rsplit(".", 1)[-1] for c in (*cand.objectives, *cand.constraints)}
                    | set(model.definitions) | {v.name for v in model.variables})
         for p in _parent_items(parent, "constraints"):
+            if targeted and p.get("id") in targeted:
+                continue
             metric = str(p.get("metric", "")).rsplit(".", 1)[-1]
             side = str(p.get("cmp", ""))[:1]
             # a metric the follow-up repurposed away is gone on purpose; one still modelled keeps its locked limit

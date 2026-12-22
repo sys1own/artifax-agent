@@ -141,6 +141,8 @@ class PlannerRequest(StrictModel):
     want_task_spec_draft: bool = True
     auto_complete: bool = False
     clarification_state: ClarificationState | None = None
+    # False: the latest turn is typed text, not a newly picked answer, so the planner must read it
+    added_structured_answer: bool | None = None
 
 
 class DesignVarView(StrictModel):
@@ -231,6 +233,10 @@ class DirectiveProposal(StrictModel):
     draft_errors: list[str] = Field(default_factory=list, max_length=4)  # hard lock errors: no executable draft
     refines_project_id: str | None = None
     changes_vs_parent: list[str] = Field(default_factory=list, max_length=12)
+    assumed_laws: list[str] = Field(default_factory=list, max_length=8)    # governing laws the AI chose
+    model_notes: list[str] = Field(default_factory=list, max_length=4)     # deterministic degeneracy notes
+    unapplied_changes: list[str] = Field(default_factory=list, max_length=8)   # not asked for: parent value kept
+    needs_confirmation: bool = False       # the diff holds a change the follow-up did not ask for
     budget_fit: BudgetFit
     # additive, optional (existing clients and stored proposals stay valid): the engine preflight verdict of this directive
     ready: bool = False
@@ -363,6 +369,7 @@ class ProjectDetailOut(ProjectOut):
         default_factory=lambda: ExportAvailability(bundle=False, sim=SimExportStatus(allowed=False, reason="No run"))
     )
     lineage: LineageView | None = None
+    assumed_in_core: list[str] = Field(default_factory=list)    # AI assumptions a certified infeasibility rests on
 
 
 class LineageAuditView(StrictModel):
@@ -468,6 +475,8 @@ class SimulateOut(StrictModel):
     out_of_bounds: list[str] = Field(default_factory=list)
     elapsed_ms: int = 0
     tokens: Literal[0] = 0
+    point: dict[str, float] = Field(default_factory=dict)     # the full point that was evaluated
+    defaulted: list[str] = Field(default_factory=list)        # variables not supplied: set to the box midpoint
 
 
 class Blocker(StrictModel):

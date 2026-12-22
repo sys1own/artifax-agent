@@ -383,6 +383,8 @@ design is certified or optimal. Write exactly these sections, in this order:
 _SHBT_RULE = """EPISTEMIC SCOPE: this run is CONDITIONAL_SHBT_MODEL. Section 1 must state that every result is conditional on the \
 sealed SHBT knowledge pack and is NOT experimental validation of Static Holographic Boundary Theory. Use the literal token \
 CONDITIONAL_SHBT_MODEL.
+Call a law a pack law only when the packet says so: if the verdict reason states that no SHBT pack law is in the minimal \
+core, say that the core holds classical and locked relations only.
 """
 
 

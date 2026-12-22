@@ -15,11 +15,12 @@ from __future__ import annotations
 import json
 import math
 from fractions import Fraction
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from pydantic import TypeAdapter
 
 from hypo_verify.ir.expr_ast import Expr, expr_free_symbols, parse_expr, render_expr
+from hypo_verify.ir.function_registry import BUILTIN_CONSTANTS
 from hypo_verify.ir.units import UnitError, UnitParse, parse_unit, scale_power
 
 from ..schemas.errors import ConfigError
@@ -408,6 +409,16 @@ def check_definition_expr(label: str, expr_text: str, unit_expr: str,
                        f"{unit_expr} (scale {want_scale})")
 
 
+def _require_units(label: str, free: Iterable[str], symbol_units: Mapping[str, tuple[Dim, Any]]) -> None:
+    """A law whose dimension cannot be computed is refused, never silently accepted."""
+    unknown = sorted(s for s in free if s not in symbol_units)
+    if unknown:
+        raise RhsError("L1_UNIT_UNVERIFIABLE",
+                       f"{label}: no unit is known for {', '.join(unknown)}, so its dimension cannot be checked. Declare "
+                       "each as a constant, a design variable, a metric with a unit, or the single symbol on one side of "
+                       "a governing equation (with one unit everywhere)")
+
+
 def check_governing_equation(eq: GoverningEquationSpec, symbol_units: Mapping[str, tuple[Dim, Any]]) -> None:
     """Validate that lhs_expr and rhs_expr of a locked governing equation match eq.unit_expr (when symbols are known)."""
     want_dim, want_scale = _unit(eq.unit_expr)
@@ -416,20 +427,19 @@ def check_governing_equation(eq: GoverningEquationSpec, symbol_units: Mapping[st
                        f"governing equation {eq.equation_id}: unit {eq.unit_expr!r} disagrees with si_dim_q7")
     for side_name, text in (("lhs_expr", eq.lhs_expr), ("rhs_expr", eq.rhs_expr)):
         ast = parse_rhs(text).model_dump(mode="json")
-        free = rhs_symbols(text)
-        if all(s in symbol_units for s in free):
-            try:
-                dim, scale = rhs_dimension(ast, symbol_units)
-            except RhsError as exc:
-                raise RhsError(exc.code, f"governing equation {eq.equation_id} ({side_name}): {exc.message}") from exc
-            if dim != want_dim:
-                raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
-                               f"governing equation {eq.equation_id} ({side_name}): has dimension {_fmt(dim)} but "
-                               f"declared unit is {_fmt(want_dim, eq.unit_expr)}")
-            if not _same_scale(scale, want_scale):
-                raise RhsError("L1_UNIT_SCALE_MISMATCH",
-                               f"governing equation {eq.equation_id} ({side_name}): scale {scale} != {want_scale} "
-                               f"({eq.unit_expr})")
+        _require_units(f"governing equation {eq.equation_id} ({side_name})", rhs_symbols(text), symbol_units)
+        try:
+            dim, scale = rhs_dimension(ast, symbol_units)
+        except RhsError as exc:
+            raise RhsError(exc.code, f"governing equation {eq.equation_id} ({side_name}): {exc.message}") from exc
+        if dim != want_dim:
+            raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
+                           f"governing equation {eq.equation_id} ({side_name}): has dimension {_fmt(dim)} but "
+                           f"declared unit is {_fmt(want_dim, eq.unit_expr)}")
+        if not _same_scale(scale, want_scale):
+            raise RhsError("L1_UNIT_SCALE_MISMATCH",
+                           f"governing equation {eq.equation_id} ({side_name}): scale {scale} != {want_scale} "
+                           f"({eq.unit_expr})")
 
 
 def symbol_units_from_task(task_like: TaskSpec | SystemModelIR,
@@ -463,6 +473,23 @@ def symbol_units_from_task(task_like: TaskSpec | SystemModelIR,
             continue
         declared[port] = u if declared.get(port, u) == u else None
     units.update({k: v for k, v in declared.items() if v is not None})
+    for port, unit in [(k, v) for k, v in units.items() if "." in k]:
+        units.setdefault(port.rsplit(".", 1)[-1], unit)
+    # `A_ch = w * h` declares the unit of A_ch: without it every later law that uses A_ch would go unchecked
+    derived: dict[str, tuple[Dim, Any] | None] = {}
+    for eq in getattr(task_like, "governing_equations", ()) or ():
+        for side in (eq.lhs_expr, eq.rhs_expr):
+            name = str(side).strip()
+            if not name.isidentifier() or name in units:
+                continue
+            try:
+                u = _unit(eq.unit_expr)
+            except Exception:  # noqa: BLE001 - an unparseable unit is reported by its own lock check
+                continue
+            derived[name] = u if derived.get(name, u) == u else None
+    units.update({k: v for k, v in derived.items() if v is not None})
+    for name in BUILTIN_CONSTANTS:
+        units.setdefault(name, (_DIMLESS, Fraction(1)))
     return units
 
 
@@ -472,15 +499,13 @@ def validate_definitions_for_task(task: TaskSpec, components: Sequence[Certified
     for o in task.objectives:
         if not o.definition_expr:
             continue
-        free = rhs_symbols(o.definition_expr)
-        if all(s in units for s in free):
-            check_definition_expr(f"objective {o.objective_id}", o.definition_expr, o.unit_expr, units)
+        _require_units(f"objective {o.objective_id}", rhs_symbols(o.definition_expr), units)
+        check_definition_expr(f"objective {o.objective_id}", o.definition_expr, o.unit_expr, units)
     for k in task.constraints:
         if not k.definition_expr:
             continue
-        free = rhs_symbols(k.definition_expr)
-        if all(s in units for s in free):
-            check_definition_expr(f"constraint {k.constraint_id}", k.definition_expr, k.unit_expr, units)
+        _require_units(f"constraint {k.constraint_id}", rhs_symbols(k.definition_expr), units)
+        check_definition_expr(f"constraint {k.constraint_id}", k.definition_expr, k.unit_expr, units)
     for eq in getattr(task, "governing_equations", ()) or ():
         check_governing_equation(eq, units)
 

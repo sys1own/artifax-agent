@@ -103,6 +103,24 @@ def apply_delta(parent: TaskSpecDraft, delta: TaskSpecDelta, directive: str | No
                                    delta.set_governing_equations, "governing equation"))
 
 
+def keep_parent_wording(parent: TaskSpecDraft, child: TaskSpecDraft) -> TaskSpecDraft:
+    """An entry the revision only reworded is the parent's own entry, so the diff lists real changes only."""
+    def keep(items: tuple[Any, ...], source: tuple[Any, ...], key: str) -> tuple[Any, ...]:
+        old = {getattr(p, key): p for p in source}
+        out = []
+        for item in items:
+            prior = old.get(getattr(item, key))
+            if prior is not None and prior.model_dump(exclude={"description"}) == item.model_dump(exclude={"description"}):
+                item = prior
+            out.append(item)
+        return tuple(out)
+
+    return child.model_copy(update={
+        "constraints": keep(child.constraints, parent.constraints, "constraint_id"),
+        "governing_equations": keep(child.governing_equations, parent.governing_equations, "equation_id"),
+    })
+
+
 def _index(items: tuple[Any, ...], key: str) -> dict[str, dict[str, Any]]:
     return {getattr(x, key): x.model_dump(mode="json") for x in items}
 

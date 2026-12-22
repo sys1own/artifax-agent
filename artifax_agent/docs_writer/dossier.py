@@ -82,9 +82,31 @@ def _expr_to_latex(expr: str) -> str:
         out.append(s[i])
         i += 1
     s = "".join(out)
-    # Wrap multi-char exponents like ^1.35 or ^(-1) in braces for KaTeX
-    s = re.sub(r"\^([0-9]+(?:\.[0-9]+)?)", r"^{\1}", s)
-    return s
+    return _brace_exponents(s)
+
+
+def _brace_exponents(s: str) -> str:
+    """KaTeX raises only the next token: `^1.35`, `^-1` and a balanced `^(5/4)` all become `^{...}`."""
+    out: list[str] = []
+    i = 0
+    while i < len(s):
+        if s.startswith("^(", i):
+            depth, j = 1, i + 2
+            while j < len(s) and depth > 0:
+                depth += {"(": 1, ")": -1}.get(s[j], 0)
+                j += 1
+            if depth == 0:
+                out.append("^{" + _brace_exponents(s[i + 2:j - 1]) + "}")
+                i = j
+                continue
+        m = re.compile(r"\^(-?[0-9]+(?:\.[0-9]+)?)").match(s, i)
+        if m:
+            out.append("^{" + m.group(1) + "}")
+            i = m.end()
+            continue
+        out.append(s[i])
+        i += 1
+    return "".join(out)
 
 
 def _ast_to_infix(node: Mapping[str, Any]) -> str:
@@ -144,7 +166,7 @@ def render_dossier(d: DossierData) -> str:
            f"- Epistemic scope: `{scope}`",
            f"- TaskSpec lock (0x10): `{t.task_lock_blake3}`",
            f"- Active SystemModelIR (0x11): `{d.ir.model_blake3 if d.ir else 'none'}`",
-           f"- Total charged spend: ${d.spend_usd:.6f}"]
+           f"- Engine spend, excluding technology specification: ${d.spend_usd:.6f}"]
     if scope == "CONDITIONAL_SHBT_MODEL":
         out += [
             f"- SHBT Knowledge Pack (0x18): `{pack_digest or 'none'}`",

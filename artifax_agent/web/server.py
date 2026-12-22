@@ -32,6 +32,7 @@ from ..storage.state_db import utc_now
 from .config import WebConfig, resolve_budget_limits
 from .event_bridge import StreamRegistry, stream_project_events
 from .exporter import build_bundle, build_sim_archive, sweep_old_tmp
+from .assumptions import attach_planner_record
 from .planner import PlannerService, estimate_budget_fit
 from .preflight import Preflight
 from .project_store import ALLOWED_INTENTS, PROJECT_ID_PATTERN, ProjectStore
@@ -693,6 +694,7 @@ def create_app(
             "cargo_target_dir": str(config.cargo_target_dir) if config.cargo_target_dir else None,
             **_resolve_job_pricing(),
         }
+        attach_planner_record(store.web_private, ws, body.task_spec_draft if task_spec_raw else None)
         run_manager.start_job(pid, job)
         meta = store.read_meta(ws, project_id=pid)
         meta["physics_profile"] = body.physics_profile
@@ -915,6 +917,7 @@ def create_app(
             "cargo_target_dir": str(config.cargo_target_dir) if config.cargo_target_dir else None,
             **_resolve_job_pricing(),
         }
+        attach_planner_record(store.web_private, child_ws, body.task_spec_draft)
         run_manager.start_job(child.project_id, job)
         store.append_chat(
             child.project_id,
@@ -1018,6 +1021,8 @@ def create_app(
             badge=res["badge"],
             conditional_shbt=res["conditional_shbt"],
             out_of_bounds=res["out_of_bounds"],
+            point=res["point"],
+            defaulted=res["defaulted"],
             elapsed_ms=res["elapsed_ms"],
             tokens=0,
         )

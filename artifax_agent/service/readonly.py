@@ -124,7 +124,13 @@ def audit_workspace(ws: Path) -> dict[str, Any]:
     from ..storage.run_manifest import file_digest, read_manifest, verify_manifest_seal
 
     ws = Path(ws)
-    db = open_db(ws, read_only=True)
+    snapshot = ws / ART / "state" / "workspace_state.snapshot.sqlite"
+    if not (ws / ART / DB_NAME).is_file() and snapshot.is_file():     # an unpacked bundle.zip
+        from ..storage.state_db import StateDB
+
+        db = StateDB(snapshot, read_only=True)
+    else:
+        db = open_db(ws, read_only=True)
     try:
         row = latest_run(db)
         rid = row["run_id"]
@@ -410,6 +416,8 @@ def probe_point(
         "badge": badge,
         "conditional_shbt": eff_scope == "CONDITIONAL_SHBT_MODEL",
         "out_of_bounds": sorted(out_of_bounds),
+        "point": full_point,
+        "defaulted": sorted(set(full_point) - set(point)),
         "elapsed_ms": int((time.monotonic() - started) * 1000),
         "tokens": 0,
         "model_blake3": ir.model_blake3,

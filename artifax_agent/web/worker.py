@@ -21,7 +21,9 @@ from ..service.locking import CancelFlag
 from ..service.pricing import load_pricing
 from ..service.readonly import audit_workspace, status_doc
 from ..storage.state_db import utc_now
+from .assumptions import record_sealed_run
 from .project_store import ALLOWED_INTENTS
+from .revision_scope import revision_guard, sealed_parent
 
 __all__ = ["run_job", "main"]
 
@@ -146,8 +148,13 @@ def run_job(
             )
         else:
             limits = BudgetLimits.model_validate(job["limits"])
+            guard: dict[str, Any] = {}
+            parent_spec = getattr(inherited, "parent_task_spec", None)
+            if parent_spec:
+                guard["revision_guard"] = revision_guard(sealed_parent(parent_spec)[1])
             outcome = start_run(
                 ws,
+                **guard,
                 goal=job.get("goal"),
                 task_spec_raw=job.get("task_spec_raw"),
                 physics_profile=str(job.get("physics_profile") or "standard"),
@@ -164,6 +171,7 @@ def run_job(
                 emit_web_phases=True,
                 tech_spec=spec_opts,
             )
+            record_sealed_run(ws, str(job.get("goal") or ""))
         spent = 0.0
         try:
             spent = float(status_doc(ws).get("spend_usd") or 0.0)
