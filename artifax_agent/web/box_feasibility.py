@@ -27,7 +27,7 @@ from ..service.expression_preflight import (
 )
 
 __all__ = ["BoxAnalysis", "BoxAnchor", "Frozen", "analyze_design_box", "build_box_model", "coherent_si",
-           "degeneracy", "is_fundamental_constant"]
+           "degeneracy", "is_fundamental_constant", "nonphysical_values"]
 
 BUILTIN_VALUES = {"pi": math.pi, "e": math.e, "e_euler": math.e}
 INTERIOR_SAMPLES = 512
@@ -808,3 +808,55 @@ def degeneracy(cand: Any) -> tuple[set[str], bool]:
     one_point = any(all(p[i] - ideal[i] <= 1e-9 * max(spans[i], abs(ideal[i]), 1e-30) for i in range(len(names)))
                     for p in points)
     return inactive, one_point
+
+
+# Q^7 (mass, length, time, current, temperature, amount, luminous) of quantities that have no negative values.
+_TEMPERATURE = (0, 0, 0, 0, 1, 0, 0)
+_NEVER_NEGATIVE = frozenset({(1, 0, 0, 0, 0, 0, 0), (0, 2, 0, 0, 0, 0, 0), (0, 3, 0, 0, 0, 0, 0),
+                             (1, -3, 0, 0, 0, 0, 0)})
+# an upper limit this high is a limit on an absolute temperature, not on a temperature difference
+_ABSOLUTE_LIMIT_K = 100.0
+
+
+def _dim(unit: str) -> tuple[Any, ...] | None:
+    try:
+        parsed = parse_unit(unit)
+    except (UnitError, ValueError, TypeError):
+        return None
+    return tuple(parsed.dim) if parsed.scale == 1 and not parsed.offset else None
+
+
+def nonphysical_values(cand: Any) -> list[tuple[str, str, float, dict[str, float]]]:
+    """(quantity, unit, lowest value, design) of every limited or minimised quantity that goes below zero in the box
+    although it cannot: an absolute temperature, mass, area, volume or density.
+
+    A limit satisfied by such a value (a wall at -500 K is "below 1600 K") means a law or constant is wrong."""
+    if not coherent_si(cand):
+        return []
+    model = _closed_only(build_box_model(cand))
+    if not model.variables:
+        return []
+    watched: dict[str, str] = {}
+    for con in model.constraints:
+        if con.upper and con.threshold is not None and con.threshold > 0:
+            dim = _dim(con.unit)
+            if dim in _NEVER_NEGATIVE or (dim == _TEMPERATURE and con.threshold >= _ABSOLUTE_LIMIT_K):
+                watched[con.metric] = con.unit
+    for objective in cand.objectives:
+        name = str(objective.metric_port).rsplit(".", 1)[-1]
+        if objective.direction == "MINIMIZE" and name in model.objectives and _dim(str(objective.unit_expr)) in _NEVER_NEGATIVE:
+            watched[name] = str(objective.unit_expr)
+    watched = {name: unit for name, unit in watched.items() if name in model.definitions}
+    if not watched:
+        return []
+    lowest: dict[str, tuple[float, list[float]]] = {}
+    edge, interior = _box_points(len(model.variables), INTERIOR_SAMPLES)
+    for u in (*edge, *interior):
+        values = _to_values(model, u)
+        env = model.env(values)
+        for name in watched:
+            value = env.get(name, math.nan)
+            if value < 0 and (name not in lowest or value < lowest[name][0]):
+                lowest[name] = (value, values)
+    return [(name, watched[name], value, {v.name: x for v, x in zip(model.variables, values)})
+            for name, (value, values) in lowest.items() if value < -1e-9]

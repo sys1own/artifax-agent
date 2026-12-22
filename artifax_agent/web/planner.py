@@ -55,7 +55,8 @@ from .assumptions import (
     provenance_record,
     write_record,
 )
-from .box_feasibility import BoxAnalysis, Frozen, analyze_design_box, build_box_model, coherent_si, degeneracy
+from .box_feasibility import (BoxAnalysis, Frozen, analyze_design_box, build_box_model, coherent_si, degeneracy,
+                              nonphysical_values)
 from .config import WebConfig, resolve_budget_limits
 from .preflight import Preflight
 from .project_store import ProjectStore
@@ -2090,8 +2091,11 @@ class PlannerService:
                                      + "; ".join(broken) + ". Restore it exactly and change only your own assumptions.")
                     if early:
                         return None, text, _as_findings(early)
+                    impossible = _nonphysical_errors(cand, _provenance(cand), statement_text)
                     if auto_active and (box := _box_errors(cand, passthrough)):
-                        return None, text, _as_findings(box + _static_errors(cand, text))
+                        return None, text, _as_findings(box + impossible + _static_errors(cand, text))
+                    if impossible:
+                        return None, text, _as_findings(impossible)
                     try:
                         tsd = TaskSpecDraft(
                             task_id=cand.task_id, physical_regime=cand.regime, required_subsystems=tuple(cand.subsystems),
@@ -2503,6 +2507,18 @@ def _specified_by_user(cand: Any, statement_text: str, parent: Mapping[str, Any]
             and all(c.constraint_id in prov.constraints for c in cand.constraints))
 
 
+def _nonphysical_errors(cand: Any, prov: Provenance, user_text: str) -> list[str]:
+    """An assumed law or constant that drives an absolute quantity below zero: the draft cannot be trusted to limit it."""
+    record = provenance_record(cand, prov, user_text)
+    if not any(item["source"] == "assumed" for key in ("laws", "constants") for item in record[key]):
+        return []
+    return [f"AUTO_MODEB_NONPHYSICAL_VALUE: {name} reaches {value:.6g} {unit} at "
+            + ", ".join(f"{k}={v:.6g}" for k, v in point.items())
+            + f". {name} cannot be negative, so an assumed law or constant is wrong (a sign, a missing term or an order "
+            "of magnitude). Correct your own law or constants; keep every user-stated value and limit."
+            for name, unit, value, point in nonphysical_values(cand)]
+
+
 def _degeneracy_notes(cand: Any) -> list[str]:
     inactive, one_point = degeneracy(cand)
     notes = []
@@ -2558,6 +2574,8 @@ def _plain_limit(con: Any) -> str:
 
 
 _PLAIN_QUESTIONS = {
+    "AUTO_MODEB_NONPHYSICAL_VALUE": "An assumed law gives a physically impossible value (below zero) inside your "
+                                    "ranges. Which law or constant should change?",
     "CONSTRAINT_INDEPENDENT_OF_DESIGN": "One of the limits does not change with any design variable, so it would not be "
                                         "enforced. Which quantity, affected by your design variables, should it apply to?",
     "AUTO_MODEB_IMPLICIT_EXPRESSION": "Some quantities are defined in terms of each other. Which equation should be "

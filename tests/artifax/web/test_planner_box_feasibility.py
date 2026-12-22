@@ -461,3 +461,33 @@ def test_an_independent_redraw_recovers_but_only_under_the_same_checks(tmp_path:
 
     body, seen = _plan(tmp_path / "relaxed", [_combustor()] * 4 + [_combustor(limit=4500.0)], LIMIT_PROMPT)
     assert len(seen) == 5 and body["auto_completed"] is False and body["proposal"]["task_spec_draft"] is None
+
+
+def _wall(law: str, q_flux: float = 5.0e6) -> dict[str, Any]:
+    """The live draw that certified a wall at -500 K as meeting "<= 1600 K"."""
+    return _valid_payload(
+        task_id="rocket_wall", directive_text="Wall temperature <= 1600 K.", regime="steady conduction",
+        subsystems=["chamber"],
+        objectives=[{"objective_id": "max_ld", "metric_port": "ld", "direction": "MAXIMIZE", "unit_expr": "1",
+                     "definition_expr": "l_c/d_t"},
+                    {"objective_id": "min_wall", "metric_port": "t_surf", "direction": "MINIMIZE", "unit_expr": "K"}],
+        design_variables=[{"name": "t_w", "unit_expr": "m", "lo": 0.001, "hi": 0.008},
+                          {"name": "l_c", "unit_expr": "m", "lo": 0.08, "hi": 0.22},
+                          {"name": "d_t", "unit_expr": "m", "lo": 0.015, "hi": 0.06}],
+        constraints=[{"constraint_id": "wall_limit", "description": "Wall temperature limit", "metric_port": "t_surf",
+                      "comparator": "<=", "threshold": 1600.0, "unit_expr": "K"}],
+        constants=[{"name": "t_gas", "value": 3400.0, "unit_expr": "K"}, {"name": "k_w", "value": 100.0, "unit_expr": "W/(m*K)"},
+                   {"name": "h_g", "value": 5000.0, "unit_expr": "W/(m^2*K)"}, {"name": "q_f", "value": q_flux, "unit_expr": "W/m^2"}],
+        governing_equations=[{"equation_id": "wall", "lhs_expr": "t_surf", "rhs_expr": law, "unit_expr": "K"}],
+        assumptions=["t_gas = 3400 K (assumed)", "q_f = 5e6 W/m^2 (assumed)", "ranges (assumed)"])
+
+
+def test_an_assumed_law_that_goes_below_absolute_zero_never_satisfies_a_limit(tmp_path: Path) -> None:
+    law = "t_gas - q_f*(1/h_g + t_w/k_w + 1/h_g)"
+    broken = _wall(law, q_flux=1.0e7)          # 3400 - 1e7*4.1e-4 = -700 K
+    body, seen = _plan(tmp_path, [broken, _wall(law)], LIMIT_PROMPT)
+    assert "AUTO_MODEB_NONPHYSICAL_VALUE: t_surf reaches -" in seen[1][-1]["content"], "the repair is told why"
+
+    body, _ = _plan(tmp_path / "stubborn", [broken] * 5, LIMIT_PROMPT)
+    assert body["auto_completed"] is False and body["proposal"]["task_spec_draft"] is None
+    assert any("AUTO_MODEB_NONPHYSICAL_VALUE" in e for e in body["proposal"]["draft_errors"])
