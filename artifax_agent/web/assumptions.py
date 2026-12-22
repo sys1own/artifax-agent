@@ -21,7 +21,8 @@ from ..service.readonly import latest_run, open_db
 from .provenance import Provenance, classify_provenance, user_stated_equation
 from .revision_scope import sealed_parent
 
-__all__ = ["SCHEMA", "draft_key", "provenance_record", "assumed_laws", "assumed_of", "assumptions_in_core",
+__all__ = ["SCHEMA", "draft_key", "provenance_record", "law_texts", "assumed_laws", "assumed_of", "assumptions_in_core",
+           "assumed_law_texts",
            "read_record", "write_record", "project_record", "planner_record_path", "attach_planner_record",
            "record_sealed_run"]
 
@@ -85,6 +86,11 @@ def _law_is_users(symbol: str, text: str, equation_id: str, spec: Any, prov: Pro
         if equation_id and eq.equation_id == equation_id:
             return user_stated_equation(eq.lhs_expr, eq.rhs_expr, user_text)
     return user_stated_equation(*text.split(" = ", 1), user_text)
+
+
+def law_texts(spec: Any) -> list[tuple[str, str]]:
+    """(symbol, "lhs = rhs") of every governing equation and definition of a task."""
+    return [(symbol, text) for symbol, text, _eid in _laws(spec)]
 
 
 def assumed_laws(spec: Any, prov: Provenance, user_text: str) -> list[str]:
@@ -169,8 +175,8 @@ def attach_planner_record(web_private: Path, ws: Path, draft: Mapping[str, Any] 
     if not draft:
         return
     record = read_record(planner_record_path(web_private, draft_key(draft)))
-    if record is not None:
-        write_record(Path(ws) / ART / "web" / _FILE, record)
+    if record is not None:      # submitting a drafted task is the user's approval of what its card listed
+        write_record(Path(ws) / ART / "web" / _FILE, {**record, "approved": True})
 
 
 def _as_parent(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -219,6 +225,12 @@ def _core(ws: Path) -> tuple[list[str], dict[str, Any]] | None:
             db.close()
     except Exception:  # noqa: BLE001 - presentation metadata only
         return None
+
+
+def assumed_law_texts(ws: Path) -> list[str]:
+    """The governing laws of a project that the AI assumed."""
+    record = project_record(ws) or {}
+    return [str(x.get("text", "")) for x in record.get("laws", ()) if x.get("source") == "assumed"]
 
 
 def assumptions_in_core(ws: Path) -> list[str]:

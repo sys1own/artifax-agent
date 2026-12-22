@@ -173,6 +173,8 @@ without changing what you asked for, the planner asks a targeted question instea
 
 When a clarification card appears—whether for a new project or a tagged `@project:<id>` follow-up—**Auto-fill & Run** delegates every remaining unanswered detail to the AI, shows the chosen values under **Assumed defaults**, and starts execution immediately (launching a Linked Revision when a project is tagged) after preflight passes. If auto-completion cannot produce a validated draft, it fails closed in the card and no run is started.
 
+When the AI has to write governing laws that you did not state, the planner derives them on the reasoning model, has a second reasoning-model pass review them for physical validity, and then stops for you: the card lists every assumed law and the run starts only after **Approve Assumptions & Run**. The dossier and the verdict card of such a run state that certification is conditional on those laws. The review is a model's judgement, not a proof, so read the laws before approving them.
+
 During a run the engine keeps a problem-space map: refuted regions, formulation friction (a notation problem, not a physics
 verdict) and proven physical limits. A limit stays closed unless a later fidelity upgrade supersedes a law it was proved from.
 

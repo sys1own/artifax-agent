@@ -445,3 +445,104 @@ def test_long_failure_diagnostic_is_shown_whole_in_a_scrollable_block(tmp_path: 
     finally:
         server.should_exit = True
         thread.join(timeout=5.0)
+
+
+# ---------------------------------------------------------------- approval gate for AI-assumed governing laws
+REVIEW_LAWS = ["usable = length*width*depth  [m^3]", "mass = rho*length*width*depth  [kg]"]
+
+
+def _review_response() -> dict:
+    body = _auto_response(ready=True)
+    body["proposal"]["assumed_laws"] = [x.split("  [")[0] for x in REVIEW_LAWS]
+    body["proposal"]["review_laws"] = REVIEW_LAWS
+    body["proposal"]["physics_audit"] = "passed"
+    body["auto_completed"] = True
+    return body
+
+
+def _install_review_mock(page, planner_calls: list[dict]) -> None:
+    def handle(route) -> None:
+        body = route.request.post_data_json
+        planner_calls.append(body)
+        reply = _review_response() if body.get("auto_complete") else _clarify_response()
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(reply))
+
+    page.route("**/api/v1/planner/plan", handle)
+
+
+@pytest.mark.browser
+def test_assumed_laws_stop_at_a_review_card_and_launch_only_on_approval(tmp_path: Path) -> None:
+    server, thread, base_url = _server(tmp_path)
+    planner_calls: list[dict] = []
+    launches: list[str] = []
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    external_requests: list[str] = []
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(**_launch_kwargs())
+            page = browser.new_context(viewport={"width": 1280, "height": 800}).new_page()
+            _install_common_guards(page, base_url, console_errors, page_errors, external_requests)
+            page.on("request", lambda r: launches.append(r.url) if r.method == "POST"
+                    and (r.url.endswith("/run") or r.url.endswith("/revisions")) else None)
+            _install_review_mock(page, planner_calls)
+            _start_clarification(page, base_url)
+            page.click(".auto-fill-btn")
+
+            review = page.locator(".law-review")
+            playwright_sync.expect(review).to_be_visible(timeout=8000)
+            playwright_sync.expect(review).to_contain_text("review before launch")
+            for law in REVIEW_LAWS:
+                playwright_sync.expect(review).to_contain_text(law)
+            playwright_sync.expect(review).to_contain_text("Verified by independent physics check")
+            card = page.locator(".planner-card", has=review)
+            playwright_sync.expect(card.locator(".auto-pill")).to_have_text("AI-completed")
+            playwright_sync.expect(card.locator("details.assumed-defaults summary")).to_contain_text("Assumed defaults (3)")
+            playwright_sync.expect(card.get_by_role("button", name="Edit / Revise")).to_be_visible()
+            playwright_sync.expect(card.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+            approve = card.get_by_role("button", name="Approve Assumptions & Run")
+            playwright_sync.expect(approve).to_be_enabled()
+            page.wait_for_timeout(500)
+            assert launches == [], "nothing launches before the assumptions are approved"
+            assert page.locator(".run-card").count() == 0
+
+            approve.click()
+            playwright_sync.expect(page.locator(".run-card").first).to_be_visible(timeout=8000)
+            launched = card.get_by_role("button", name="Launched")
+            playwright_sync.expect(launched).to_be_disabled()
+            playwright_sync.expect(approve).to_have_count(0)        # one launch only: the approval button is spent
+            assert len([u for u in launches if u.endswith("/run")]) == 1, launches
+            assert external_requests == [], f"External requests attempted: {external_requests}"
+            assert console_errors == [], f"Console errors: {console_errors}"
+            assert page_errors == [], f"Page errors: {page_errors}"
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5.0)
+
+
+@pytest.mark.browser
+def test_cancelling_the_review_launches_nothing(tmp_path: Path) -> None:
+    server, thread, base_url = _server(tmp_path)
+    planner_calls: list[dict] = []
+    console_errors: list[str] = []
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(**_launch_kwargs())
+            page = browser.new_context(viewport={"width": 1280, "height": 800}).new_page()
+            _install_common_guards(page, base_url, console_errors, [], [])
+            _install_review_mock(page, planner_calls)
+            _start_clarification(page, base_url)
+            page.click(".auto-fill-btn")
+            card = page.locator(".planner-card", has=page.locator(".law-review"))
+            card.get_by_role("button", name="Cancel", exact=True).click()
+            playwright_sync.expect(card).to_contain_text("nothing was launched")
+            playwright_sync.expect(card.get_by_role("button", name="Approve Assumptions & Run")).to_be_disabled()
+            assert page.locator(".run-card").count() == 0
+            projects = page.evaluate("async () => (await (await fetch('/api/v1/projects')).json()).projects")
+            assert projects == []
+            assert console_errors == [], f"Console errors: {console_errors}"
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5.0)

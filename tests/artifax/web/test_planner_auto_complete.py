@@ -14,7 +14,7 @@ from artifax_agent.service.lock import draft_to_task_spec
 from artifax_agent.web.config import WebConfig
 from artifax_agent.web.server import create_app
 
-from .conftest import PRICING_FIXTURE, seed_workspace
+from .conftest import PRICING_FIXTURE, seed_workspace, stage_reply
 
 VALID_DIRECTIVE_TEXT = (
     "Design a closed rectangular storage vessel. length, width and depth are each in [0.1, 0.2] m. "
@@ -77,6 +77,8 @@ class _RecordingPlannerClient:
         self._last_response: Any = None
 
     def generate(self, messages: list[dict[str, str]], **kw: Any) -> str:
+        if (stub := stage_reply(self.tier, messages)) is not None:
+            return stub
         self.seen.append(messages)
         rid = self.budget_hook.reserve(
             scope="OUTER_AGENT", cycle_id=0, model_id=self.model, prompt_tokens_est=200, max_output_tokens=200)

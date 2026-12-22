@@ -18,11 +18,13 @@ from artifax_agent.web.config import WebConfig
 from artifax_agent.web.planner import build_context_digest
 from artifax_agent.web.server import create_app
 
-from .conftest import PRICING_FIXTURE, seed_workspace
+from .conftest import PRICING_FIXTURE, seed_workspace, stage_reply
 
 
 class _SeqClient:
-    def __init__(self, responses: list[str], seen: list[list[dict[str, str]]], *, model: str = "fake-flash", budget_hook: Any = None) -> None:
+    def __init__(self, responses: list[str], seen: list[list[dict[str, str]]], *, model: str = "fake-flash", budget_hook: Any = None,
+                 tier: Any = None) -> None:
+        self.tier = tier
         self._responses = responses
         self._seen = seen
         self.model = model
@@ -30,6 +32,8 @@ class _SeqClient:
         self._last_response: Any = None
 
     def generate(self, messages: list[dict[str, str]], **_kw: Any) -> str:
+        if (stub := stage_reply(self.tier, messages)) is not None:
+            return stub
         self._seen.append(list(messages))
         rid = None
         if self.budget_hook is not None:
@@ -172,7 +176,7 @@ def _make_app(tmp_path: Path, responses: list[str], seen: list[list[dict[str, st
         cfg,
         assembler=assembler,
         planner_client_factory=lambda **kw: _SeqClient(
-            responses, seen, model=kw.get("model", "fake-flash"), budget_hook=kw.get("budget_hook")
+            responses, seen, model=kw.get("model", "fake-flash"), budget_hook=kw.get("budget_hook"), tier=kw.get("tier")
         ),
     )
     app.state.rate_limits_enabled = False

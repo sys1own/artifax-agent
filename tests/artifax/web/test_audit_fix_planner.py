@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
 import zipfile
@@ -113,7 +114,7 @@ def test_a_planner_record_follows_the_project_and_survives_number_reformatting(t
     record = {"schema": "artifax.web.provenance.v1", "constants": [], "bounds": [], "constraints": [], "laws": []}
     write_record(planner_record_path(tmp_path / "private", draft_key(draft)), record)
     attach_planner_record(tmp_path / "private", tmp_path / "project", as_browser_sends)
-    assert project_record(tmp_path / "project") == record
+    assert project_record(tmp_path / "project") == {**record, "approved": True}, "a launched draft is user-approved"
 
     ws = seed_workspace(tmp_path / "goal-run")
     record_sealed_run(ws, "Design a two-layer cryogenic insulation wall with q_flux <= 150 W/m^2.")
@@ -337,3 +338,27 @@ def test_a_new_design_under_a_tag_gets_nothing_from_the_tagged_project(tmp_path:
     assert not names & {"d_1", "d_2"}
     assert body["proposal"]["warnings"][0].startswith("This reads as a new design")
     assert "cryo-parent" not in str(seen[0])
+
+
+def _tree(ws: Path) -> dict[str, str]:
+    return {p.relative_to(ws).as_posix(): (hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "dir")
+            for p in sorted(ws.rglob("*"))}
+
+
+def test_probe_leaves_a_certified_workspace_byte_for_byte_untouched(tmp_path: Path, sim_target_dir: Path) -> None:
+    from artifax_agent.service.readonly import probe_point
+
+    ws = seed_workspace(tmp_path / "certified")
+    before = _tree(ws)
+    first = probe_point(ws, {"d_1": 0.05}, cargo_target_dir=sim_target_dir)
+    again = probe_point(ws, {}, cargo_target_dir=sim_target_dir)
+    assert first["point"]["d_1"] == 0.05 and again["objectives"]
+    assert _tree(ws) == before, sorted(set(_tree(ws)) ^ set(before))
+
+
+def test_the_web_probe_requests_add_nothing_to_the_project(web_cfg, client, certified_project: str) -> None:
+    ws = web_cfg.projects_dir / certified_project
+    before = _tree(ws)
+    assert client.get(f"/api/v1/projects/{certified_project}/pareto").status_code == 200      # bare /probe
+    assert client.post(f"/api/v1/projects/{certified_project}/simulate", json={"point": {"d_1": 0.1}}).status_code == 200
+    assert _tree(ws) == before, sorted(set(_tree(ws)) ^ set(before))

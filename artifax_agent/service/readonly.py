@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
+import os
 import tempfile
 import time
 from pathlib import Path
@@ -34,6 +36,31 @@ def open_db(ws: Path, *, read_only: bool) -> Any:
     if read_only and not path.is_file():
         raise ConfigError("NO_RUN_IN_WORKSPACE", "no artifax state database in this workspace")
     return StateDB(path, read_only=read_only)
+
+
+@contextlib.contextmanager
+def _reading(ws: Path) -> Iterator[Any]:
+    """A database view that adds nothing to the workspace. Merely opening a settled WAL database creates `-wal`/`-shm`
+    files beside it, so when no unwritten log exists (nothing is writing) a private copy is read instead."""
+    from ..storage.state_db import StateDB
+
+    source = Path(ws) / ART / DB_NAME
+    log = source.with_name(source.name + "-wal")
+    if not source.is_file() or (log.is_file() and log.stat().st_size):
+        db = open_db(ws, read_only=True)
+        try:
+            yield db
+        finally:
+            db.close()
+        return
+    with tempfile.TemporaryDirectory(prefix="artifax-read-", ignore_cleanup_errors=True) as tmp:
+        copy = Path(tmp) / DB_NAME
+        copy.write_bytes(source.read_bytes())
+        db = StateDB(copy, read_only=True)
+        try:
+            yield db
+        finally:
+            db.close()
 
 
 def latest_run(db: Any) -> Any:
@@ -244,8 +271,7 @@ def pareto_doc(ws: Path) -> dict[str, Any]:
     """Read-only stored Pareto front + design-variable/objective metadata."""
     from ..schemas.task_spec import TaskSpec
 
-    db = open_db(ws, read_only=True)
-    try:
+    with _reading(ws) as db:
         row = latest_run(db)
         task = None
         try:
@@ -306,8 +332,6 @@ def pareto_doc(ws: Path) -> dict[str, Any]:
                 else (task.epistemic_scope if task is not None else "STANDARD_PHYSICS")
             ),
         }
-    finally:
-        db.close()
 
 
 def find_built_simulator(ws: Path) -> Path | None:
@@ -315,7 +339,11 @@ def find_built_simulator(ws: Path) -> Path | None:
     sim_root = Path(ws) / ART / "sim_workspace"
     if not sim_root.is_dir():
         return None
-    for sub in (sim_root, sim_root / "cli"):
+    return _built_binary(sim_root, sim_root / "cli")
+
+
+def _built_binary(*build_dirs: Path) -> Path | None:
+    for sub in build_dirs:
         stamp_path = sub / ".artifax_build_stamp.json"
         if stamp_path.is_file():
             try:
@@ -326,6 +354,19 @@ def find_built_simulator(ws: Path) -> Path | None:
             except (OSError, ValueError, KeyError):
                 pass
     return None
+
+
+def _probe_build_dir(ws: Path, model_blake3: str) -> Path:
+    """Where `probe` compiles a missing simulator: a private cache in the OS temp directory, never inside the workspace
+    (a certified project's file tree stays byte-for-byte what was certified)."""
+    getuid = getattr(os, "getuid", None)
+    base = Path(tempfile.gettempdir()) / f"artifax-probe-{getuid() if getuid else 'user'}"
+    base.mkdir(mode=0o700, exist_ok=True)
+    info = base.lstat()
+    if base.is_symlink() or (getuid and (info.st_uid != getuid() or info.st_mode & 0o022)):
+        base = Path(tempfile.mkdtemp(prefix="artifax-probe-"))     # someone else's directory is never executed from
+    key = hashlib.sha256(f"{Path(ws).resolve()}|{model_blake3}".encode("utf-8")).hexdigest()[:16]
+    return base / key
 
 
 def probe_point(
@@ -342,13 +383,10 @@ def probe_point(
     from ..sim.cargo_driver import build_simulator, run_simulator
 
     started = time.monotonic()
-    db = open_db(ws, read_only=True)
-    try:
+    with _reading(ws) as db:
         row = latest_run(db)
         task = TaskSpec.model_validate_json(row["task_spec_json"])
         ir = active_ir(db, row)
-    finally:
-        db.close()
 
     dv_by_name = {d.name: d for d in ir.design_variables}
     full_point = {d.name: 0.5 * (d.lo + d.hi) for d in ir.design_variables}
@@ -369,9 +407,13 @@ def probe_point(
 
     binary = find_built_simulator(ws)
     if binary is None:
-        if not allow_build:
+        cache = _probe_build_dir(ws, ir.model_blake3)
+        if allow_build:
+            binary = build_simulator(ir, cache, target_dir=cargo_target_dir).binary     # reuses an unchanged build
+        else:
+            binary = _built_binary(cache)
+        if binary is None:
             raise ConfigError("SIM_NOT_BUILT_YET", "simulator binary has not been compiled yet")
-        binary = build_simulator(ir, Path(ws) / ART / "sim_workspace" / "cli", target_dir=cargo_target_dir).binary
 
     raw = run_simulator(binary, {"cmd": "probe", "points": [full_point]}, timeout_s=timeout_s)
     results = raw.get("results") if isinstance(raw, dict) else None

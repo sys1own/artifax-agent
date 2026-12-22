@@ -14,7 +14,7 @@ from typing import Any, Mapping, Sequence
 from ..schemas.system_ir import SlotRole, SystemModelIR
 from ..schemas.task_spec import TaskSpec
 
-__all__ = ["DossierData", "render_dossier", "write_dossier"]
+__all__ = ["DossierData", "read_assumed_laws", "render_dossier", "write_dossier"]
 
 
 @dataclass
@@ -38,6 +38,32 @@ class DossierData:
     problem_space: Mapping[str, Any] | None = None  # persisted ProblemSpaceMap (control.problem_space), else None
     coverage: Mapping[str, Any] | None = None  # sim.coverage.CoverageReport.to_dict() of the ACTIVE snapshot, else None
     optimizer: Mapping[str, Any] | None = None  # compiled-simulator optimize response for the ACTIVE snapshot, else None
+    assumed_laws: Sequence[str] = ()  # left-hand symbols of governing laws the AI assumed (web provenance)
+    assumed_approved: bool = False    # the user launched the run from a card that listed them
+
+
+def read_assumed_laws(workspace: Path) -> tuple[list[str], bool]:
+    """(symbols of the AI-assumed governing laws, whether the user approved them at launch) recorded for a workspace by the
+    web planner; a revision without a record of its own inherits its nearest ancestor's. Presentation metadata only."""
+    ws = Path(workspace)
+    for _ in range(16):
+        web = ws / ".artifax" / "web"
+        try:
+            record = json.loads((web / "provenance.json").read_text(encoding="utf-8"))
+            return ([str(x["symbol"]) for x in record.get("laws", ()) if x.get("source") == "assumed"],
+                    bool(record.get("approved")))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return [], False
+        try:
+            name = str(json.loads((web / "parent_link.json").read_text(encoding="utf-8")).get("project_id") or "")
+        except (OSError, ValueError, AttributeError):
+            break
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+            break
+        ws = ws.parent / name
+    return [], False
 
 
 def _f(v: Any) -> str:
@@ -167,6 +193,12 @@ def render_dossier(d: DossierData) -> str:
            f"- TaskSpec lock (0x10): `{t.task_lock_blake3}`",
            f"- Active SystemModelIR (0x11): `{d.ir.model_blake3 if d.ir else 'none'}`",
            f"- Engine spend, excluding technology specification: ${d.spend_usd:.6f}"]
+    if d.assumed_laws:
+        n = len(d.assumed_laws)
+        who = "user-approved AI-assumed" if d.assumed_approved else "AI-assumed"
+        out += ["", f"> **AI-ASSUMED LAWS NOTICE:** this result is conditional on {n} {who} governing "
+                f"law{'' if n == 1 else 's'} ({', '.join(f'`{s}`' for s in d.assumed_laws)}). The user did not state "
+                "them; they are modelling assumptions, not physical axioms supplied with the request."]
     if scope == "CONDITIONAL_SHBT_MODEL":
         out += [
             f"- SHBT Knowledge Pack (0x18): `{pack_digest or 'none'}`",

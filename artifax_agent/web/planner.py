@@ -50,14 +50,19 @@ from .assumptions import (
     assumed_laws,
     assumed_of,
     draft_key,
+    law_texts,
     planner_record_path,
     project_record,
     provenance_record,
     write_record,
 )
 from .box_feasibility import (BoxAnalysis, Frozen, analyze_design_box, build_box_model, coherent_si, degeneracy,
-                              nonphysical_values)
+                              nonphysical_values, operating_points)
 from .config import WebConfig, resolve_budget_limits
+from .physics_stage import (AUDIT_MAX_TOKENS, DERIVE_MAX_TOKENS, MAX_AUDIT_REPAIRS, MAX_DERIVATIONS,
+                            PhysicsAuditFinding, PhysicsAuditOut, audit_messages, derivation_messages,
+                            extraction_messages, findings_text, is_physics_failure, projection_message,
+                            rejected_findings, states_equations)
 from .preflight import Preflight
 from .project_store import ProjectStore
 from .provenance import (
@@ -1529,12 +1534,12 @@ class PlannerService:
         finally:
             db.close()
 
-    def _make_client(self, provider: str, fast_model: str, hook: _PlannerRoleHook) -> Any:
+    def _make_client(self, provider: str, model: str, hook: _PlannerRoleHook, tier: Tier = Tier.FAST) -> Any:
         if self._client_factory is not None:
-            return self._client_factory(provider=provider, model=fast_model, tier=Tier.FAST, budget_hook=hook)
+            return self._client_factory(provider=provider, model=model, tier=tier, budget_hook=hook)
         if provider == "deepseek":
-            return DeepSeekChatClient(tier=Tier.FAST, model=fast_model, budget_hook=hook)
-        return ChatLLMClient(provider=provider, model=fast_model, tier=Tier.FAST, budget_hook=hook)
+            return DeepSeekChatClient(tier=tier, model=model, budget_hook=hook)
+        return ChatLLMClient(provider=provider, model=model, tier=tier, budget_hook=hook)
 
     def probe_llm(self) -> ProbeOut:
         blockers = self.preflight.check(require_reasoning=False, require_cargo=False)
@@ -1624,6 +1629,8 @@ class PlannerService:
         prov, tiers, _, _ = self.preflight.resolve_provider_and_tiers()
         assert prov and tiers["fast"].model
         fast_model = tiers["fast"].model
+        reasoning = tiers.get("reasoning")
+        reasoner = reasoning.model if reasoning is not None and reasoning.priced else None
 
         effective_mode = _resolve_planner_mode(req)
         detached = ""                        # the tagged project an unrelated new design was detached from
@@ -1707,14 +1714,55 @@ class PlannerService:
         db, gov, _ = self._open_governor()
         total_in = 0
         total_out = 0
+        pro_in = 0              # reasoning-tier usage, priced at its own rate
+        pro_out = 0
+        derivations = 0
+        model_text = ""         # the latest reasoning-tier engineering model
         try:
             hook = _PlannerRoleHook(gov)
             schema = PlannerLLMOut.model_json_schema()
+
+            def _reason(msgs: list[dict[str, str]], max_tokens: int) -> str:
+                """One unconstrained reasoning-tier call ("" when it produced nothing usable)."""
+                nonlocal pro_in, pro_out
+                if reasoner is None:
+                    return ""
+                client = self._make_client(prov, reasoner, hook, tier=Tier.REASONING)
+                try:
+                    text = client.generate(msgs, temperature=0.2, max_tokens=max_tokens)
+                except BudgetExceededAbort:
+                    raise
+                except Exception:  # noqa: BLE001 - the fast tier still drafts; an unreviewed law is never accepted
+                    return ""
+                resp = getattr(client, "_last_response", None)
+                pro_in += int(getattr(resp, "input_tokens", 0) or 0)
+                pro_out += int(getattr(resp, "output_tokens", 0) or 0)
+                return redact_secrets(_THINK_RE.sub("", str(text or ""))).strip()
+
+            def _derive(previous: str = "", problem: str = "", *, reviewed: bool = False) -> str:
+                """Stage 1: an engineering model in prose, without any schema constraint. A revision that answers the
+                physics review is bounded by the review passes instead of the preflight allowance."""
+                nonlocal derivations, model_text
+                if reasoner is None or (derivations >= MAX_DERIVATIONS and not reviewed):
+                    return ""
+                derivations += 1
+                engine = get_engine_contract()
+                goal = "\n".join(dict.fromkeys(filter(None, [_user_statement_text(req), *(
+                    f"Selected objective preference: {a}" for a in objective_answers)])))
+                found = _reason(derivation_messages(
+                    goal=_sanitize_context_str(goal) or _sanitize_context_str(req.draft), context=project_context,
+                    functions=engine.functions, reserved=engine.reserved_symbols,
+                    max_symbol=engine.max_symbol_length, previous=previous, problem=problem), DERIVE_MAX_TOKENS)
+                if found:
+                    model_text = found[:12_000]
+                return found[:12_000]
 
             def _finish(kind: str, message: str, questions: list[ClarifyingQuestion],
                         proposal: DirectiveProposal | None, *, assumed_defaults: list[str] | None = None,
                         auto_completed: bool = False) -> PlannerResponse:
                 turn_cost = gov.actual_cost(fast_model, total_in, total_out) if fast_model in self.config.pricing else 0.0
+                if reasoner is not None and (pro_in or pro_out):
+                    turn_cost += gov.actual_cost(reasoner, pro_in, pro_out)
                 u = gov.usage()
                 out_qs = _sanitize_clarify_questions(list(questions)[:4], all_user_prompt, parent_ms) if kind == "clarify" else list(questions)[:4]
                 if detached:
@@ -1730,8 +1778,8 @@ class PlannerService:
                     questions=out_qs,
                     proposal=proposal,
                     usage=PlannerUsage(
-                        input_tokens=total_in,
-                        output_tokens=total_out,
+                        input_tokens=total_in + pro_in,
+                        output_tokens=total_out + pro_out,
                         cost_usd=round(turn_cost, 6),
                         day_spent_usd=round(u.total_cost, 6),
                         day_cap_usd=self.config.planner_max_cost_usd,
@@ -1901,6 +1949,10 @@ class PlannerService:
                         raise ConfigError("PLANNER_BAD_OUTPUT", f"planner output failed {bad2.reason}: "
                                           + bad2.summary[:160]) from bad2
 
+            # Stage 1 first when the AI has to invent the governing equations: derive in prose, then project to JSON
+            derive_first = bool(auto_active and parent_draft is None and not states_equations(_user_statement_text(req)))
+            if derive_first and _derive():
+                messages.append({"role": "user", "content": projection_message(model_text)})
             out = _call_repairing(messages)
             if auto_active:
                 auto_errors = _auto_structural_errors(out)
@@ -2182,6 +2234,105 @@ class PlannerService:
                             return repaired
                     return candidate_run, text, findings
 
+                def _assumes_physics(cand: PlannerDirectiveLLM) -> bool:
+                    record = provenance_record(cand, _provenance(cand), statement_text)
+                    return any(x["source"] == "assumed" for key in ("laws", "constants") for x in record[key])
+
+                def _escalate(cand: PlannerDirectiveLLM, blocks: list[Finding], diagnostics: str) -> str:
+                    """A revised reasoning-tier model when the failure is one of physics we own ("" otherwise)."""
+                    if reasoner is None or not any(is_physics_failure(f.code) for f in blocks):
+                        return ""
+                    if not (derive_first or _assumes_physics(cand)):
+                        return ""           # the user's own physics: nothing of ours to derive again
+                    # judged on what evaluates: an undefined symbol elsewhere must not read as the user's impossibility
+                    if _user_impossibility(cand, _provenance(cand), statement_text, closed_only=True)[0]:
+                        return ""
+                    try:
+                        return _derive(previous=model_text or _clip_words(_draft_signature(cand), 4000),
+                                       problem=_clip_words(diagnostics, 4000))
+                    except BudgetExceededAbort:
+                        return ""           # the fast tier can still attempt the repair within the cap
+
+                def _review_laws(spec: Any) -> tuple[list[str], Provenance]:
+                    """Laws the AI newly assumed (not the user's and not already sealed in the parent)."""
+                    found = classify_provenance(spec, statement_text, parent_lock)
+                    known = {text.replace(" ", "") for _s, text in law_texts(sealed)} if sealed is not None else set()
+                    return [x for x in assumed_laws(spec, found, statement_text)
+                            if x.replace(" ", "") not in known], found
+
+                def _audit(spec: Any, review: list[str], found: Provenance) -> list[PhysicsAuditFinding] | None:
+                    """Independent physics review of the assumed laws; None when it could not be completed."""
+                    nonlocal total_in, total_out
+                    box = build_box_model(spec)
+
+                    def with_unit(text: str) -> str:
+                        unit = box.units.get(text.split(" = ", 1)[0], "")
+                        return text if unit in ("", "1") else f"{text}   [{unit}]"
+
+                    laws = dict(law_texts(spec))
+                    constants = [f"{c.name} = {c.value:g} {c.unit_expr}"
+                                 + ("" if c.name in found.constants else " (assumed)") for c in spec.global_constants]
+                    prose = _reason(audit_messages(
+                        goal=_sanitize_context_str(_user_statement_text(req)),
+                        assumed=[with_unit(x) for x in review],
+                        user_laws=[with_unit(x) for x in laws.values() if x not in review], constants=constants,
+                        variables=[f"{v.name} in [{v.lo:g}, {v.hi:g}] {v.unit_expr}" for v in spec.design_variables],
+                        limits=[f"{o.direction} {o.metric_port} [{o.unit_expr}]" for o in spec.objectives]
+                        + [_plain_limit(c) for c in spec.constraints],
+                        points=operating_points(spec)), AUDIT_MAX_TOKENS)
+                    if not prose:
+                        return None
+                    for _attempt in range(2):
+                        res = call_structured_llm(
+                            stage=PLANNER_STAGE, messages=extraction_messages(prose[:12_000]),
+                            schema=PhysicsAuditOut.model_json_schema(), schema_name="PhysicsAuditOut", provider=prov,
+                            api_key="", tier_overrides={"fast": fast_model},
+                            injected_client=self._make_client(prov, fast_model, hook),
+                            recover_json_fn=lambda raw, _schema: (json.loads(raw), ()))
+                        total_in += int(res.input_tokens or 0)
+                        total_out += int(res.output_tokens or 0)
+                        if res.ok and res.parsed is not None:
+                            try:
+                                verdict = PhysicsAuditOut.model_validate(res.parsed)
+                            except ValidationError:
+                                continue
+                            mine = {s for s, text in laws.items() if text not in review} | set(found.constants)
+                            return rejected_findings(verdict, mine)
+                    return None
+
+                def _audit_repair(cand: PlannerDirectiveLLM, rejected: list[PhysicsAuditFinding]):
+                    """Derive and project again after a rejected review; None when no draft passes the preflight."""
+                    problem = ("PHYSICALLY_INVALID_LAW: an independent physics review rejected these assumed laws:\n"
+                               + findings_text(rejected))
+                    revised = _derive(previous=model_text or _clip_words(_draft_signature(cand), 4000), problem=problem,
+                                      reviewed=True)
+                    content = (problem + "\nCorrect every rejected law. Keep every user-stated value, limit and choice "
+                               "exactly, and return the complete corrected JSON."
+                               + ("\n\n" + projection_message(revised) if revised else ""))
+                    base = cand
+                    for _attempt in range(2):
+                        try:
+                            again = _call_repairing(messages + [
+                                {"role": "assistant",
+                                 "content": redact_secrets(out.model_copy(update={"directive": base}).model_dump_json())},
+                                {"role": "user", "content": content}])
+                        except Exception:  # noqa: BLE001 - bounded repair; the rejection stands without it
+                            return None
+                        if again.kind != "directive" or again.directive is None:
+                            return None
+                        fixed = again.directive
+                        if auto_active:
+                            fixed = _drop_conflicting_auto_metric_definitions(_rename_auto_symbol_case_collisions(fixed))
+                        fixed = _pin_parent(fixed)
+                        run4, text4, blocks4 = _repair_numeric_prose(fixed, *_evaluate(fixed))
+                        if not blocks4:
+                            return fixed, run4, text4
+                        base = fixed
+                        content = (problem + "\nYour correction then failed the engine preflight:\n"
+                                   + _clip_words("\n".join(f.detail for f in blocks4[:4]), 4000)
+                                   + "\nFix both and return the complete corrected JSON.")
+                    return None
+
                 d = _pin_parent(d)
                 out = out.model_copy(update={"directive": d})
                 guard["pins"] = user_pins(d, statement_text, parent_lock, strict=not auto_active)
@@ -2224,6 +2375,7 @@ class PlannerService:
                         "by the user; do not narrow the draft to the stricter auto-fill shape. "
                     )
                     diagnostics = _clip_words("\n".join(f.detail for f in blocks[:4]), MAX_DIAGNOSTIC_CHARS)
+                    revised_model = _escalate(d, blocks, diagnostics)
                     if restorations.get(_draft_signature(d)):
                         diagnostics += ("\nThese parent values were not asked to change, so they are locked and were put "
                                         "back: " + "; ".join(restorations[_draft_signature(d)][:6]))
@@ -2244,7 +2396,9 @@ class PlannerService:
                          "mismatch, repair the named subexpression: multiplicative factors may be unitless, but additive "
                          "terms must have identical units. Bind any dimensional literal as a named SI constant, or replace "
                          "the inconsistent law with a simpler dimensionally closed relation for the same quantity. " + compact_instruction +
-                         "Then return the complete corrected JSON."}]
+                         "Then return the complete corrected JSON."
+                         + ("\n\nThe reasoning stage revised the engineering model to resolve this; follow it:\n"
+                            + projection_message(revised_model) if revised_model else "")}]
                     try:
                         out2 = _call_repairing(repair_msgs)
                     except Exception:
@@ -2300,12 +2454,19 @@ class PlannerService:
                     # Repair turns all build on the first draft, so a wrong model there is rarely repaired. Draw one more
                     # independent draft and put it through exactly the same checks; it is used only if it passes them all.
                     reasons = "; ".join(_clip_words(f.detail.split("\n", 1)[0], 300) for f in blocks[:3])
+                    revised_model = ""
+                    if derive_first and any(is_physics_failure(f.code) for f in blocks):
+                        try:
+                            revised_model = _derive(problem=reasons)        # a new model, not a patch of the old one
+                        except BudgetExceededAbort:
+                            revised_model = ""
                     try:
                         fresh = _call_repairing(messages + [{"role": "user", "content": (
                             "Earlier drafts for this request were rejected by the deterministic validator: " + reasons
                             + "\nStart again from scratch with a deliberately simpler model: the fewest closed-form laws "
                             "whose units and magnitudes you can verify by hand. Keep every user-stated value, limit and "
-                            "choice exactly. Return the complete directive JSON.")}])
+                            "choice exactly. Return the complete directive JSON.")
+                            + ("\n\n" + projection_message(revised_model) if revised_model else "")}])
                     except Exception:  # noqa: BLE001 - one bounded extra draft; the failure report stands without it
                         fresh = None
                     if fresh is not None and fresh.kind == "directive" and not _auto_structural_errors(fresh):
@@ -2338,6 +2499,39 @@ class PlannerService:
                         if (not blocks3 and _draft_signature(d3) not in passthrough_drafts
                                 and not _degeneracy_complaint(d3, _provenance(d3))):
                             d, run, text_now = d3, run3, text3
+                # a law the AI assumed is never sealed without an independent physics review of it
+                review_laws: list[str] = []
+                audit_rounds = 0
+                while not blocks:
+                    review_laws, found_prov = _review_laws(run.draft)
+                    if not review_laws:
+                        break
+                    rejected_laws = _audit(run.draft, review_laws, found_prov)
+                    if rejected_laws is None:
+                        blocks = [Finding(
+                            code="PHYSICS_AUDIT_UNAVAILABLE", severity="BLOCK", stage="S0", auto_fix="ASK_USER",
+                            message="the independent physics review of the assumed laws could not be completed",
+                            question="I could not complete the independent physics check of the laws I assumed. Retry, "
+                                     "or state the governing relations yourself.",
+                            detail="PHYSICS_AUDIT_UNAVAILABLE: the assumed laws were not reviewed, so the draft is not "
+                                   "accepted: " + "; ".join(review_laws[:8]))]
+                        break
+                    if not rejected_laws:
+                        break
+                    fixed = _audit_repair(d, rejected_laws) if audit_rounds < MAX_AUDIT_REPAIRS else None
+                    audit_rounds += 1
+                    if fixed is None:
+                        first = rejected_laws[0]
+                        why = f"{first.law_symbol or 'model'}: {first.reason}"
+                        blocks = [Finding(
+                            code="PHYSICALLY_INVALID_LAW", severity="BLOCK", stage="S0", auto_fix="ASK_USER",
+                            message=_clip_words("an assumed law failed the independent physics review: " + why, 230),
+                            question=_clip_words("A law I assumed failed an independent physics check (" + why, 240)
+                                     + "). Which relation should be used?",
+                            detail="PHYSICALLY_INVALID_LAW: rejected by the independent physics review:\n"
+                                   + findings_text(rejected_laws))]
+                        break
+                    d, run, text_now = fixed
                 out = out.model_copy(update={"directive": d})
                 if not blocks and _draft_signature(d) in passthrough_drafts:
                     warnings.append(_impossibility_warning(d, _provenance(d)))
@@ -2364,7 +2558,7 @@ class PlannerService:
                             "directive",
                             "Auto-fill could not produce an executable engineering plan after bounded repair. The deterministic "
                             "validator still rejects the draft; inspect draft_errors, edit the goal, or answer the missing details "
-                            "explicitly.\n\n" + _clip_words(_plain_question(blocks[0]), 600),
+                            "explicitly.\n\n" + _clip_words(blocks[0].question or _plain_question(blocks[0]), 600),
                             [], failure_proposal, assumed_defaults=list(d.assumptions)[:8], auto_completed=False)
                     # never ship an unchecked "ready" directive: ask the user the targeted question instead
                     qs: list[ClarifyingQuestion] = []
@@ -2430,6 +2624,8 @@ class PlannerService:
                         refines_project_id=req.tagged_project_id,
                         changes_vs_parent=(diff if sealed is not None else list(d.changes_vs_parent))[:12],
                         assumed_laws=[_clip_words(x, 200) for x in assumed_laws(tsd_final, final_prov, statement_text)][:8],
+                        review_laws=[_clip_words(with_law_unit(x, tsd_final), 240) for x in review_laws][:24],
+                        physics_audit="passed" if review_laws else "not_required",
                         model_notes=notes[:4], unapplied_changes=[_clip_words(x, 200) for x in unapplied][:8],
                         needs_confirmation=bool(additions), budget_fit=bfit, ready=True, preflight_digest=digest, contract_digest=contract.contract_digest,
                         repairs_applied=list(run.report.repaired)[:12],
@@ -2522,15 +2718,25 @@ def _specified_by_user(cand: Any, statement_text: str, parent: Mapping[str, Any]
 
 
 def _nonphysical_errors(cand: Any, prov: Provenance, user_text: str) -> list[str]:
-    """An assumed law or constant that drives an absolute quantity below zero: the draft cannot be trusted to limit it."""
+    """An assumed law, constant or range that takes a quantity outside its physical range: the draft cannot be trusted."""
     record = provenance_record(cand, prov, user_text)
-    if not any(item["source"] == "assumed" for key in ("laws", "constants") for item in record[key]):
+    assumed = {x["symbol"] for x in record["laws"] if x["source"] == "assumed"}
+    assumed |= {c["name"] for c in record["constants"] if c["source"] == "assumed"}
+    assumed |= {b["name"] for b in record["bounds"] if "assumed" in (b["lo_source"], b["hi_source"])}
+    if not assumed:
         return []
-    return [f"AUTO_MODEB_NONPHYSICAL_VALUE: {name} reaches {value:.6g} {unit} at "
+    return [f"AUTO_MODEB_NONPHYSICAL_VALUE: {name} reaches {value:.6g}" + ("" if unit in ("", "1") else f" {unit}") + " at "
             + ", ".join(f"{k}={v:.6g}" for k, v in point.items())
-            + f". {name} cannot be negative, so an assumed law or constant is wrong (a sign, a missing term or an order "
-            "of magnitude). Correct your own law or constants; keep every user-stated value and limit."
-            for name, unit, value, point in nonphysical_values(cand)]
+            + f". {name} cannot take that value physically, so an assumed law, constant or range is wrong (a sign, a "
+            "missing term or an order of magnitude). Correct your own law or constants; keep every user-stated value and "
+            "limit. If it is a signed difference, name it as one."
+            for name, unit, value, point in nonphysical_values(cand, assumed)]
+
+
+def with_law_unit(law: str, spec: Any) -> str:
+    """"lhs = rhs  [unit]" of one law of a task, for the user to review."""
+    unit = build_box_model(spec).units.get(law.split(" = ", 1)[0], "")
+    return law if unit in ("", "1") else f"{law}  [{unit}]"
 
 
 def _degeneracy_notes(cand: Any) -> list[str]:
@@ -2588,8 +2794,8 @@ def _plain_limit(con: Any) -> str:
 
 
 _PLAIN_QUESTIONS = {
-    "AUTO_MODEB_NONPHYSICAL_VALUE": "An assumed law gives a physically impossible value (below zero) inside your "
-                                    "ranges. Which law or constant should change?",
+    "AUTO_MODEB_NONPHYSICAL_VALUE": "An assumed law gives a physically impossible value inside your ranges. Which law "
+                                    "or constant should change?",
     "CONSTRAINT_INDEPENDENT_OF_DESIGN": "One of the limits does not change with any design variable, so it would not be "
                                         "enforced. Which quantity, affected by your design variables, should it apply to?",
     "AUTO_MODEB_IMPLICIT_EXPRESSION": "Some quantities are defined in terms of each other. Which equation should be "

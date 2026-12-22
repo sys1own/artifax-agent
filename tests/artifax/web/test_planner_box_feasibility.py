@@ -4,7 +4,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from artifax_agent.web.box_feasibility import Frozen, analyze_design_box
+import pytest
+
+from artifax_agent.schemas.llm_io import TaskSpecDraft
+from artifax_agent.web.box_feasibility import Frozen, analyze_design_box, nonphysical_values
 from artifax_agent.web.planner import PlannerDirectiveLLM
 from artifax_agent.web.provenance import classify_provenance, lost_user_limits, user_limit_clauses
 
@@ -491,3 +494,62 @@ def test_an_assumed_law_that_goes_below_absolute_zero_never_satisfies_a_limit(tm
     body, _ = _plan(tmp_path / "stubborn", [broken] * 5, LIMIT_PROMPT)
     assert body["auto_completed"] is False and body["proposal"]["task_spec_draft"] is None
     assert any("AUTO_MODEB_NONPHYSICAL_VALUE" in e for e in body["proposal"]["draft_errors"])
+
+
+# ------------------------------------------------------------------ physical range of every derived quantity
+def _law_draft(law: str, unit: str, *, symbol: str = "q", direction: str = "MAXIMIZE", cmp: str = ">=",
+               threshold: float = -1e9, description: str = "Assumed requirement") -> TaskSpecDraft:
+    return TaskSpecDraft(
+        task_id="range_check", physical_regime="0D check", required_subsystems=("core",),
+        design_variables=({"name": "x", "unit_expr": "1", "lo": 1, "hi": 2},),
+        objectives=({"objective_id": "goal", "metric_port": symbol, "direction": direction, "unit_expr": unit},),
+        constraints=({"constraint_id": "bound", "description": description, "metric_port": symbol, "comparator": cmp,
+                      "threshold": threshold, "unit_expr": unit},),
+        global_constants=({"name": "k", "value": 1.0, "unit_expr": unit},),
+        governing_equations=({"equation_id": "eq", "lhs_expr": symbol, "rhs_expr": law, "unit_expr": unit},))
+
+
+@pytest.mark.parametrize(("unit", "law"), [
+    ("K", "0 - 500*k*x"), ("kg", "0 - 2*k*x"), ("Pa", "0 - 100*k*x"), ("kg/m^3", "0 - 8*k*x"), ("m^2", "0 - k*x"),
+    ("m/s", "0 - 30*k*x"), ("kg/s", "0 - k*x"), ("W", "0 - 5*k*x")])
+@pytest.mark.parametrize(("direction", "cmp", "threshold"), [("MAXIMIZE", ">=", -1e9), ("MINIMIZE", "<=", 1600.0)])
+def test_a_negative_physical_quantity_is_caught_whatever_limits_or_optimizes_it(unit, law, direction, cmp, threshold) -> None:
+    draft = _law_draft(law, unit, direction=direction, cmp=cmp, threshold=threshold)
+    found = {name: value for name, _unit, value, _point in nonphysical_values(draft, {"q"})}
+    assert found["q"] < 0, found
+
+
+def test_an_intermediate_quantity_is_checked_too() -> None:
+    draft = _law_draft("m_dry + k*x", "kg").model_copy(deep=True)
+    draft = TaskSpecDraft.model_validate({**draft.model_dump(mode="json"), "governing_equations": [
+        {"equation_id": "dry", "lhs_expr": "m_dry", "rhs_expr": "0 - 0.5*k", "unit_expr": "kg"},
+        {"equation_id": "eq", "lhs_expr": "q", "rhs_expr": "m_dry + k*x", "unit_expr": "kg"}]})
+    assert [name for name, *_ in nonphysical_values(draft, {"m_dry"})] == ["m_dry"]
+
+
+def test_an_efficiency_above_one_is_rejected_and_a_percentage_scale_is_not() -> None:
+    above = _law_draft("k*x", "1", symbol="eta_thermal")
+    assert [name for name, *_ in nonphysical_values(above, {"eta_thermal"})] == ["eta_thermal"]
+    percent = _law_draft("40*k*x", "1", symbol="eta_thermal", threshold=30.0)
+    assert nonphysical_values(percent, {"eta_thermal"}) == []
+
+
+@pytest.mark.parametrize(("symbol", "unit", "description"), [
+    ("dT", "K", "Assumed requirement"), ("dP", "Pa", "Assumed requirement"), ("T_rise", "K", "Assumed requirement"),
+    ("delta_P", "Pa", "Assumed requirement"), ("theta", "K", "Temperature difference to ambient"),
+    ("P_net", "W", "Assumed requirement"), ("q", "m", "Tip deflection of the beam")])
+def test_signed_differences_are_not_flagged(symbol, unit, description) -> None:
+    draft = _law_draft("0 - 5*k*x", unit, symbol=symbol, description=description)
+    assert nonphysical_values(draft, {symbol}) == []
+
+
+def test_a_limit_worded_with_rise_above_still_guards_an_absolute_temperature() -> None:
+    draft = _law_draft("0 - 500*k*x", "K", symbol="T_wall", cmp="<=", threshold=1600.0,
+                       description="Wall temperature must not rise above 1600 K")
+    assert [name for name, *_ in nonphysical_values(draft, {"T_wall"})] == ["T_wall"]
+
+
+def test_the_users_own_physics_is_never_second_guessed() -> None:
+    draft = _law_draft("0 - 500*k*x", "K")
+    assert nonphysical_values(draft, set()) == [], "nothing the AI assumed feeds it"
+    assert nonphysical_values(draft, {"k"}), "an assumed constant in its chain makes it the AI's to fix"

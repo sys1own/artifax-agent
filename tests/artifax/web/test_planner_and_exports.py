@@ -23,7 +23,7 @@ from artifax_agent.web.config import WebConfig
 from artifax_agent.web.planner import build_context_digest
 from artifax_agent.web.server import create_app
 
-from .conftest import PRICING_FIXTURE, sample_task_draft, seed_workspace
+from .conftest import PRICING_FIXTURE, sample_task_draft, seed_workspace, stage_reply
 
 
 class _FakePlannerClient:
@@ -36,6 +36,8 @@ class _FakePlannerClient:
         self._last_response: Any = None
 
     def generate(self, messages: list[dict[str, str]], **kw: Any) -> str:
+        if (stub := stage_reply(self.tier, messages)) is not None:
+            return stub
         self.seen_messages.append(messages)
         rid = self.budget_hook.reserve(
             scope="OUTER_AGENT",

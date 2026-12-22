@@ -1020,3 +1020,13 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
   font-size: 13px;
 }
 .assumed-core ul { margin: 6px 0; padding-left: 18px; }
+
+.law-review {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--amber);
+  border-radius: 6px;
+  font-size: 13px;
+}
+.law-review ul { margin: 6px 0; padding-left: 18px; }
+.law-review li { overflow-wrap: anywhere; }

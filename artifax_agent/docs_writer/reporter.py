@@ -16,7 +16,7 @@ from ..schemas.task_spec import TaskSpec
 from ..storage.billing_ledger import BillingLedger
 from ..storage.run_manifest import build_manifest, file_digest, write_manifest
 from ..storage.state_db import StateDB, utc_now
-from .dossier import DossierData, render_dossier, write_dossier
+from .dossier import DossierData, read_assumed_laws, render_dossier, write_dossier
 from .progress_log import append_cycle, render_cycle
 
 __all__ = ["DocsReporter", "refresh_documents", "PROGRESS_LOG", "DOSSIER", "MANIFEST"]
@@ -81,7 +81,8 @@ def refresh_documents(workspace: Path, db: StateDB, run_id: str, *, verdict: str
     if ir is not None and ir.epistemic_scope == "CONDITIONAL_SHBT_MODEL":
         eff_scope = "CONDITIONAL_SHBT_MODEL"
     eff_pack = ctx.get("shbt_pack_blake3") or task.shbt_pack_blake3 or (ir.shbt_pack_blake3 if ir else None)
-    data = DossierData(task=task, ir=ir, verdict=verdict, verdict_reason=reason, cycle_id=int(run["current_cycle"]),
+    assumed_laws, approved = read_assumed_laws(ws)
+    data = DossierData(task=task, assumed_laws=assumed_laws, assumed_approved=approved, ir=ir, verdict=verdict, verdict_reason=reason, cycle_id=int(run["current_cycle"]),
                        front=front, supersessions=supersessions, refutations=RefutationLedger(db, run_id).entries(),
                        bottlenecks=[] if certified else (ctx.get("bottlenecks") or []),
                        certified_bounds=ctx.get("certified_bounds") or {}, infeasibility=inf,

@@ -234,6 +234,8 @@ class DirectiveProposal(StrictModel):
     refines_project_id: str | None = None
     changes_vs_parent: list[str] = Field(default_factory=list, max_length=12)
     assumed_laws: list[str] = Field(default_factory=list, max_length=8)    # governing laws the AI chose
+    review_laws: list[str] = Field(default_factory=list, max_length=24)    # newly AI-assumed laws the user must approve
+    physics_audit: Literal["not_required", "passed"] = "not_required"       # independent review of those laws
     model_notes: list[str] = Field(default_factory=list, max_length=4)     # deterministic degeneracy notes
     unapplied_changes: list[str] = Field(default_factory=list, max_length=8)   # not asked for: parent value kept
     needs_confirmation: bool = False       # the diff holds a change the follow-up did not ask for
@@ -370,6 +372,7 @@ class ProjectDetailOut(ProjectOut):
     )
     lineage: LineageView | None = None
     assumed_in_core: list[str] = Field(default_factory=list)    # AI assumptions a certified infeasibility rests on
+    assumed_laws: list[str] = Field(default_factory=list)       # AI-assumed laws a certified design is conditional on
 
 
 class LineageAuditView(StrictModel):

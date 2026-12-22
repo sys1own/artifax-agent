@@ -33,6 +33,17 @@ PRICING_FIXTURE = {
 }
 
 
+def stage_reply(tier: Any, messages: list[dict[str, str]]) -> str | None:
+    """Default answers of the planner's two reasoning stages for fake clients that only script the drafting tier: the
+    derivation adds nothing and the physics review accepts every law (None: not a stage call, use the script)."""
+    head = str(messages[0].get("content") or "")
+    if head.startswith("PHYSICS-REVIEW EXTRACTION"):
+        return '{"passed": true, "findings": []}'
+    if getattr(tier, "value", tier) != "reasoning":
+        return None
+    return "no physically invalid law found." if head.startswith("You are a skeptical engineering reviewer") else ""
+
+
 def sample_task_draft() -> TaskSpecDraft:
     return TaskSpecDraft(
         task_id="cryo_wall_v1",

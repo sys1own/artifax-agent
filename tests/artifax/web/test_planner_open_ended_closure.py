@@ -98,6 +98,7 @@ def test_delegated_draft_retries_bad_scope_bounds_and_units_before_it_is_runnabl
         ret = client.post("/api/v1/planner/plan", json={"draft": "Optimize a storage vessel; fill in reasonable defaults.",
                                                        "want_task_spec_draft": True})
         assert ret.status_code == 200
+    clients = [c for c in clients if c.seen_messages]       # the two drafting calls; the physics review is stubbed
     assert len(clients) == 2
     feedback = str(clients[1].seen_messages)
     assert "physical sanity constraints" in feedback and "strictly interior" in feedback and "coherent SI" in feedback

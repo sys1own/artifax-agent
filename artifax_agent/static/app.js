@@ -1067,6 +1067,18 @@
                   b.cycles_cap || 0, b.retry_cycles_used || 0);
     if (detail.verdict) updateStepper(rec, 'finalize', false);
     renderAssumedCore(rec, projectId, detail.assumed_in_core);
+    renderAssumedLaws(rec, detail.assumed_laws);
+  }
+
+  // A certified design that rests on laws the AI chose says so on its own card.
+  function renderAssumedLaws(rec, laws) {
+    if (!laws || !laws.length || rec.card.querySelector('.assumed-laws-notice')) return;
+    var symbols = laws.map(function (law) { return String(law).split(' = ')[0]; });
+    var box = document.createElement('div');
+    box.className = 'assumed-core assumed-laws-notice';
+    box.textContent = 'Certified conditional on ' + symbols.length + ' AI-assumed governing law' +
+      (symbols.length === 1 ? '' : 's') + ' (' + symbols.join(', ') + '), not on laws you stated.';
+    rec.card.insertBefore(box, rec.logEl);
   }
 
   // A certified infeasibility that rests on AI assumptions says so, lists them and offers to change them.
@@ -1210,9 +1222,10 @@
       var verdictLabel = d.verdict || d.status || 'finished';
       rec.title.textContent = 'RUN · ' + projectId + ' · ' + verdictLabel;
       if (d.tech_spec) rec.specBtn.hidden = false;
-      if (verdictLabel === 'DEFINITIVE_INFEASIBILITY_CERTIFIED') {
+      if (/_CERTIFIED$/.test(verdictLabel)) {
         api('/api/v1/projects/' + encodeURIComponent(projectId)).then(function (detail) {
           renderAssumedCore(rec, projectId, detail.assumed_in_core);
+          renderAssumedLaws(rec, detail.assumed_laws);
         }).catch(function () {});
       }
       refreshProjects();
@@ -1400,13 +1413,53 @@
     card.appendChild(details);
   }
 
+  function needsLawReview(prop) {
+    return !!(prop && prop.ready && (prop.review_laws || []).length);
+  }
+
+  function renderLawReview(card, prop) {
+    var box = document.createElement('div');
+    box.className = 'law-review';
+    var head = document.createElement('strong');
+    head.textContent = 'AI-assumed governing laws: review before launch';
+    box.appendChild(head);
+    var ul = document.createElement('ul');
+    prop.review_laws.forEach(function (law) {
+      var li = document.createElement('li');
+      var code = document.createElement('code');
+      code.textContent = law;
+      li.appendChild(code);
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+    appendNote(box, 'muted-note physics-audit-status', prop.physics_audit === 'passed'
+      ? 'Verified by independent physics check (a model review, not a proof).'
+      : 'Not checked by an independent physics review.');
+    card.appendChild(box);
+  }
+
+  function addAiCompletedPill(card) {
+    var head = card.querySelector('.msg-head');
+    var pill = document.createElement('span');
+    pill.className = 'pill auto-pill';
+    pill.textContent = 'AI-completed';
+    var labelEl = head.firstElementChild;
+    var headGroup = document.createElement('span');
+    headGroup.className = 'msg-head-group';
+    head.insertBefore(headGroup, labelEl);
+    if (labelEl) headGroup.appendChild(labelEl);
+    headGroup.appendChild(pill);
+  }
+
   // Everything the user should see before (or as) a plan launches: AI assumptions, laws it chose, degeneracy notes and,
   // for a linked revision, the numeric diff against the parent.
   function renderPlanExtras(card, resp) {
     var prop = resp.proposal || {};
     var defaults = (Array.isArray(resp.assumed_defaults) && resp.assumed_defaults.length)
       ? resp.assumed_defaults : (prop.assumptions || []);
-    var laws = (prop.assumed_laws || []).map(function (law) { return 'Assumed law: ' + law; });
+    // laws that need approval are listed in their own review block, not folded into the defaults
+    var laws = needsLawReview(prop) ? []
+      : (prop.assumed_laws || []).map(function (law) { return 'Assumed law: ' + law; });
     var items = defaults.concat(laws);
     if (items.length) {
       var details = document.createElement('details');
@@ -1567,16 +1620,7 @@
       meta: meta,
       extraClass: 'planner-card auto-completed-card'
     });
-    var head = card.querySelector('.msg-head');
-    var pill = document.createElement('span');
-    pill.className = 'pill auto-pill';
-    pill.textContent = 'AI-completed';
-    var labelEl = head.firstElementChild;
-    var headGroup = document.createElement('span');
-    headGroup.className = 'msg-head-group';
-    head.insertBefore(headGroup, labelEl);
-    if (labelEl) headGroup.appendChild(labelEl);
-    headGroup.appendChild(pill);
+    addAiCompletedPill(card);
     renderPlanExtras(card, resp);
     if (prop.warnings && prop.warnings.length) {
       appendNote(card, 'muted-note plan-warnings', 'Warnings: ' + prop.warnings.join(' | '));
@@ -1615,8 +1659,11 @@
         renderPlannerResponse(resp, clarificationState, cardSession);
         return;
       }
-      if (ready && resp.proposal.needs_confirmation) {
-        setClarifyStatus(card, 'Review the changes below before launching');
+      var toReview = ready && (resp.proposal.review_laws || []).length;
+      if (toReview || (ready && resp.proposal.needs_confirmation)) {
+        if (autoBtn) autoBtn.textContent = 'Auto-fill & Run';
+        setClarifyStatus(card, toReview ? 'Review the AI-assumed laws below before launching'
+          : 'Review the changes below before launching');
         renderPlannerResponse(resp, clarificationState, cardSession);
         return;
       }
@@ -1807,6 +1854,11 @@
         bf.est_cost_usd_low.toFixed(2) + '–$' + bf.est_cost_usd_high.toFixed(2) + ' vs cap $' + bf.max_cost_usd.toFixed(2);
       grid.appendChild(fitBox);
       card.appendChild(grid);
+      var needsReview = needsLawReview(prop);
+      if (needsReview) {
+        if (resp.auto_completed) addAiCompletedPill(card);
+        renderLawReview(card, prop);
+      }
       renderPlanExtras(card, resp);
       var recommended = prop.recommended_physics_profile;
       if (recommended && recommended !== 'standard' && (state.physicsProfile || 'standard') === 'standard') {
@@ -1826,7 +1878,7 @@
       acts.className = 'proposal-actions';
       var applyBtn = document.createElement('button');
       applyBtn.type = 'button';
-      applyBtn.textContent = 'Apply to Directive Input';
+      applyBtn.textContent = needsReview ? 'Edit / Revise' : 'Apply to Directive Input';
       applyBtn.addEventListener('click', function () {
         $('directive').value = prop.directive_text;
         state.pendingDraft = prop.task_spec_draft || null;
@@ -1843,6 +1895,7 @@
       runBtn.className = 'primary';
       runBtn.textContent = isRevisionProposal ? 'Run Linked Revision' : 'Run Directive';
       if (prop.needs_confirmation) runBtn.textContent = 'Confirm changes and run';
+      if (needsReview) runBtn.textContent = 'Approve Assumptions & Run';
       var hardErrs = (prop.draft_errors || []);
       if (!prop.task_spec_draft && hardErrs.length) {
         // P2-2: no valid executable draft and hard lint errors: refuse a blind prose run until repaired or confirmed
@@ -1868,6 +1921,19 @@
       });
       acts.appendChild(applyBtn);
       acts.appendChild(runBtn);
+      if (needsReview) {
+        var dropBtn = document.createElement('button');
+        dropBtn.type = 'button';
+        dropBtn.className = 'review-cancel-btn';
+        dropBtn.textContent = 'Cancel';
+        dropBtn.addEventListener('click', function () {
+          applyBtn.disabled = runBtn.disabled = dropBtn.disabled = true;
+          endPlanConversation();
+          appendNote(card, 'muted-note', 'Cancelled: the assumptions were not approved and nothing was launched.');
+          updateComposerState();
+        });
+        acts.appendChild(dropBtn);
+      }
       card.appendChild(acts);
     }
     scrollFeed();

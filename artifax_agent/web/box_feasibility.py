@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import math
 import random
+import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from hypo_verify.ir.units import UnitError, parse_unit
 
@@ -27,7 +28,8 @@ from ..service.expression_preflight import (
 )
 
 __all__ = ["BoxAnalysis", "BoxAnchor", "Frozen", "analyze_design_box", "build_box_model", "coherent_si",
-           "degeneracy", "is_fundamental_constant", "nonphysical_values"]
+           "degeneracy", "is_fundamental_constant", "nonphysical_values",
+           "operating_points"]
 
 BUILTIN_VALUES = {"pi": math.pi, "e": math.e, "e_euler": math.e}
 INTERIOR_SAMPLES = 512
@@ -813,51 +815,136 @@ def degeneracy(cand: Any) -> tuple[set[str], bool]:
 
 # Q^7 (mass, length, time, current, temperature, amount, luminous) of quantities that have no negative values.
 _TEMPERATURE = (0, 0, 0, 0, 1, 0, 0)
-_NEVER_NEGATIVE = frozenset({(1, 0, 0, 0, 0, 0, 0), (0, 2, 0, 0, 0, 0, 0), (0, 3, 0, 0, 0, 0, 0),
-                             (1, -3, 0, 0, 0, 0, 0)})
-# an upper limit this high is a limit on an absolute temperature, not on a temperature difference
-_ABSOLUTE_LIMIT_K = 100.0
+_NEVER_NEGATIVE: Mapping[tuple[int, ...], str] = {
+    _TEMPERATURE: "absolute temperature",
+    (1, 0, 0, 0, 0, 0, 0): "mass",
+    (1, -3, 0, 0, 0, 0, 0): "density",
+    (0, 2, 0, 0, 0, 0, 0): "area",
+    (0, 3, 0, 0, 0, 0, 0): "volume",
+    (0, 1, 0, 0, 0, 0, 0): "length",
+    (1, -1, -2, 0, 0, 0, 0): "absolute pressure",
+    (0, 1, -1, 0, 0, 0, 0): "speed",
+    (1, 0, -1, 0, 0, 0, 0): "mass flow rate",
+    (1, 2, -3, 0, 0, 0, 0): "power",
+    (1, 2, -2, 0, 0, 0, 0): "energy",
+    (1, 1, -3, 0, -1, 0, 0): "thermal conductivity",
+    (1, 0, -3, 0, -1, 0, 0): "heat transfer coefficient",
+    (0, 2, -2, 0, -1, 0, 0): "specific heat",
+    (1, -1, -1, 0, 0, 0, 0): "viscosity",
+}
+# names and descriptions of signed quantities: differences, net balances, deflections, stresses, enthalpies
+_SIGNED_TOKENS = frozenset({"delta", "diff", "difference", "rise", "drop", "change", "net", "margin", "offset", "excess",
+                            "theta", "deflection", "displacement", "stress", "sigma", "torque", "moment", "error",
+                            "slack", "surplus", "headroom", "enthalpy", "gibbs", "potential", "dh", "dg"})
+_SIGNED_NAME = re.compile(r"^(?:delta|Delta|DELTA|d[TPp](?![a-z])|d_[TP](?![a-z]))")
+_SIGNED_TEXT = re.compile(r"(?i)\b(?:differen\w*|(?:temperature|pressure)\s+(?:rise|drop|change|increment|margin|loss)|"
+                          r"change\s+in|net|deflection|displacement|offset|stress|torque|bending\s+moment|signed|"
+                          r"deviation|enthalpy|free\s+energy|potential\s+energy)\b")
+_EFFICIENCY_TOKENS = frozenset({"eta", "efficiency"})
 
 
 def _dim(unit: str) -> tuple[Any, ...] | None:
     try:
-        parsed = parse_unit(unit)
+        parsed = parse_unit(unit) if str(unit).strip() else parse_unit("1")
     except (UnitError, ValueError, TypeError):
         return None
     return tuple(parsed.dim) if parsed.scale == 1 and not parsed.offset else None
 
 
-def nonphysical_values(cand: Any) -> list[tuple[str, str, float, dict[str, float]]]:
-    """(quantity, unit, lowest value, design) of every limited or minimised quantity that goes below zero in the box
-    although it cannot: an absolute temperature, mass, area, volume or density.
+def _tokens(name: str) -> set[str]:
+    return {t.lower() for t in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", name)}
 
-    A limit satisfied by such a value (a wall at -500 K is "below 1600 K") means a law or constant is wrong."""
+
+def _descriptions(cand: Any) -> dict[str, str]:
+    """What the draft itself says each quantity is (constraint descriptions, objective ids, law descriptions)."""
+    found: dict[str, list[str]] = {}
+    for con in cand.constraints:
+        found.setdefault(str(con.metric_port).rsplit(".", 1)[-1], []).append(str(getattr(con, "description", "") or ""))
+    for objective in cand.objectives:
+        name = str(objective.metric_port).rsplit(".", 1)[-1]
+        found.setdefault(name, []).append(str(objective.objective_id).replace("_", " "))
+    for eq in cand.governing_equations:
+        text = f"{getattr(eq, 'description', '') or ''} {str(getattr(eq, 'equation_id', '') or '').replace('_', ' ')}"
+        found.setdefault(eq.lhs_expr.strip(), []).append(text)
+    return {name: " ".join(parts) for name, parts in found.items()}
+
+
+def _physical_range(symbol: str, unit: str, text: str) -> tuple[str, float, float | None] | None:
+    """(kind, lower limit, upper limit) of a quantity that cannot take every real value; None when it can."""
+    dim = _dim(unit)
+    if dim is None:
+        return None
+    tokens = _tokens(symbol)
+    if not any(dim):
+        named = (tokens & _EFFICIENCY_TOKENS) or re.match(r"(?:eta|Eta)", symbol) or re.search(r"(?i)\befficiency\b", text)
+        return ("efficiency", 0.0, 1.0) if named else None
+    kind = _NEVER_NEGATIVE.get(dim)
+    if kind is None or _SIGNED_NAME.match(symbol) or (tokens & _SIGNED_TOKENS) or _SIGNED_TEXT.search(text):
+        return None
+    return kind, 0.0, None
+
+
+def nonphysical_values(cand: Any, assumed: Iterable[str] | None = None) -> list[tuple[str, str, float, dict[str, float]]]:
+    """(quantity, unit, worst value, design) of every quantity that leaves its physical range on the feasible region: a
+    negative temperature, mass, area, pressure, speed, power and so on, or an efficiency above one.
+
+    A limit satisfied by such a value (a wall at -500 K is "below 1600 K") means a law or constant is wrong. With
+    `assumed`, only quantities that depend on an AI-assumed law, constant or range are reported: the user's own physics
+    is never second-guessed."""
     if not coherent_si(cand):
         return []
     model = _closed_only(build_box_model(cand))
     if not model.variables:
         return []
-    watched: dict[str, str] = {}
-    for con in model.constraints:
-        if con.upper and con.threshold is not None and con.threshold > 0:
-            dim = _dim(con.unit)
-            if dim in _NEVER_NEGATIVE or (dim == _TEMPERATURE and con.threshold >= _ABSOLUTE_LIMIT_K):
-                watched[con.metric] = con.unit
-    for objective in cand.objectives:
-        name = str(objective.metric_port).rsplit(".", 1)[-1]
-        if objective.direction == "MINIMIZE" and name in model.objectives and _dim(str(objective.unit_expr)) in _NEVER_NEGATIVE:
-            watched[name] = str(objective.unit_expr)
-    watched = {name: unit for name, unit in watched.items() if name in model.definitions}
+    texts = _descriptions(cand)
+    assumed_set = None if assumed is None else set(assumed)
+    percent = {con.metric for con in model.constraints if con.threshold is not None and con.threshold > 1.5}
+    watched: dict[str, tuple[str, float, float | None]] = {}
+    for symbol in (*model.definitions, *(v.name for v in model.variables), *model.constants):
+        rule = _physical_range(symbol, model.units.get(symbol, "1"), texts.get(symbol, ""))
+        if rule is None or (assumed_set is not None and not model.dependencies([symbol]) & assumed_set):
+            continue
+        if rule[0] == "efficiency" and symbol in percent:
+            rule = ("efficiency", 0.0, 100.0)
+        watched[symbol] = rule
     if not watched:
         return []
-    lowest: dict[str, tuple[float, list[float]]] = {}
+
     edge, interior = _box_points(len(model.variables), INTERIOR_SAMPLES)
-    for u in (*edge, *interior):
-        values = _to_values(model, u)
-        env = model.env(values)
-        for name in watched:
-            value = env.get(name, math.nan)
-            if value < 0 and (name not in lowest or value < lowest[name][0]):
-                lowest[name] = (value, values)
-    return [(name, watched[name], value, {v.name: x for v, x in zip(model.variables, values)})
-            for name, (value, values) in lowest.items() if value < -1e-9]
+    evals = [_evaluate(model, _to_values(model, u), {}) for u in (*edge, *interior)]
+    region = [e for e in evals if e.feasible] or evals
+    worst: dict[str, tuple[float, float, tuple[float, ...]]] = {}
+    for e in region:
+        for name, (kind, low, high) in watched.items():
+            value = e.env.get(name, math.nan)
+            if not math.isfinite(value):
+                continue
+            if kind == "absolute temperature":
+                excess = low - value if value <= 1e-9 else -1.0
+            else:
+                excess = low - value if value < low - 1e-9 else (value - high if high is not None and value > high + 1e-9
+                                                                 else -1.0)
+            if excess >= 0 and (name not in worst or excess > worst[name][0]):
+                worst[name] = (excess, value, e.values)
+    return [(name, model.units.get(name, "1"), value, {v.name: x for v, x in zip(model.variables, values)})
+            for name, (_excess, value, values) in worst.items()]
+
+
+def operating_points(cand: Any, count: int = 3) -> list[dict[str, float]]:
+    """Up to `count` evaluated designs for a reviewer: the best-margin one and the extremes of the first objective."""
+    model = _closed_only(build_box_model(cand))
+    if not model.variables:
+        return []
+    edge, interior = _box_points(len(model.variables), INTERIOR_SAMPLES)
+    evals = [_evaluate(model, _to_values(model, u), {}) for u in interior]
+    pool = [e for e in evals if e.feasible] or evals
+    if not pool:
+        return []
+    picked = [max(pool, key=lambda e: e.min_margin)]
+    for name in model.objectives:
+        ranked = sorted((e for e in pool if math.isfinite(e.env.get(name, math.nan))), key=lambda e: e.env[name])
+        for extreme in (ranked[:1] + ranked[-1:]):
+            if len(picked) < count and all(extreme.values != p.values for p in picked):
+                picked.append(extreme)
+    names = [v.name for v in model.variables] + [s for s in model.order]
+    return [{n: e.env[n] for n in dict.fromkeys(names) if math.isfinite(e.env.get(n, math.nan))} for e in picked]
