@@ -544,3 +544,37 @@ def sealed_parent(task_spec: Mapping[str, Any]) -> tuple[Any, str]:
     """(the parent's sealed spec as a draft, the goal it was locked from)."""
     task = TaskSpec.model_validate(dict(task_spec))
     return task_to_draft(task), _HEADER_RE.sub("", task.raw_goal_text).strip()
+
+
+_NEW_DESIGN_RE = re.compile(r"^\s*(?:please\s+)?(?:now\s+)?(?:design|create|build|develop|size|model|engineer|propose)\s+"
+                            r"(?:me\s+)?(?:a|an)\b", re.I)
+_PARENT_REF_RE = re.compile(
+    r"\b(?:continu\w+|revis\w+|follow[- ]?up|linked|parent|inherit\w*|existing|previous|prior|current|same|unchanged|"
+    r"keep\w*|these|its|(?:this|that)\s+(?:project|design|run|stack|model|system|spec\w*|solution|result|front|concept|one))\b",
+    re.I)
+# words any engineering request may share with any other
+_COMMON_WORDS = frozenset(
+    "design compact thermal steady state system model simple high efficiency performance low mass fill missing details "
+    "choose reasonable values value bounds bound range ranges variable variables minimize minimise maximize maximise "
+    "subject hard constraint constraints limit limits under with that this from into keeping keep total energy power "
+    "temperature pressure flow heat cost weight small large maximum minimum between where must should".split())
+
+
+def _distinctive(text: str) -> set[str]:
+    return {w.rstrip("s") for w in re.findall(r"[a-z]{4,}", text.lower()) if w not in _COMMON_WORDS}
+
+
+def starts_new_design(texts: Sequence[str], parent: Any, parent_goal: str) -> bool:
+    """A request for an unrelated new design sent while a project happens to be tagged: it names none of the parent's
+    symbols, shares none of its distinctive words and does not refer to it, so it is not a revision."""
+    said = [t for t in texts if t and t.strip() and not t.startswith("Clarification answers:")]
+    if not said or not _NEW_DESIGN_RE.match(said[0]):
+        return False
+    text = " ".join(said)
+    if _PARENT_REF_RE.search(text):
+        return False
+    symbols = {v.name for v in parent.design_variables} | {c.name for c in parent.global_constants}
+    symbols |= {e.lhs_expr.strip() for e in parent.governing_equations}
+    if any(re.search(rf"(?<![A-Za-z0-9_]){re.escape(n)}(?![A-Za-z0-9_])", text) for n in symbols if len(n) > 1):
+        return False
+    return not _distinctive(said[0]) & _distinctive(parent_goal)

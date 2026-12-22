@@ -77,6 +77,7 @@ from .revision_scope import (
     parent_diff,
     restore_untargeted,
     sealed_parent,
+    starts_new_design,
     targeted_items,
     unrequested_additions,
     wants_change,
@@ -1625,6 +1626,12 @@ class PlannerService:
         fast_model = tiers["fast"].model
 
         effective_mode = _resolve_planner_mode(req)
+        detached = ""                        # the tagged project an unrelated new design was detached from
+        if req.tagged_project_id and effective_mode == "draft":
+            sealed_tag, goal_tag = _sealed_parent(self.store.resolve_dir(req.tagged_project_id, must_exist=True))
+            texts = [m.text for m in req.messages if m.role == "user"] or [req.draft]
+            if sealed_tag is not None and starts_new_design(texts, sealed_tag, goal_tag):
+                detached, req = req.tagged_project_id, req.model_copy(update={"tagged_project_id": None})
         target_action: Literal["new_run", "revision", "ask"] = (
             "ask" if effective_mode == "ask" else ("revision" if req.tagged_project_id else "new_run")
         )
@@ -1710,6 +1717,13 @@ class PlannerService:
                 turn_cost = gov.actual_cost(fast_model, total_in, total_out) if fast_model in self.config.pricing else 0.0
                 u = gov.usage()
                 out_qs = _sanitize_clarify_questions(list(questions)[:4], all_user_prompt, parent_ms) if kind == "clarify" else list(questions)[:4]
+                if detached:
+                    note = (f"This reads as a new design, so it runs on its own and not as a revision of {detached}. "
+                            "To revise that project instead, say what to change in it.")
+                    if proposal is not None:
+                        proposal = proposal.model_copy(update={"warnings": [note, *proposal.warnings][:8]})
+                    else:
+                        message = f"{note} {message}"
                 return PlannerResponse(
                     kind=kind,
                     message_md=redact_secrets(message)[:2400],

@@ -18,7 +18,7 @@ from artifax_agent.web.assumptions import (assumptions_in_core, attach_planner_r
                                            project_record, record_sealed_run, write_record)
 from artifax_agent.web.planner import PlannerDirectiveLLM, _auto_modeb_errors, _open_ended_errors
 from artifax_agent.web.provenance import classify_provenance
-from artifax_agent.web.revision_scope import inherited_keys, restore_untargeted, targeted_items
+from artifax_agent.web.revision_scope import inherited_keys, restore_untargeted, starts_new_design, targeted_items
 from artifax_agent.web.server import create_app
 
 from .conftest import sample_task_draft, seed_workspace
@@ -314,3 +314,26 @@ def test_roundoff_noise_never_reaches_a_question() -> None:
     ("Convert the result to millimetres and relax the d_2 lower bound.", False)])
 def test_only_a_whole_design_repurposing_unpins_the_parent(follow_up: str, repurposed: bool) -> None:
     assert targeted_items(sample_task_draft(), [follow_up]).everything is repurposed
+
+
+@pytest.mark.parametrize("message,new", [
+    ("Design a compact solar boiler. Fill in any missing details.", True),
+    ("Build me an electromagnetic linear actuator.", True),
+    ("Design a thicker second layer for this stack.", False),
+    ("Design a third cryogenic layer.", False),
+    ("Design a variant where d_2 may reach 0.2 m.", False),
+    ("Relax the d_2 lower bound.", False),
+    ("Continue this project as a linked revision with a third layer.", False)])
+def test_only_an_unrelated_new_design_is_detached_from_the_tag(message: str, new: bool) -> None:
+    assert starts_new_design([message], sample_task_draft(), "Design a two-layer cryogenic insulation wall.") is new
+
+
+def test_a_new_design_under_a_tag_gets_nothing_from_the_tagged_project(tmp_path: Path) -> None:
+    seed_workspace(tmp_path / "projects" / "cryo-parent")
+    body, seen = _plan(tmp_path, [_valid_payload()] * 4,
+                       "Design a compact solar boiler. Fill in any missing details.", tagged_project_id="cryo-parent")
+    assert body["tagged_project_id"] is None and body["target_action"] == "new_run"
+    names = {v["name"] for v in body["proposal"]["task_spec_draft"]["design_variables"]}
+    assert not names & {"d_1", "d_2"}
+    assert body["proposal"]["warnings"][0].startswith("This reads as a new design")
+    assert "cryo-parent" not in str(seen[0])
