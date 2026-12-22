@@ -114,9 +114,18 @@ def same_unit(a: str, b: str) -> bool:
     return (tuple(x.dim), x.scale, x.offset) == (tuple(y.dim), y.scale, y.offset)
 
 
+def _same_expression(a: str, b: str) -> bool:
+    from .expression_preflight import canonical_orchestration_rhs_key
+
+    try:
+        return canonical_orchestration_rhs_key(a) == canonical_orchestration_rhs_key(b)
+    except ValueError:
+        return False
+
+
 def keep_parent_wording(parent: TaskSpecDraft, child: TaskSpecDraft) -> TaskSpecDraft:
-    """An entry the revision only reworded (description, unit spelling) is the parent's own entry, so the diff lists
-    real changes only."""
+    """An entry the revision only reworded (description, unit or formula spelling) is the parent's own entry, so the
+    diff lists real changes only."""
     def keep(items: tuple[Any, ...], source: tuple[Any, ...], key: str) -> tuple[Any, ...]:
         old = {getattr(p, key): p for p in source}
         out = []
@@ -126,6 +135,10 @@ def keep_parent_wording(parent: TaskSpecDraft, child: TaskSpecDraft) -> TaskSpec
                 unit = getattr(item, "unit_expr", None)
                 if unit is not None and unit != prior.unit_expr and same_unit(unit, prior.unit_expr):
                     item = item.model_copy(update={"unit_expr": prior.unit_expr})
+                for name in ("rhs_expr", "definition_expr"):
+                    old_text, new_text = getattr(prior, name, None), getattr(item, name, None)
+                    if old_text and new_text and old_text != new_text and _same_expression(old_text, new_text):
+                        item = item.model_copy(update={name: old_text})
                 if prior.model_dump(exclude={"description"}) == item.model_dump(exclude={"description"}):
                     item = prior
             out.append(item)

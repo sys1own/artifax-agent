@@ -134,6 +134,14 @@ def test_a_revision_keeps_parent_wording_so_the_diff_is_one_field() -> None:
     assert [(c["kind"], c["fields"]) for c in changes_vs_parent(parent, kept)] == [("design_variable", ["lo"])]
 
 
+def test_a_formula_spaced_differently_is_not_a_change() -> None:
+    law = {"equation_id": "balance", "lhs_expr": "T_tot", "rhs_expr": "T_set + dT_dd * d_t", "unit_expr": "K"}
+    parent = _draft(constraints=[DEPENDENT], global_constants=SLOPE, governing_equations=[law])
+    tight = parent.governing_equations[0].model_copy(update={"rhs_expr": "T_set+dT_dd*d_t"})
+    child = parent.model_copy(update={"governing_equations": (tight,)})
+    assert changes_vs_parent(parent, keep_parent_wording(parent, child)) == []
+
+
 def test_a_revision_drops_unused_constants_and_asks_about_used_ones() -> None:
     parent = _draft(constraints=[DEPENDENT], global_constants=SLOPE, governing_equations=[
         {"equation_id": "balance", "lhs_expr": "T_tot", "rhs_expr": "T_set + dT_dd*d_t", "unit_expr": "K"}])
