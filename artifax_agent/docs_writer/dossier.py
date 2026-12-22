@@ -196,7 +196,7 @@ def render_dossier(d: DossierData) -> str:
     if d.assumed_laws:
         n = len(d.assumed_laws)
         who = "user-approved AI-assumed" if d.assumed_approved else "AI-assumed"
-        out += ["", f"> **AI-ASSUMED LAWS NOTICE:** formal certification holds only conditional on {n} {who} governing "
+        out += ["", f"> **AI-ASSUMED LAWS NOTICE:** any formal certification of this result holds only conditional on {n} {who} governing "
                 f"law{'' if n == 1 else 's'} ({', '.join(f'`{s}`' for s in d.assumed_laws)}). The user did not state "
                 "them; they are modelling assumptions, not physical axioms supplied with the request."]
     if scope == "CONDITIONAL_SHBT_MODEL":

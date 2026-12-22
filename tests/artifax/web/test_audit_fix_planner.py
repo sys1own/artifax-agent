@@ -378,3 +378,24 @@ def test_cli_simulate_leaves_a_completed_workspace_byte_for_byte_untouched(
         assert _tree(ws) == before, sorted(set(_tree(ws)) ^ set(before))
     assert audit_workspace(ws)["passed"] is True
 
+
+@pytest.mark.parametrize("verdict", ["GOAL_ACHIEVED_CERTIFIED", "STALLED_CIRCUIT_BREAKER"])
+def test_the_dossier_makes_certification_conditional_on_the_approved_assumed_laws(tmp_path: Path, verdict: str) -> None:
+    from artifax_agent.docs_writer.reporter import refresh_documents
+    from artifax_agent.service.readonly import latest_run, open_db
+
+    ws = seed_workspace(tmp_path / "assumed", verdict=verdict, fsm_state=verdict)
+    record = ws / ART / "web" / "provenance.json"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"approved": True, "laws": [{"symbol": "q_flux", "source": "assumed"},
+                                                            {"symbol": "d_tot", "source": "user"}]}), encoding="utf-8")
+    db = open_db(ws, read_only=False)
+    try:
+        refresh_documents(ws, db, latest_run(db)["run_id"])
+    finally:
+        db.close()
+    notice = next(line for line in (ws / "DESIGN_DOSSIER.md").read_text(encoding="utf-8").splitlines()
+                  if "AI-ASSUMED LAWS NOTICE" in line)
+    assert "any formal certification of this result holds only conditional on 1 user-approved AI-assumed" in notice
+    assert "`q_flux`" in notice and "`d_tot`" not in notice and "verified" not in notice.lower()
+

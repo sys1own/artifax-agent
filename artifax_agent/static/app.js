@@ -1070,13 +1070,13 @@
     renderAssumedLaws(rec, detail.assumed_laws);
   }
 
-  // A certified design that rests on laws the AI chose says so on its own card.
+  // A run whose design rests on laws the AI chose says so on its own card, certified or not.
   function renderAssumedLaws(rec, laws) {
     if (!laws || !laws.length || rec.card.querySelector('.assumed-laws-notice')) return;
     var symbols = laws.map(function (law) { return String(law).split(' = ')[0]; });
     var box = document.createElement('div');
     box.className = 'assumed-core assumed-laws-notice';
-    box.textContent = 'Formal certification holds only conditional on ' + symbols.length + ' AI-assumed governing law' +
+    box.textContent = 'Any formal certification here holds only conditional on ' + symbols.length + ' AI-assumed governing law' +
       (symbols.length === 1 ? '' : 's') + ' (' + symbols.join(', ') + '), not on laws you stated.';
     rec.card.insertBefore(box, rec.logEl);
   }
