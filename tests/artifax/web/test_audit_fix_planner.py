@@ -1,6 +1,7 @@
 """Zero-token regressions for the live audit's planner and API items: P0-2, P1-4..P1-6, P2-1, P2-2, P2-5, P2-6, P3-6."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import zipfile
@@ -8,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from artifax_agent.schemas.llm_io import TaskSpecDraft
 from artifax_agent.service import ART
@@ -17,6 +19,7 @@ from artifax_agent.web.assumptions import (assumptions_in_core, attach_planner_r
 from artifax_agent.web.planner import PlannerDirectiveLLM, _auto_modeb_errors, _open_ended_errors
 from artifax_agent.web.provenance import classify_provenance
 from artifax_agent.web.revision_scope import inherited_keys, restore_untargeted, targeted_items
+from artifax_agent.web.server import create_app
 
 from .conftest import sample_task_draft, seed_workspace
 from .test_planner_auto_complete import _app, _post, _reply, _valid_payload
@@ -271,8 +274,11 @@ def test_a_degenerate_assumed_box_gets_one_repair_turn_and_is_said_so(tmp_path: 
 
 
 # ------------------------------------------------------------------------------------------------------- P2-5, P3-6
-def test_a_partial_probe_reports_the_full_point(client, certified_project: str) -> None:
-    response = client.post(f"/api/v1/projects/{certified_project}/simulate", json={"point": {"d_1": 0.1}})
+def test_a_partial_probe_reports_the_full_point(web_cfg, sim_target_dir, certified_project: str) -> None:
+    # the shared short target directory: a per-test one exceeds the Windows path limit inside cargo
+    app = create_app(dataclasses.replace(web_cfg, cargo_target_dir=sim_target_dir))
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        response = client.post(f"/api/v1/projects/{certified_project}/simulate", json={"point": {"d_1": 0.1}})
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["point"] == {"d_1": 0.1, "d_2": pytest.approx(0.08)} and body["defaulted"] == ["d_2"]
