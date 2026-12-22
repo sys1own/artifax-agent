@@ -82,9 +82,9 @@ def test_observed_thermal_limit_failure_gets_full_arithmetic_and_is_repaired(tmp
 
 
 def test_unrepaired_failure_reports_untruncated_diagnostics_and_never_relaxes_the_user_limit(tmp_path: Path) -> None:
-    body, seen = _plan(tmp_path, [_combustor()] * 4, LIMIT_PROMPT)
+    body, seen = _plan(tmp_path, [_combustor()] * 5, LIMIT_PROMPT)
     assert body["auto_completed"] is False and body["proposal"]["ready"] is False
-    assert len(seen) == 4, "one draft plus three bounded repair passes"
+    assert len(seen) == 5, "one draft, three bounded repair passes and one independent redraw"
     assert "Already rejected, do not repeat: bounds R_c[0.07,0.2]" in seen[2][-1]["content"]
     assert "Constraints you invented are optional" in seen[1][-1]["content"]
     assert "LAST ATTEMPT" not in seen[2][-1]["content"] and "LAST ATTEMPT" in seen[3][-1]["content"]
@@ -451,3 +451,13 @@ def test_direct_check_leaves_alone_what_it_cannot_evaluate(tmp_path: Path) -> No
     body, seen = _direct(tmp_path / "mm", [millimetres],
                          DIRECT_PROMPT.replace("in [0.07, 0.2] m", "in [70, 200] mm"))
     assert not any("AUTO_MODEB_BOX_INFEASIBLE" in m["content"] for call in seen for m in call[1:])
+
+
+def test_an_independent_redraw_recovers_but_only_under_the_same_checks(tmp_path: Path) -> None:
+    body, seen = _plan(tmp_path / "good", [_combustor()] * 4 + [_combustor(GOOD_Q_ADD)], LIMIT_PROMPT)
+    assert body["auto_completed"] is True, body["proposal"]["draft_errors"]
+    assert body["proposal"]["task_spec_draft"]["constraints"][0]["threshold"] == 1600.0
+    assert len(seen) == 5 and not any(m["role"] == "assistant" for m in seen[4]), "the redraw is not anchored"
+
+    body, seen = _plan(tmp_path / "relaxed", [_combustor()] * 4 + [_combustor(limit=4500.0)], LIMIT_PROMPT)
+    assert len(seen) == 5 and body["auto_completed"] is False and body["proposal"]["task_spec_draft"] is None

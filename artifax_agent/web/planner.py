@@ -2278,6 +2278,28 @@ class PlannerService:
                                 d, (run, text_now, blocks) = moved, candidate
                                 warnings.append("AI-assumed bounds were recalibrated deterministically to a verified "
                                                 "feasible box; no user-stated value changed.")
+                if blocks and auto_active and not any(f.auto_fix == "ASK_USER" for f in blocks):
+                    # Repair turns all build on the first draft, so a wrong model there is rarely repaired. Draw one more
+                    # independent draft and put it through exactly the same checks; it is used only if it passes them all.
+                    reasons = "; ".join(_clip_words(f.detail.split("\n", 1)[0], 300) for f in blocks[:3])
+                    try:
+                        fresh = _call_repairing(messages + [{"role": "user", "content": (
+                            "Earlier drafts for this request were rejected by the deterministic validator: " + reasons
+                            + "\nStart again from scratch with a deliberately simpler model: the fewest closed-form laws "
+                            "whose units and magnitudes you can verify by hand. Keep every user-stated value, limit and "
+                            "choice exactly. Return the complete directive JSON.")}])
+                    except Exception:  # noqa: BLE001 - one bounded extra draft; the failure report stands without it
+                        fresh = None
+                    if fresh is not None and fresh.kind == "directive" and not _auto_structural_errors(fresh):
+                        d4 = _pin_parent(_drop_conflicting_auto_metric_definitions(
+                            _rename_auto_symbol_case_collisions(fresh.directive)))
+                        candidate = _repair_numeric_prose(d4, *_evaluate(d4))
+                        analysis = analyses.get(_draft_signature(d4))
+                        if candidate[2] and analysis is not None and (moved := _calibrate_to_anchor(d4, analysis)) is not None:
+                            d4, candidate = moved, _repair_numeric_prose(moved, *_evaluate(moved))
+                        if not candidate[2] and _draft_signature(d4) not in passthrough_drafts:
+                            d, (run, text_now, blocks) = d4, candidate
+                            out = out.model_copy(update={"directive": d})
                 if (auto_active and not blocks and _draft_signature(d) not in passthrough_drafts
                         and not _specified_by_user(d, statement_text, parent_lock) and sealed is None
                         and (complaint := _degeneracy_complaint(d, _provenance(d)))):

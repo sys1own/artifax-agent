@@ -260,7 +260,7 @@ def test_auto_complete_regenerates_law_using_named_nested_dimension_error(tmp_pa
 def test_auto_complete_fail_closed_when_draft_remains_invalid(tmp_path: Path) -> None:
     seen: list[list[dict[str, str]]] = []
     invalid = _valid_payload(constants=[])
-    replies = [_reply(invalid)] * 4
+    replies = [_reply(invalid)] * 5
     app = _app(tmp_path, replies, seen)
     response = _post(app, {"mode": "draft", "draft": "Design a storage vessel.", "auto_complete": True})
     assert response.status_code == 200, response.text
@@ -272,7 +272,7 @@ def test_auto_complete_fail_closed_when_draft_remains_invalid(tmp_path: Path) ->
     assert body["proposal"]["task_spec_draft"] is None
     assert body["proposal"]["draft_errors"]
     assert "AUTO_COMPLETE_FAILED" in body["proposal"]["warnings"][0]
-    assert len(seen) == 4, "one draft plus the bounded three targeted repair passes"
+    assert len(seen) == 5, "one draft, the bounded three targeted repair passes and one independent redraw"
 
 
 def test_auto_complete_budget_is_metered_and_exhaustion_fails_closed(tmp_path: Path) -> None:
