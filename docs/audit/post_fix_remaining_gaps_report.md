@@ -1,11 +1,12 @@
 # Post-fix remaining gaps report
 
-Companion to `comprehensive_live_edge_case_audit.md`. Branch `claude/serene-davinci-a1rcek`, code at `d3b8cfd`.
+Companion to `comprehensive_live_edge_case_audit.md`. Code at `d3b8cfd`.
 
 ## 1. Verdict
 
-**HELD. Not pushed to `main`.** The three closing fixes are in and the offline gates pass, but the targeted live check did
-not pass, and the push rule required it.
+**SHIPPED TO MAIN by the owner's decision, with documented scope boundaries. The targeted live check did not pass.** The
+three closing fixes are in and the offline gates pass. The push was first held, because the agreed rule required the live
+check; the owner then chose to ship anyway.
 
 | Check | Gate | Result |
 |---|---|---|
@@ -15,7 +16,7 @@ not pass, and the push rule required it.
 
 Draft pull request: https://github.com/sys1own/artifax-agent/pull/7
 
-## 2. What blocks the push
+## 2. Open risk shipped with this release
 
 ### The AI review can pass a wrong law that decides a user limit (check 2)
 
@@ -122,8 +123,8 @@ Run locally on `d3b8cfd` after the live test data was deleted. `main` had not mo
 
 No file under `hypo_verify/` and not `tests/frozen_core_manifest.json` differs from `main`.
 
-## 8. Decision for the owner
+## 8. Owner decision
 
-The branch is safer than `main`, which has neither the review nor the approval step. It can be shipped as it is if the
-advisory review plus the approval gate is accepted for AI-assumed laws. It was not pushed because the agreed live check
-did not pass.
+Shipped on 2026-12-22 with check 1 not reached and check 2 failed. The previous `main` had neither the law review nor the
+approval step. For AI-assumed laws, the advisory review plus the reader of the approval card is the safeguard: read every
+assumed law before approving it.
