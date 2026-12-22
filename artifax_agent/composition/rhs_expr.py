@@ -172,7 +172,13 @@ def _unit(label: str) -> tuple[Dim, Any]:
     return tuple(Fraction(d) for d in u.dim), u.scale
 
 
-def _const_fraction(n: Mapping[str, Any]) -> Fraction | None:
+class _Units(dict):
+    """Symbol units, plus the exact value of every locked dimensionless constant (a named exponent such as `n_conv`)."""
+
+    exact: Mapping[str, Fraction] = {}
+
+
+def _const_fraction(n: Mapping[str, Any], named: Mapping[str, Fraction] | None = None) -> Fraction | None:
     """Exact rational value of a constant subtree, or None when the subtree is not a pure constant."""
     k = n.get("kind")
     if k == "const":
@@ -180,11 +186,13 @@ def _const_fraction(n: Mapping[str, Any]) -> Fraction | None:
             return Fraction(int(str(n["num"])), int(str(n.get("den", "1"))))
         except (ValueError, ZeroDivisionError):
             return None
+    if k == "sym":
+        return (named or {}).get(str(n["name"]))
     if k == "unary":
-        v = _const_fraction(n["arg"])
+        v = _const_fraction(n["arg"], named)
         return None if v is None else -v
     if k == "binary" and n.get("op") in ("add", "sub", "mul", "div"):
-        a, b = _const_fraction(n["lhs"]), _const_fraction(n["rhs"])
+        a, b = _const_fraction(n["lhs"], named), _const_fraction(n["rhs"], named)
         if a is None or b is None:
             return None
         op = n["op"]
@@ -244,7 +252,7 @@ def rhs_dimension(node: Mapping[str, Any], symbol_units: Mapping[str, tuple[Dim,
                 da, sa = go(n["lhs"])
                 if db != _DIMLESS or sb != 1:
                     raise RhsError("L1_UNIT_DIMENSION_MISMATCH", "an exponent must be a pure number")
-                e = _const_fraction(n["rhs"])
+                e = _const_fraction(n["rhs"], getattr(symbol_units, "exact", None))
                 if e is None:
                     if da != _DIMLESS or sa != 1:
                         raise RhsError("L1_UNIT_DIMENSION_MISMATCH",
@@ -445,7 +453,7 @@ def check_governing_equation(eq: GoverningEquationSpec, symbol_units: Mapping[st
 def symbol_units_from_task(task_like: TaskSpec | SystemModelIR,
                            components: Sequence[CertifiedComponent] = ()) -> dict[str, tuple[Dim, Any]]:
     """Units of every symbol an rhs may name: design variables, locked constants, then unique component outputs."""
-    units: dict[str, tuple[Dim, Any]] = {}
+    units = _Units()
     ports: dict[str, list[tuple[Dim, Any]]] = {}
     for c in components:
         for p in c.ports:
@@ -454,8 +462,12 @@ def symbol_units_from_task(task_like: TaskSpec | SystemModelIR,
     for name, entries in ports.items():
         if len(entries) == 1:
             units[name] = entries[0]
-    for name, (_, unit_label, _q7) in task_like.global_constants.items():
+    exact: dict[str, Fraction] = {}
+    for name, (value, unit_label, _q7) in task_like.global_constants.items():
         units[name] = _unit(unit_label)
+        if units[name] == (_DIMLESS, Fraction(1)) and math.isfinite(value):
+            exact[name] = Fraction(str(float(value)))
+    units.exact = exact
     for d in task_like.design_variables:
         units[d.name] = _unit(d.unit_expr)
     # A bare metric named by an objective / constraint carries the unit the lock itself declared for it (L1 later forces the

@@ -57,7 +57,8 @@ def test_an_undefined_symbol_in_a_definition_expr_is_rejected_and_builtin_consta
     with pytest.raises(ConfigError) as exc:
         draft_to_task_spec(_draft(objective_def="rho_cu * L"), "mass = rho_cu * L")
     assert exc.value.code == "TASK_UNDEFINED_SYMBOL" and "rho_cu" in exc.value.message
-    task = draft_to_task_spec(_draft(objective_def="2 * pi * L * 0.001"), "mass = 2 pi L")
+    task = draft_to_task_spec(_draft(objective_def="2 * pi * L * m_line",
+                                     consts=(("T_a", 300.0, "K"), ("m_line", 0.001, "kg/m"))), "mass = 2 pi L m_line")
     assert undefined_symbols(task) == {}
 
 

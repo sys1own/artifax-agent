@@ -108,13 +108,19 @@ def test_a_law_using_a_derived_area_is_dimension_checked() -> None:
     assert draft_to_task_spec(_channel("mu_c*m_dot_c*L_ch/(rho_c*K_perm*A_ch)"), "channel").task_lock_blake3
 
 
-def test_a_symbol_with_no_known_unit_is_a_finding_not_a_silent_skip() -> None:
+@pytest.mark.parametrize(("equations", "code", "symbol"), [
+    ([("orphan", "A_ref", "mystery*d_t", "m^2")], "TASK_UNDEFINED_SYMBOL", "mystery"),
+    # declared, but two equations give it different units: the dimension of anything using it cannot be computed
+    ([("one", "A_ref", "d_t*d_t", "m^2"), ("two", "A_ref", "d_t", "m")], "L1_UNIT_UNVERIFIABLE", "A_ref"),
+])
+def test_a_symbol_with_no_known_unit_is_a_finding_not_a_silent_skip(equations, code: str, symbol: str) -> None:
     draft = _draft(
         constraints=[DEPENDENT], global_constants=SLOPE,
-        governing_equations=[{"equation_id": "orphan", "lhs_expr": "A_ref", "rhs_expr": "mystery*d_t", "unit_expr": "m^2"}])
+        governing_equations=[{"equation_id": i, "lhs_expr": lhs, "rhs_expr": rhs, "unit_expr": u}
+                             for i, lhs, rhs, u in equations])
     with pytest.raises(ConfigError) as err:
         draft_to_task_spec(draft, GOAL)
-    assert err.value.code in {"L1_UNIT_UNVERIFIABLE", "LOCK_UNDEFINED_SYMBOL"} and "mystery" in err.value.message
+    assert err.value.code == code and symbol in err.value.message
 
 
 # ------------------------------------------------------------------------------------------------------------ P3-5

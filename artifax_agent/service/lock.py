@@ -37,6 +37,8 @@ def validate_symbolic_constraints(task: Any) -> None:
         validate_rhs_for_task(task)
         validate_definitions_for_task(task)
     except RhsError as exc:
+        if exc.code == "L1_UNIT_UNVERIFIABLE":
+            check_symbol_completeness(task)  # a symbol nothing declares is the more fundamental report
         raise ConfigError(exc.code, exc.message) from exc
 
 
