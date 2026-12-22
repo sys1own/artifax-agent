@@ -45,11 +45,18 @@ from ..service.lock import check_variable_bound_fidelity
 from ..service.readonly import latest_run, open_db
 from ..storage.billing_ledger import BillingLedger
 from ..storage.state_db import StateDB, utc_now
-from .box_feasibility import BoxAnalysis, Frozen, analyze_design_box, build_box_model
+from .box_feasibility import BoxAnalysis, Frozen, analyze_design_box, build_box_model, coherent_si
 from .config import WebConfig, resolve_budget_limits
 from .preflight import Preflight
 from .project_store import ProjectStore
-from .provenance import Provenance, classify_provenance, lost_user_limits, user_quantities
+from .provenance import (
+    Provenance,
+    classify_provenance,
+    lost_user_limits,
+    moved_user_values,
+    user_pins,
+    user_quantities,
+)
 from .schemas import (
     BudgetFit,
     ClarifyingQuestion,
@@ -697,7 +704,8 @@ def _auto_closed_box_feasibility_errors(cand: PlannerDirectiveLLM) -> list[str]:
 _STRUCTURAL_LITERALS = frozenset({0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0})
 
 
-def _user_impossibility(cand: PlannerDirectiveLLM, prov: Provenance, user_text: str) -> tuple[bool, bool]:
+def _user_impossibility(cand: PlannerDirectiveLLM, prov: Provenance, user_text: str, *,
+                        closed_only: bool = False) -> tuple[bool, bool]:
     """(the user-stated constraints alone cannot hold and no AI assumption can cure it, the user also wrote every law).
 
     Only the first flag makes an infeasible draft a faithful specification the engine may certify as infeasible."""
@@ -705,7 +713,7 @@ def _user_impossibility(cand: PlannerDirectiveLLM, prov: Provenance, user_text: 
     if not mine:
         return False, False
     restricted = cand.model_copy(update={"constraints": mine})
-    alone = analyze_design_box(restricted, frozen=prov.frozen)
+    alone = analyze_design_box(restricted, frozen=prov.frozen, closed_only=closed_only)
     if alone.feasible or alone.anchor is not None or alone.constant_fixes:
         return False, False
     model = build_box_model(restricted)
@@ -786,8 +794,9 @@ def _clip_words(text: str, limit: int) -> str:
     return (cut[:boundary] if boundary > 0 else cut).rstrip(" ,;:(") + " \u2026"
 
 
-def _repair_feedback(cand: PlannerDirectiveLLM, prov: Provenance, rejected: list[str], *, last: bool = False) -> str:
-    """Who owns which value, and what has already failed, for one bounded auto-complete repair turn."""
+def _repair_feedback(cand: PlannerDirectiveLLM, prov: Provenance, rejected: list[str], *, last: bool = False,
+                     may_delete: bool = True) -> str:
+    """Who owns which value, and what has already failed, for one bounded repair turn."""
     constants = [c.name for c in cand.constants]
     mine_bounds = [f"{n}.{end}" for n, end in sorted(prov.endpoints)]
     mine = sorted(prov.constraints) + sorted(prov.constants) + mine_bounds
@@ -804,7 +813,8 @@ def _repair_feedback(cand: PlannerDirectiveLLM, prov: Provenance, rejected: list
         "Never alter a law of physics to make a user-stated limit reachable. If the user's own limits are physically "
         "impossible, keep the faithful physics and the user's limits unchanged.",
         "Constraints you invented are optional: delete a failing one, together with the laws only it needs, rather than "
-        "tuning it again (keep at least one constraint, and every user-stated one).",
+        "tuning it again (keep at least one constraint, and every user-stated one)." if may_delete else
+        "Keep every constraint of the draft; correct your own assumed values, scaling and ranges instead.",
         "After the repair, directive_text, assumptions and every structured number must agree with each other.",
     ]
     if last:
@@ -1830,17 +1840,28 @@ class PlannerService:
                 def _provenance(cand: PlannerDirectiveLLM) -> Provenance:
                     return classify_provenance(cand, statement_text, parent_lock)
 
-                def _box_errors(cand: PlannerDirectiveLLM, passthrough: bool) -> list[str]:
-                    """Box feasibility; an impossibility the user stated themselves is kept faithful for the engine to certify."""
+                # what a repair must keep once it starts changing numbers; filled from the first draft
+                guard: dict[str, Any] = {"pins": [], "lost": set(), "constraints": set(), "box_failed": False}
+
+                def _box_errors(cand: PlannerDirectiveLLM, passthrough: bool, shipped: Any = None) -> list[str]:
+                    """Box feasibility; an impossibility the user stated themselves is kept faithful for the engine to certify.
+
+                    `shipped` is the preflighted draft of a direct plan: only what closes there is judged."""
                     signature = _draft_signature(cand)
                     prov = _provenance(cand)
-                    errors, analysis = _auto_box_gate(cand, prov.frozen)
+                    if shipped is None:
+                        errors, analysis = _auto_box_gate(cand, prov.frozen)
+                    else:
+                        if not coherent_si(shipped):
+                            return []
+                        analysis = analyze_design_box(shipped, frozen=prov.frozen, closed_only=True)
+                        errors = [] if analysis.feasible else [analysis.report]
                     if analysis is None:
                         return errors
                     analyses[signature] = analysis
                     if analysis.feasible or signature in passthrough_drafts:
                         return []
-                    mine, laws_stated = _user_impossibility(cand, prov, statement_text)
+                    mine, laws_stated = _user_impossibility(cand, prov, statement_text, closed_only=shipped is not None)
                     if mine and (laws_stated or passthrough):
                         passthrough_drafts.add(signature)
                         return []
@@ -1848,6 +1869,25 @@ class PlannerService:
                         errors = [errors[0] + "\nThe user-stated limits alone cannot hold under the current laws. Check your laws "
                                   "once; if they are the correct physics, return them and the user's limits unchanged."]
                     return errors
+
+                def _direct_box_findings(errors: list[str]) -> list[Finding]:
+                    missed = errors[0].split("\n", 1)[0].split("hard constraint; ")[-1]
+                    question = ("Which should change: that limit, a variable's range, or an assumed value? "
+                                "No design in the stated ranges meets " + missed)
+                    return [f.model_copy(update={"stage": "S6", "question": _clip_words(question, 300)})
+                            for f in _as_findings(errors)]
+
+                def _broken_promises(cand: PlannerDirectiveLLM) -> list[str]:
+                    """What this repair changed that was never the model's to change."""
+                    broken = moved_user_values(guard["pins"], cand)
+                    if not auto_active:
+                        broken += [limit for limit in lost_user_limits(cand, statement_text, parent_lock,
+                                                                       revision=is_revision, follow_up=user_goal)
+                                   if limit not in guard["lost"]]
+                        kept = {(str(c.metric_port).rsplit(".", 1)[-1], c.comparator[0]) for c in cand.constraints}
+                        broken += [f"the {metric} {side} constraint" for metric, side in sorted(guard["constraints"] - kept)]
+                        broken += check_variable_bound_fidelity(cand, source)
+                    return broken
 
                 def _static_errors(cand: PlannerDirectiveLLM, text: str) -> list[str]:
                     """Engine findings (units, symbols, scope) of a box-rejected draft, so one repair turn fixes both."""
@@ -1880,6 +1920,9 @@ class PlannerService:
                                          "limits: " + "; ".join(lost) + ". Add each one as a hard constraint with exactly the "
                                          "user's value and direction (never relax, weaken or drop it); change your own "
                                          "assumptions instead.")
+                    if (auto_active or guard["box_failed"]) and (broken := _broken_promises(cand)):
+                        early.append("AUTO_USER_CONSTRAINT_LOST: the repair changed what the user stated: "
+                                     + "; ".join(broken) + ". Restore it exactly and change only your own assumptions.")
                     if early:
                         return None, text, _as_findings(early)
                     if auto_active and (box := _box_errors(cand, passthrough)):
@@ -1917,10 +1960,22 @@ class PlannerService:
                     if auto_active and (lost := check_variable_bound_fidelity(run.draft, source)):
                         findings += _as_findings(["LOCK_NUMERIC_FIDELITY: the user's stated bounds must be preserved: "
                                                   + "; ".join(lost)])
+                    # a direct plan gets the same box check, also where the engine's prover already refused it: a conflict
+                    # the model's own assumptions caused is the model's to repair, only the user's own goes back to the user
+                    if (not auto_active and all(f.code == "INFEASIBLE_AS_DRAFTED" for f in findings)
+                            and (box := _box_errors(cand, passthrough, run.draft))
+                            and not (findings and _user_impossibility(cand, _provenance(cand), statement_text,
+                                                                      closed_only=True)[0])):
+                        guard["box_failed"] = True
+                        findings = _direct_box_findings(box)
                     return run, new_text, findings
 
                 def _depth(run: Any, blocks: list[Finding]) -> int:
-                    """How far a candidate got: 0 rejected on shape or algebra, 1 on box feasibility, 2 engine preflight."""
+                    """How far a candidate got: 0 rejected on shape or algebra, 1 on box feasibility, 2 engine preflight.
+
+                    A direct plan meets the engine preflight first, so failing only the box is its furthest failure."""
+                    if not auto_active:
+                        return 2 if any(f.code == "AUTO_MODEB_BOX_INFEASIBLE" for f in blocks) else 0
                     if run is not None:
                         return 2
                     return int(any(f.code in ("AUTO_MODEB_BOX_INFEASIBLE", "AUTO_MODEB_INPUT_EQUALITY_MISMATCH")
@@ -1932,7 +1987,7 @@ class PlannerService:
                         analysis.violation if analysis is not None and not analysis.feasible else 1e18)
                     relaxed = any(f.code == "AUTO_USER_CONSTRAINT_LOST" for f in blocks)   # never a base to repair from
                     # finding counts of different stages are not comparable: a draft that got further is closer to done
-                    depth = (_depth(run, blocks) if blocks else 3) if auto_active else 0
+                    depth = _depth(run, blocks) if blocks else 3
                     return (relaxed, -depth, len(blocks),
                             sum(score_error_text(f.code + " " + f.message) for f in blocks), distance)
 
@@ -1943,7 +1998,14 @@ class PlannerService:
                             return repaired
                     return candidate_run, text, findings
 
+                guard["pins"] = user_pins(d, statement_text, parent_lock, strict=not auto_active)
+                if not auto_active:
+                    guard["lost"] = set(lost_user_limits(d, statement_text, parent_lock, revision=is_revision,
+                                                         follow_up=user_goal))
+                    if not delegated:      # an explicit plan translates the user's specification: no constraint may vanish
+                        guard["constraints"] = {(str(c.metric_port).rsplit(".", 1)[-1], c.comparator[0]) for c in d.constraints}
                 run, text_now, blocks = _evaluate(d)
+                rejected_first = _draft_signature(d)
                 if any("the lock binds" in f.detail for f in blocks):
                     run, text_now, blocks = _repair_numeric_prose(d, run, text_now, blocks)
                 best = (d, run, text_now, blocks)
@@ -1963,15 +2025,18 @@ class PlannerService:
                         "If the previous draft has too many constraints, preserve every constraint explicitly required by the user and "
                         "merge or omit the weakest AI-assumed extras until no more than three remain; never emit four or more. "
                         if auto_active else
+                        "Keep the draft's objectives, design variables and constraints; repair only values, scaling and ranges "
+                        "you assumed yourself. "
+                        if guard["box_failed"] and not delegated else
                         "Keep the explicit delegated draft within its broader compact envelope: 2-3 objectives, 3-5 design variables, "
                         "and 1-3 physical sanity constraints. Preserve every objective, design variable and constraint explicitly required "
                         "by the user; do not narrow the draft to the stricter auto-fill shape. "
                     )
                     diagnostics = _clip_words("\n".join(f.detail for f in blocks[:4]), MAX_DIAGNOSTIC_CHARS)
-                    if auto_active:
+                    if auto_active or guard["box_failed"]:
                         diagnostics += discarded + _repair_feedback(
                             d, _provenance(d), list(dict.fromkeys(rejected)),
-                            last=_repair_round == MAX_PREFLIGHT_REPAIRS - 1)
+                            last=_repair_round == MAX_PREFLIGHT_REPAIRS - 1, may_delete=delegated)
                     repair_msgs = messages + [
                         {"role": "assistant", "content": redact_secrets(out.model_copy(update={"directive": d}).model_dump_json())},
                         {"role": "user", "content": "The previous draft failed the engine preflight:\n" + diagnostics
@@ -2020,27 +2085,31 @@ class PlannerService:
                         break      # the model kept faithful physics twice: the user's own limits are the conflict
                 d, run, text_now, blocks = best
                 run, text_now, blocks = _repair_numeric_prose(d, run, text_now, blocks)
+                revised_for_box = guard["box_failed"] and not blocks and _draft_signature(d) != rejected_first
 
-                if blocks and auto_active:
+                if blocks and (auto_active or guard["box_failed"]):
                     kept = _evaluate(d, passthrough=True)
                     if not kept[2] or (_draft_signature(d) in passthrough_drafts):
                         run, text_now, blocks = _repair_numeric_prose(d, *kept)
                     else:
                         analysis = analyses.get(_draft_signature(d))
-                        moved = _calibrate_to_anchor(d, analysis) if analysis is not None else None
+                        # a direct plan is never edited silently: the user is asked instead
+                        moved = _calibrate_to_anchor(d, analysis) if auto_active and analysis is not None else None
                         if moved is not None:
                             candidate = _repair_numeric_prose(moved, *_evaluate(moved))
                             if not candidate[2]:
                                 d, (run, text_now, blocks) = moved, candidate
                                 warnings.append("AI-assumed bounds were recalibrated deterministically to a verified "
                                                 "feasible box; no user-stated value changed.")
-                if auto_active:
-                    out = out.model_copy(update={"directive": d})
-                    if not blocks and _draft_signature(d) in passthrough_drafts:
-                        warnings.append("Your stated limits cannot all hold under the stated physics. They are kept exactly "
-                                        "as written so the engine can certify infeasibility; no limit was relaxed.")
-                    elif not blocks and (checked := analyses.get(_draft_signature(d))) is not None:
-                        warnings.extend(checked.warnings)
+                out = out.model_copy(update={"directive": d})
+                if not blocks and _draft_signature(d) in passthrough_drafts:
+                    warnings.append("Your stated limits cannot all hold under the stated physics. They are kept exactly "
+                                    "as written so the engine can certify infeasibility; no limit was relaxed.")
+                elif not blocks and (checked := analyses.get(_draft_signature(d))) is not None:
+                    warnings.extend(checked.warnings)
+                if revised_for_box and not auto_active:
+                    warnings.append("The first draft had no feasible design in its ranges, so the planner revised its own "
+                                    "assumptions. Your stated values are unchanged; review the rest before running.")
 
                 if blocks:
                     if auto_active:

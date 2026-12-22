@@ -21,7 +21,8 @@ from ..service.expression_preflight import (
 from ..service.lock import normalize_thousands
 from .box_feasibility import BoxModel, Frozen, build_box_model
 
-__all__ = ["Provenance", "classify_provenance", "lost_user_limits", "user_limit_clauses", "user_quantities"]
+__all__ = ["Provenance", "classify_provenance", "lost_user_limits", "moved_user_values", "user_limit_clauses",
+           "user_pins", "user_quantities"]
 
 _NUMBER = r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _UNIT = r"(?:°\s?[CF]|[A-Za-z%µμ°][A-Za-z0-9_/^*.\-%°]{0,14})"
@@ -286,6 +287,54 @@ def classify_provenance(cand: Any, user_text: str, parent: Mapping[str, Any] | N
         if symbol in model.definitions and str(eq.get("rhs", "")).replace(" ", "") == model.definitions[symbol][0].replace(" ", ""):
             laws.add(symbol)
     return Provenance(frozenset(constraints), frozenset(constants), frozenset(endpoints), frozenset(laws))
+
+
+def _constants_of(cand: Any) -> Iterable[Any]:
+    found = getattr(cand, "constants", None)
+    return found if found is not None else getattr(cand, "global_constants", ())
+
+
+def user_pins(cand: Any, user_text: str, parent: Mapping[str, Any] | None = None,
+              *, strict: bool = False) -> list[tuple[str, str, float]]:
+    """(kind, name, SI value) of constants and interval ends a later repair of this draft must not move.
+
+    `strict` pins any value whose number the user wrote at all, for drafts that translate the user's own specification."""
+    prov = classify_provenance(cand, user_text, parent)
+    quantities = user_quantities(user_text)
+    limits = [clause.quantity for clause in user_limit_clauses(user_text)]
+
+    def pin(value: float, unit: str, stated: bool) -> float | None:
+        si, dim = _si(value, unit)
+        if strict:
+            return si if stated or any(q.matches(si, dim) or _close(q.raw, value) for q in quantities) else None
+        # a number that is also a limit belongs to the limit guard; an assumed value may merely coincide with it
+        return si if stated and not any(q.matches(si, dim) for q in limits) else None
+
+    pins = []
+    for c in _constants_of(cand):
+        si = pin(float(c.value), c.unit_expr, c.name in prov.constants)
+        if si is not None:
+            pins.append(("constant", c.name, si))
+    for dv in cand.design_variables:
+        for end, value in (("lo", float(dv.lo)), ("hi", float(dv.hi))):
+            si = pin(value, dv.unit_expr, (dv.name, end) in prov.endpoints)
+            if si is not None:
+                pins.append((end, dv.name, si))
+    return pins
+
+
+def moved_user_values(pins: list[tuple[str, str, float]], cand: Any) -> list[str]:
+    """The pinned values this draft no longer carries (a renamed symbol keeps its value and is not reported)."""
+    constants = {c.name: _si(float(c.value), c.unit_expr)[0] for c in _constants_of(cand)}
+    ends = {(dv.name, end): _si(float(value), dv.unit_expr)[0]
+            for dv in cand.design_variables for end, value in (("lo", dv.lo), ("hi", dv.hi))}
+    everywhere = [*constants.values(), *ends.values()]
+    moved = []
+    for kind, name, si in pins:
+        own = constants.get(name) if kind == "constant" else ends.get((name, kind))
+        if not (_close(own, si) if own is not None else any(_close(value, si) for value in everywhere)):
+            moved.append(f"{name}{'' if kind == 'constant' else ' ' + kind} = {si:g}")
+    return moved
 
 
 def lost_user_limits(cand: Any, user_text: str, parent: Mapping[str, Any] | None = None,

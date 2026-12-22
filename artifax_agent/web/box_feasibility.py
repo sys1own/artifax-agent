@@ -26,7 +26,8 @@ from ..service.expression_preflight import (
     orchestration_rhs_symbols,
 )
 
-__all__ = ["BoxAnalysis", "BoxAnchor", "Frozen", "analyze_design_box", "build_box_model", "is_fundamental_constant"]
+__all__ = ["BoxAnalysis", "BoxAnchor", "Frozen", "analyze_design_box", "build_box_model", "coherent_si",
+           "is_fundamental_constant"]
 
 BUILTIN_VALUES = {"pi": math.pi, "e": math.e, "e_euler": math.e}
 INTERIOR_SAMPLES = 512
@@ -141,6 +142,49 @@ def _si_value(value: float, unit: str) -> float:
         return value * float(parsed.scale) + float(parsed.offset)
     except (UnitError, ValueError, TypeError, ZeroDivisionError):
         return value
+
+
+def coherent_si(cand: Any) -> bool:
+    """Every input is written in coherent SI, so the raw numbers can be put straight into the algebra."""
+    constants = getattr(cand, "global_constants", None)
+    if constants is None:
+        constants = getattr(cand, "constants", ())
+    for item in (*cand.design_variables, *constants):
+        unit = str(item.unit_expr).strip()
+        if unit in ("", "1"):
+            continue
+        try:
+            parsed = parse_unit(unit)
+            if parsed.scale != 1 or parsed.offset:
+                return False
+        except (UnitError, ValueError, TypeError):
+            return False
+    return True
+
+
+def _closed_only(model: BoxModel) -> BoxModel:
+    """Drop what cannot be evaluated here: a metric some component still has to produce is unknown, not infeasible."""
+    known = set(BUILTIN_VALUES) | set(model.constants) | {v.name for v in model.variables}
+    memo: dict[str, bool] = {}
+
+    def closed(symbol: str, stack: frozenset[str]) -> bool:
+        if symbol in known:
+            return True
+        if symbol in stack or symbol not in model.definitions:
+            return False
+        if symbol not in memo:
+            memo[symbol] = all(closed(dep, stack | {symbol})
+                               for dep in orchestration_rhs_symbols(model.definitions[symbol][0]))
+        return memo[symbol]
+
+    def usable(con: _Con) -> bool:
+        names = {con.metric}
+        if con.rhs_text is not None:
+            names |= set(orchestration_rhs_symbols(con.rhs_text))
+        return all(closed(name, frozenset()) for name in names)
+
+    return replace(model, constraints=[c for c in model.constraints if usable(c)],
+                   objectives=[o for o in model.objectives if closed(o, frozenset())])
 
 
 def build_box_model(cand: Any) -> BoxModel:
@@ -651,9 +695,14 @@ class BoxAnalysis:
     warnings: list[str] = field(default_factory=list)
 
 
-def analyze_design_box(cand: Any, *, frozen: Frozen = Frozen(), repairs: bool = True) -> BoxAnalysis:
-    """Feasibility of the candidate's closed box, with (when infeasible and `repairs`) the diagnosis and safe repairs."""
+def analyze_design_box(cand: Any, *, frozen: Frozen = Frozen(), repairs: bool = True,
+                       closed_only: bool = False) -> BoxAnalysis:
+    """Feasibility of the candidate's closed box, with (when infeasible and `repairs`) the diagnosis and safe repairs.
+
+    `closed_only` judges just the constraints that close over variables and constants; the rest is left to the engine."""
     model = build_box_model(cand)
+    if closed_only:
+        model = _closed_only(model)
     if not model.variables or not model.constraints:
         return BoxAnalysis(True, feasible_fraction=1.0)
     probe = _probe(model)

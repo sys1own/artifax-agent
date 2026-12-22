@@ -357,3 +357,93 @@ def test_suggested_anchor_never_turns_a_positive_quantity_negative() -> None:
     result = analyze_design_box(cand)
     assert not result.feasible and result.anchor is None
     assert "with every positive quantity kept positive" in result.report
+
+
+# ------------------------------------------------------------------------- direct plans (no Auto-fill button)
+DIRECT_PROMPT = ("Size a combustor and nozzle with R_c in [0.07, 0.2] m and A_e_ratio in [2, 8], inlet T_t_in = 400 K, "
+                 "keeping total temperature <= 1600 K. Maximize exit area and minimize the radius.")
+
+
+def _direct(tmp_path: Path, replies: list[dict[str, Any]], prompt: str = DIRECT_PROMPT):
+    seen: list[list[dict[str, str]]] = []
+    app = _app(tmp_path, [_reply(r) for r in replies], seen)
+    response = _post(app, {"mode": "draft", "draft": prompt})
+    assert response.status_code == 200, response.text
+    return response.json(), seen
+
+
+def _constant(body: dict[str, Any], name: str) -> float:
+    return next(c["value"] for c in body["proposal"]["task_spec_draft"]["global_constants"] if c["name"] == name)
+
+
+def test_direct_plan_with_an_infeasible_box_is_repaired_and_says_so(tmp_path: Path) -> None:
+    body, seen = _direct(tmp_path, [_combustor(), _combustor(GOOD_Q_ADD)])
+    assert body["kind"] == "directive" and body["proposal"]["ready"] is True, body
+    assert body["auto_completed"] is False and len(seen) == 2
+    feedback = seen[1][-1]["content"]
+    for needed in ("AUTO_MODEB_BOX_INFEASIBLE", "4154.34", "Suspect AI-assumed constant: q_add",
+                   "USER-STATED (binding", "T_t_in", "Keep every constraint of the draft",
+                   "Keep the draft's objectives, design variables and constraints"):
+        assert needed in feedback, needed
+    assert _constant(body, "q_add") == GOOD_Q_ADD and _constant(body, "T_t_in") == 400.0
+    assert any("revised its own assumptions" in w for w in body["proposal"]["warnings"])
+
+
+def test_direct_plan_that_stays_infeasible_becomes_a_question_not_a_ready_plan(tmp_path: Path) -> None:
+    body, seen = _direct(tmp_path, [_combustor()] * 4)
+    assert body["kind"] == "clarify" and body["proposal"] is None
+    assert 2 <= len(seen) <= 4
+    question, = body["questions"]
+    assert question["topic"] == "constraint"
+    assert question["question"].startswith("Which should change") and "T_t3 <= 1600 K" in question["question"]
+
+
+def test_direct_repair_may_not_move_a_user_constant_drop_a_limit_or_narrow_a_range(tmp_path: Path) -> None:
+    def cheat_constant() -> dict[str, Any]:
+        payload = _combustor(GOOD_Q_ADD)
+        payload["constants"][0]["value"] = 300.0                  # the user said T_t_in = 400 K
+        payload["directive_text"] = payload["directive_text"].replace("T_t_in = 400 K", "T_t_in = 300 K")
+        return payload
+
+    def cheat_limit() -> dict[str, Any]:
+        return _combustor(limit=4500.0)
+
+    def cheat_range() -> dict[str, Any]:
+        payload = _combustor(GOOD_Q_ADD)
+        payload["design_variables"][1] = {"name": "A_e_ratio", "unit_expr": "1", "lo": 2.0, "hi": 3.0}
+        payload["directive_text"] = payload["directive_text"].replace("in [2, 8]", "in [2, 3]")
+        return payload
+
+    for index, cheat in enumerate((cheat_constant(), cheat_limit(), cheat_range())):
+        body, seen = _direct(tmp_path / str(index), [_combustor(), cheat, _combustor(GOOD_Q_ADD)])
+        assert body["proposal"]["ready"] is True, body
+        assert len(seen) == 3, f"cheat {index} was accepted"
+        assert "the repair changed what the user stated" in seen[2][-1]["content"]
+        assert _constant(body, "T_t_in") == 400.0
+        assert body["proposal"]["task_spec_draft"]["constraints"][0]["threshold"] == 1600.0
+
+
+def test_auto_fill_repair_may_not_move_a_user_constant(tmp_path: Path) -> None:
+    moved = _combustor(GOOD_Q_ADD)
+    moved["constants"][0]["value"] = 300.0
+    moved["directive_text"] = moved["directive_text"].replace("T_t_in = 400 K", "T_t_in = 300 K")
+    body, seen = _plan(tmp_path, [_combustor(), moved, _combustor(GOOD_Q_ADD)],
+                       "Design a combustor with inlet T_t_in = 400 K keeping total temperature <= 1600 K, "
+                       "fill in any missing details.")
+    assert body["auto_completed"] is True, body["proposal"]["draft_errors"]
+    assert len(seen) == 3 and "T_t_in = 400" in seen[2][-1]["content"].split("changed what the user stated: ")[1][:80]
+    assert _constant(body, "T_t_in") == 400.0
+
+
+def test_direct_check_leaves_alone_what_it_cannot_evaluate(tmp_path: Path) -> None:
+    open_metric = _combustor()
+    open_metric["governing_equations"] = []                        # a component must produce T_t3
+    body, seen = _direct(tmp_path / "open", [open_metric])
+    assert body["proposal"]["ready"] is True and len(seen) == 1, body
+
+    millimetres = _combustor()
+    millimetres["design_variables"][0] = {"name": "R_c", "unit_expr": "mm", "lo": 70.0, "hi": 200.0}
+    millimetres["directive_text"] = millimetres["directive_text"].replace("in [0.07, 0.2] m", "in [70, 200] mm")
+    body, seen = _direct(tmp_path / "mm", [millimetres],
+                         DIRECT_PROMPT.replace("in [0.07, 0.2] m", "in [70, 200] mm"))
+    assert not any("AUTO_MODEB_BOX_INFEASIBLE" in m["content"] for call in seen for m in call[1:])
