@@ -419,8 +419,26 @@ def restore_untargeted(parent: Any, cand: Any, targets: Targets) -> tuple[Any, l
     return restored, list(dict.fromkeys(changes))
 
 
+def _used_names(cand: Any) -> set[str]:
+    texts = [e.rhs_expr for e in cand.governing_equations]
+    texts += [t for item in (*cand.objectives, *cand.constraints)
+              for t in (getattr(item, "definition_expr", None), getattr(item, "rhs_expr", None)) if t]
+    return {name for text in texts for name in re.findall(r"[A-Za-z_]\w*", str(text))}
+
+
 def inherit_unchanged(parent: Any, cand: Any) -> Any:
-    """Copy the parent's own entry, wording included, wherever the revision changed nothing but words."""
+    """Copy the parent's own entry, wording included, wherever the revision changed nothing but words. An added constant
+    nothing computes with, and a definition that only repeats the parent's law, are not changes either."""
+    known = {c.name for c in parent.global_constants}
+    used = _used_names(cand)
+    cand = cand.model_copy(update={"constants": [c for c in cand.constants if c.name in known or c.name in used]})
+    laws = {e.lhs_expr.strip(): expression_key(e.rhs_expr) for e in parent.governing_equations}
+    plain = {o.objective_id for o in parent.objectives if not o.definition_expr}
+    cand = cand.model_copy(update={"objectives": [
+        o.model_copy(update={"definition_expr": None})
+        if o.objective_id in plain and o.definition_expr
+        and laws.get(_short(o.metric_port)) == expression_key(o.definition_expr) else o
+        for o in cand.objectives]})
     worded = keep_parent_wording(parent, cand)
     update: dict[str, Any] = {"constants": list(worded.constants), "design_variables": list(worded.design_variables),
                               "objectives": list(worded.objectives), "constraints": list(worded.constraints),
@@ -497,8 +515,8 @@ def inherited_keys(parent: Any) -> set[str]:
 
 _ADD_RE = re.compile(
     r"\b(?:add\w*|includ\w+|introduc\w+|new|also|account\w*|model(?:l?ing)?|address\w*|budget\w*|gap|another|extra|"
-    r"additional|incorporat\w+|impos\w+|enforc\w+|requir\w+|consider\w*|limit\w*|constraint\w*|objective\w*|"
-    r"variable\w*|optimi[sz]\w+|minimi[sz]\w+|maximi[sz]\w+|fill\s+in|see\s+fit)\b", re.I)
+    r"additional|incorporat\w+|impos\w+|enforc\w+|requir\w+|consider\w*|optimi[sz]\w+|minimi[sz]\w+|"
+    r"maximi[sz]\w+|fill\s+in|see\s+fit)\b", re.I)
 
 
 def _clauses(statements: Sequence[str]) -> list[str]:
@@ -511,13 +529,15 @@ def wants_change(statements: Sequence[str]) -> bool:
 
 def unrequested_additions(parent: Any, child: Any, statements: Sequence[str],
                           answered: Iterable[tuple[str, str]] = ()) -> list[str]:
-    """New limits, objectives or design variables although neither the follow-up nor an answer asked for anything new."""
+    """New limits, objectives, variables, constants or laws although neither the follow-up nor an answer asked for
+    anything new."""
     asked = [c for c in _clauses(statements) if not _PINNED_RE.search(c)]
     asked += [f"{q} {a}" for q, a in answered]
     if any(_ADD_RE.search(c) or _REPURPOSE_RE.search(c) for c in asked):
         return []
     return [line for line in parent_diff(parent, child)
-            if line.startswith(("added constraint", "added objective", "added design variable"))]
+            if line.startswith(("added constraint", "added objective", "added design variable", "added constant",
+                                "added law"))]
 
 
 def sealed_parent(task_spec: Mapping[str, Any]) -> tuple[Any, str]:

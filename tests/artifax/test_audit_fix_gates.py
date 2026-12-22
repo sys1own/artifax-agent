@@ -14,6 +14,7 @@ from artifax_agent.service.lock import draft_to_task_spec
 from artifax_agent.service.revision import changes_vs_parent, keep_parent_wording
 from artifax_agent.web.log_projector import sanitize_log_text
 from artifax_agent.web.provenance import lost_user_limits
+from artifax_agent.web.revision_scope import _Draft, inherit_unchanged, unrequested_additions
 
 
 def _draft(**overrides: Any) -> TaskSpecDraft:
@@ -131,6 +132,23 @@ def test_a_revision_keeps_parent_wording_so_the_diff_is_one_field() -> None:
         "design_variables": (parent.design_variables[0].model_copy(update={"lo": 0.01}),)})
     kept = keep_parent_wording(parent, child)
     assert [(c["kind"], c["fields"]) for c in changes_vs_parent(parent, kept)] == [("design_variable", ["lo"])]
+
+
+def test_a_revision_drops_unused_constants_and_asks_about_used_ones() -> None:
+    parent = _draft(constraints=[DEPENDENT], global_constants=SLOPE, governing_equations=[
+        {"equation_id": "balance", "lhs_expr": "T_tot", "rhs_expr": "T_set + dT_dd*d_t", "unit_expr": "K"}])
+    extra = parent.global_constants[0].model_copy(update={"name": "a_ref", "value": 0.3333})
+    child = parent.model_copy(update={"global_constants": (*parent.global_constants, extra)})
+    cand = _Draft(child)
+    assert [c.name for c in inherit_unchanged(parent, cand).constants] == [c.name for c in parent.global_constants]
+
+    law = parent.governing_equations[0]
+    used = law.model_copy(update={"rhs_expr": f"{law.rhs_expr} + a_ref"})
+    child = child.model_copy(update={"governing_equations": (used, *parent.governing_equations[1:])})
+    assert "a_ref" in [c.name for c in inherit_unchanged(parent, _Draft(child)).constants]
+    assert any(line.startswith("added constant a_ref") for line in
+               unrequested_additions(parent, child, ["relax the temperature limit constraint to 1700 K"]))
+    assert unrequested_additions(parent, child, ["add a reference offset to the balance"]) == []
 
 
 def test_a_unit_spelled_differently_is_not_a_change() -> None:
