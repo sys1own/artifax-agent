@@ -1076,7 +1076,7 @@
     var symbols = laws.map(function (law) { return String(law).split(' = ')[0]; });
     var box = document.createElement('div');
     box.className = 'assumed-core assumed-laws-notice';
-    box.textContent = 'Certified conditional on ' + symbols.length + ' AI-assumed governing law' +
+    box.textContent = 'Formal certification holds only conditional on ' + symbols.length + ' AI-assumed governing law' +
       (symbols.length === 1 ? '' : 's') + ' (' + symbols.join(', ') + '), not on laws you stated.';
     rec.card.insertBefore(box, rec.logEl);
   }
@@ -1433,8 +1433,8 @@
     });
     box.appendChild(ul);
     appendNote(box, 'muted-note physics-audit-status', prop.physics_audit === 'passed'
-      ? 'Verified by independent physics check (a model review, not a proof).'
-      : 'Not checked by an independent physics review.');
+      ? 'AI-reviewed (not formally proved — inspect assumed laws before running)'
+      : 'Not AI-reviewed and not formally proved: inspect assumed laws before running');
     card.appendChild(box);
   }
 
@@ -1603,6 +1603,8 @@
   function autoFailureText(resp, err) {
     if (err) return err.message || String(err);
     var prop = resp && resp.proposal;
+    // a failed Auto-fill says why and what to do; the validator output stays in the API response for operators
+    if (prop && prop.failure_guidance) return prop.failure_guidance;
     var bits = [];
     if (prop && prop.draft_errors && prop.draft_errors.length) bits.push(prop.draft_errors.join('\n\n'));
     if (!bits.length && prop && prop.warnings && prop.warnings.length) bits.push(prop.warnings.join(' | '));
@@ -1867,7 +1869,7 @@
           (prop.profile_rationale ? ' (' + prop.profile_rationale + ')' : ''));
       }
 
-      if (prop.warnings && prop.warnings.length) {
+      if (prop.warnings && prop.warnings.length && !prop.failure_guidance) {
         var w = document.createElement('div');
         w.className = 'muted-note';
         w.textContent = 'Warnings: ' + prop.warnings.join(' | ');
@@ -1897,7 +1899,11 @@
       if (prop.needs_confirmation) runBtn.textContent = 'Confirm changes and run';
       if (needsReview) runBtn.textContent = 'Approve Assumptions & Run';
       var hardErrs = (prop.draft_errors || []);
-      if (!prop.task_spec_draft && hardErrs.length) {
+      if (!prop.task_spec_draft && prop.failure_guidance) {
+        runBtn.disabled = true;
+        runBtn.title = 'Run disabled: no draft passed the checks';
+        appendNote(card, 'muted-note run-disabled-note', runBtn.title);
+      } else if (!prop.task_spec_draft && hardErrs.length) {
         // P2-2: no valid executable draft and hard lint errors: refuse a blind prose run until repaired or confirmed
         runBtn.disabled = true;
         runBtn.title = 'The proposed TaskSpecDraft failed validation: ' + diagnosticHeadline(hardErrs[0]);

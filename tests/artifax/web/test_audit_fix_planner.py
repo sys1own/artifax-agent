@@ -362,3 +362,19 @@ def test_the_web_probe_requests_add_nothing_to_the_project(web_cfg, client, cert
     assert client.get(f"/api/v1/projects/{certified_project}/pareto").status_code == 200      # bare /probe
     assert client.post(f"/api/v1/projects/{certified_project}/simulate", json={"point": {"d_1": 0.1}}).status_code == 200
     assert _tree(ws) == before, sorted(set(_tree(ws)) ^ set(before))
+
+
+@pytest.mark.parametrize("extra", [["--point", "d_1=0.05"], ["--optimize"]])
+def test_cli_simulate_leaves_a_completed_workspace_byte_for_byte_untouched(
+        tmp_path: Path, sim_target_dir: Path, capsys: pytest.CaptureFixture[str], extra: list[str]) -> None:
+    from artifax_agent import cli
+
+    ws = seed_workspace(tmp_path / "certified")
+    before = _tree(ws)
+    for _run in range(2):
+        assert cli.main(["simulate", "-w", str(ws), "--cargo-target-dir", str(sim_target_dir), *extra]) == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["model_blake3"] and out["result"]
+        assert _tree(ws) == before, sorted(set(_tree(ws)) ^ set(before))
+    assert audit_workspace(ws)["passed"] is True
+

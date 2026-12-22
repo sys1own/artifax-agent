@@ -40,6 +40,8 @@ from .service.readonly import (
     emit_sim_files,
     latest_run as _latest_run,
     open_db as _open_db,
+    probe_build_dir,
+    reading as _reading,
     status_doc,
 )
 
@@ -269,11 +271,8 @@ def cmd_simulate(args: argparse.Namespace) -> int:
     from .sim.cargo_driver import build_simulator, run_simulator
 
     ws = _ws(args)
-    db = _open_db(ws, read_only=True)
-    try:
+    with _reading(ws) as db:               # nothing is added to the workspace, not even SQLite side files
         ir = _active_ir(db, _latest_run(db))
-    finally:
-        db.close()
     point = {d.name: 0.5 * (d.lo + d.hi) for d in ir.design_variables}
     for raw_kv in args.point or ():
         for kv in (item.strip() for item in raw_kv.split(",") if item.strip()):
@@ -285,7 +284,8 @@ def cmd_simulate(args: argparse.Namespace) -> int:
             except ValueError as exc:
                 raise ConfigError("BAD_POINT_VALUE", kv) from exc
     target = Path(args.cargo_target_dir).resolve() if args.cargo_target_dir else None
-    binary = build_simulator(ir, ws / ART / "sim_workspace" / "cli", target_dir=target).binary
+    # built from the active model in a private cache outside the workspace; an unchanged build is reused
+    binary = build_simulator(ir, probe_build_dir(ws, ir.model_blake3), target_dir=target).binary
     if args.optimize:
         res = run_simulator(binary, {"cmd": "optimize", "seed": args.seed, "population": 32, "generations": 25})
     else:

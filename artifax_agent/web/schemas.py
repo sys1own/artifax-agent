@@ -231,6 +231,7 @@ class DirectiveProposal(StrictModel):
     assumptions: list[str] = Field(default_factory=list, max_length=8)
     warnings: list[str] = Field(default_factory=list, max_length=8)
     draft_errors: list[str] = Field(default_factory=list, max_length=4)  # hard lock errors: no executable draft
+    failure_guidance: str = Field(default="", max_length=600)   # what the user reads when Auto-fill fails closed
     refines_project_id: str | None = None
     changes_vs_parent: list[str] = Field(default_factory=list, max_length=12)
     assumed_laws: list[str] = Field(default_factory=list, max_length=8)    # governing laws the AI chose

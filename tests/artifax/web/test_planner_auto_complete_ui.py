@@ -447,6 +447,42 @@ def test_long_failure_diagnostic_is_shown_whole_in_a_scrollable_block(tmp_path: 
         thread.join(timeout=5.0)
 
 
+@pytest.mark.browser
+def test_a_failed_auto_fill_shows_guidance_and_no_validator_output(tmp_path: Path) -> None:
+    guidance = ("Auto-fill launched nothing: an assumed balance is written but never enforced. "
+                "State the governing equations yourself, or narrow the physical scope.")
+    server, thread, base_url = _server(tmp_path)
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(**_launch_kwargs())
+            page = browser.new_context(viewport={"width": 900, "height": 750}).new_page()
+            _install_common_guards(page, base_url, console_errors, page_errors, [])
+
+            def _planner(route):
+                payload = _clarify_response()
+                if (route.request.post_data_json or {}).get("auto_complete"):
+                    payload = _auto_response(ready=False)
+                    payload["message_md"] = guidance
+                    payload["proposal"]["failure_guidance"] = guidance
+                    payload["proposal"]["draft_errors"] = ["AUTO_MODEB_UNENFORCED_BALANCE: q_bal = q_in - q_out"]
+                route.fulfill(status=200, content_type="application/json", body=json.dumps(payload))
+
+            page.route("**/api/v1/planner/plan", _planner)
+            _start_clarification(page, base_url)
+            page.click(".auto-fill-btn")
+            notice = page.locator(".clarify-notice:not([hidden])")
+            playwright_sync.expect(notice).to_have_text(guidance, timeout=8000)
+            playwright_sync.expect(page.locator("body")).not_to_contain_text("AUTO_MODEB")
+            assert page.locator(".run-card").count() == 0
+            assert console_errors == [] and page_errors == []
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5.0)
+
+
 # ---------------------------------------------------------------- approval gate for AI-assumed governing laws
 REVIEW_LAWS = ["usable = length*width*depth  [m^3]", "mass = rho*length*width*depth  [kg]"]
 
@@ -494,7 +530,9 @@ def test_assumed_laws_stop_at_a_review_card_and_launch_only_on_approval(tmp_path
             playwright_sync.expect(review).to_contain_text("review before launch")
             for law in REVIEW_LAWS:
                 playwright_sync.expect(review).to_contain_text(law)
-            playwright_sync.expect(review).to_contain_text("Verified by independent physics check")
+            playwright_sync.expect(review).to_contain_text(
+                "AI-reviewed (not formally proved \u2014 inspect assumed laws before running)")
+            playwright_sync.expect(review).not_to_contain_text("Verified")
             card = page.locator(".planner-card", has=review)
             playwright_sync.expect(card.locator(".auto-pill")).to_have_text("AI-completed")
             playwright_sync.expect(card.locator("details.assumed-defaults summary")).to_contain_text("Assumed defaults (3)")

@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from pathlib import Path
 from typing import Any
 
+import pytest
 from hypo_verify.config import Tier
 
 from artifax_agent.web.config import WebConfig
 from artifax_agent.web.physics_stage import states_equations
+from artifax_agent.web.planner import failure_guidance
 from artifax_agent.web.server import create_app
 
 from .conftest import PRICING_FIXTURE
@@ -180,7 +183,9 @@ def test_a_law_the_review_keeps_rejecting_is_never_accepted(tmp_path: Path) -> N
     assert stages.stages_called().count("audit") == 3, "the first review and two repair passes"
     assert body["auto_completed"] is False and body["proposal"]["ready"] is False
     assert any("PHYSICALLY_INVALID_LAW" in e for e in body["proposal"]["draft_errors"])
-    assert "failed an independent physics check" in body["message_md"] and "M_e" in body["message_md"]
+    assert body["message_md"] == body["proposal"]["failure_guidance"]
+    assert body["message_md"] == ("Auto-fill launched nothing: an AI review rejected a law it had assumed for M_e. "
+                                  "State the governing equations yourself, or narrow the physical scope.")
     assert {s for _, s in _ledger(tmp_path)} == {"COMMITTED"}
 
 
@@ -196,3 +201,30 @@ def test_a_minor_remark_does_not_reject_a_simplified_model(tmp_path: Path) -> No
                                                       "reason": "a real-gas model would be more accurate"}]})
     body = _plan(tmp_path, _Stages([_reply(_nozzle(FIXED))], reviews=[minor]))
     assert body["proposal"]["ready"] is True and body["proposal"]["physics_audit"] == "passed"
+
+
+@pytest.mark.parametrize("code,detail,why", [
+    ("AUTO_MODEB_ALGEBRA_INCOMPATIBLE", "dimensional power requires an exact rational exponent", "cannot express"),
+    ("AUTO_MODEB_BOX_INFEASIBLE", "AUTO_MODEB_BOX_INFEASIBLE: T = 2816 > 1600", "no design in the drafted ranges"),
+    ("AUTO_MODEB_CONSTANT_OBJECTIVE", "I_sp does not depend on any design variable", "an objective does not change"),
+    ("L1_UNIT_DIMENSION_MISMATCH", "", "units that do not check out"),
+    ("PLANNER_DRAFT_INVALID", "something new", "failed the engine's checks")])
+def test_failure_guidance_says_why_in_plain_words_and_what_to_do(code: str, detail: str, why: str) -> None:
+    text = failure_guidance(code, detail)
+    assert why in text and "state the governing equations yourself" in text.lower()
+    assert text.startswith("Auto-fill launched nothing: ") and len(text) <= 240 and "\n" not in text
+    assert code not in text and "AUTO_" not in text and "2816" not in text
+
+
+def test_planner_attempts_are_traced_at_debug_level_without_their_content(tmp_path: Path,
+                                                                          caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger="artifax_agent.web.planner")
+    _plan(tmp_path, _Stages([_reply(_nozzle("A_e_ratio"))], reviews=[REJECT]))
+    records = [r for r in caplog.records if r.name == "artifax_agent.web.planner"]
+    lines = [r.getMessage() for r in records]
+    assert records and {r.levelno for r in records} == {logging.DEBUG}
+    assert "planner attempt: stage=derivation outcome=ok" in lines
+    assert "planner attempt: stage=preflight outcome=ok" in lines
+    assert "planner attempt: stage=law_review outcome=PHYSICALLY_INVALID_LAW" in lines
+    assert not any("nozzle" in line or "A_e_ratio" in line or "area ratio" in line for line in lines)
+

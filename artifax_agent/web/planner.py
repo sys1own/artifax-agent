@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping
+from typing import Any, Callable, Literal, Mapping, Sequence
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -899,6 +900,48 @@ def _user_statement_text(req: PlannerRequest) -> str:
     return "\n".join(dict.fromkeys(filter(None, parts)))
 
 
+_log = logging.getLogger(__name__)
+
+
+def _trace(stage: str, codes: Sequence[str] = ()) -> None:
+    """Debug-level record of one planner attempt: the stage and fixed rejection codes, never drafts or provider text."""
+    _log.debug("planner attempt: stage=%s outcome=%s", stage, ",".join(dict.fromkeys(codes)) or "ok")
+
+
+_FAILURE_REASONS = (      # (code fragments, why in plain words); the first match wins
+    (("PHYSICALLY_INVALID_LAW",), "an AI review rejected a law it had assumed"),
+    (("PHYSICS_AUDIT_UNAVAILABLE",), "the laws the AI assumed could not be reviewed"),
+    (("REPAIR_FAILED",), "the planner's repair call failed"),
+    (("USER_CONSTRAINT_LOST",), "the draft did not keep one of your stated limits or equations"),
+    (("IMPLICIT", "TRANSCENDENTAL", "PIECEWISE", "ALGEBRA_INCOMPATIBLE"),
+     "the physics needs a relation that an AI-invented model cannot express"),
+    (("UNENFORCED_BALANCE",), "an assumed balance is written but never enforced"),
+    (("CONSTANT_OBJECTIVE",), "an objective does not change with any design variable"),
+    (("INDEPENDENT_OF_DESIGN",), "a limit does not depend on any design variable"),
+    (("NONPHYSICAL",), "an assumed law gives a physically impossible value"),
+    (("INFEASIBLE",), "no design in the drafted ranges meets every limit"),
+    (("DIMENSION", "UNIT"), "a drafted law has units that do not check out"),
+    (("SYMBOL", "UNBACKED"), "a drafted formula uses a quantity that is never defined"),
+)
+
+
+def failure_guidance(code: str, detail: str = "", subject: str = "") -> str:
+    """One short, actionable message for a failed Auto-fill: why nothing launched and what to do. No validator output."""
+    first = detail.split("\n", 1)[0].upper()
+    reason = "the drafted model failed the engine's checks"
+    for haystack in (code.upper(), first):     # the code decides; its text only when the code names no cause
+        hit = next((why for keys, why in _FAILURE_REASONS if any(k in haystack for k in keys)), None)
+        if hit:
+            reason = hit
+            break
+    if subject and reason.startswith("an AI review"):
+        reason += f" for {subject}"
+    advice = ("Retry, or state the governing equations yourself."
+              if "UNAVAILABLE" in code or "REPAIR_FAILED" in code else
+              "State the governing equations yourself, or narrow the physical scope.")
+    return f"Auto-fill launched nothing: {reason}. {advice}"
+
+
 def _clip_words(text: str, limit: int) -> str:
     """Shorten at a word boundary (never mid-identifier or mid-number)."""
     if len(text) <= limit:
@@ -1768,6 +1811,7 @@ class PlannerService:
                     max_symbol=engine.max_symbol_length, previous=previous, problem=problem), DERIVE_MAX_TOKENS)
                 if found:
                     model_text = found[:12_000]
+                _trace("derivation", () if found else ("UNAVAILABLE",))
                 return found[:12_000]
 
             def _finish(kind: str, message: str, questions: list[ClarifyingQuestion],
@@ -1821,13 +1865,15 @@ class PlannerService:
                                  for c in cand.constraints],
                     locked_constants=[ConstantView(name=c.name, value=c.value, unit=c.unit_expr) for c in constants])
 
-            def _auto_failure_proposal(cand: PlannerDirectiveLLM, errors: list[str]) -> DirectiveProposal:
+            def _auto_failure_proposal(cand: PlannerDirectiveLLM, errors: list[str],
+                                       guidance: str) -> DirectiveProposal:
                 contract = get_engine_contract()
                 bfit = estimate_budget_fit(
                     preset=req.budget_preset, limits=limits, config=self.config, preflight=self.preflight,
                     n_subsystems=len(cand.subsystems), n_design_variables=len(cand.design_variables), parent_ws=parent_ws)
                 return DirectiveProposal(
                     directive_text=clean_prompt_text(cand.directive_text)[:3300], summary=_summary_for(cand),
+                    failure_guidance=guidance,
                     task_spec_draft=None, recommended_physics_profile=(
                         req.physics_profile if req.physics_profile != "standard" else cand.recommended_physics_profile),
                     profile_rationale=cand.profile_rationale[:300], assumptions=list(cand.assumptions)[:8],
@@ -1843,7 +1889,7 @@ class PlannerService:
                         for e in errors[:8]],
                     handoff=None)
 
-            def _auto_diagnostic_failure_proposal(errors: list[str]) -> DirectiveProposal:
+            def _auto_diagnostic_failure_proposal(errors: list[str], guidance: str) -> DirectiveProposal:
                 contract = get_engine_contract()
                 bfit = estimate_budget_fit(
                     preset=req.budget_preset, limits=limits, config=self.config, preflight=self.preflight,
@@ -1857,6 +1903,7 @@ class PlannerService:
                     task_spec_draft=None, recommended_physics_profile=req.physics_profile,
                     profile_rationale="No runnable physics profile recommendation because completion failed.",
                     assumptions=[], warnings=["AUTO_COMPLETE_FAILED: no executable draft is available; do not launch this plan."],
+                    failure_guidance=guidance,
                     draft_errors=[_clip_words(redact_secrets(e), MAX_DIAGNOSTIC_CHARS) for e in errors[:4]],
                     refines_project_id=req.tagged_project_id,
                     changes_vs_parent=[], budget_fit=bfit, ready=False, preflight_digest=None,
@@ -1955,10 +2002,12 @@ class PlannerService:
                 try:
                     return _call(msgs)
                 except _SchemaRepair as bad:
+                    _trace("projection", ["SCHEMA_REPAIR"])
                     try:
                         return _call(msgs + [{"role": "user", "content": f"Your previous JSON failed {bad.reason}:\n"
                                               + bad.summary + "\nReturn the corrected JSON object only."}])
                     except _SchemaRepair as bad2:
+                        _trace("projection", ["PLANNER_BAD_OUTPUT"])
                         raise ConfigError("PLANNER_BAD_OUTPUT", f"planner output failed {bad2.reason}: "
                                           + bad2.summary[:160]) from bad2
 
@@ -1969,6 +2018,7 @@ class PlannerService:
             out = _call_repairing(messages)
             if auto_active:
                 auto_errors = _auto_structural_errors(out)
+                _trace("projection", [e.split(":", 1)[0] for e in auto_errors])
                 while auto_errors and auto_repairs_used < 2:
                     auto_repairs_used += 1
                     repair_msgs = messages + [
@@ -1984,12 +2034,12 @@ class PlannerService:
                         break
                     auto_errors = _auto_structural_errors(out)
                 if auto_errors:
-                    failure_proposal = (_auto_failure_proposal(out.directive, auto_errors) if out.directive is not None
-                                        else _auto_diagnostic_failure_proposal(auto_errors))
+                    guidance = failure_guidance(auto_errors[0].split(":", 1)[0], auto_errors[0])
+                    failure_proposal = (_auto_failure_proposal(out.directive, auto_errors, guidance)
+                                        if out.directive is not None
+                                        else _auto_diagnostic_failure_proposal(auto_errors, guidance))
                     return _finish(
-                        "directive" if out.directive is not None else "refusal",
-                        "Auto-fill could not produce an executable engineering plan. The deterministic validator rejected the "
-                        "completed draft; inspect draft_errors, edit the goal, or answer the missing details explicitly.",
+                        "directive" if out.directive is not None else "refusal", guidance,
                         [], failure_proposal,
                         assumed_defaults=list(out.directive.assumptions)[:8] if out.directive is not None else [],
                         auto_completed=False)
@@ -2151,6 +2201,12 @@ class PlannerService:
 
                 def _evaluate(cand: PlannerDirectiveLLM, *, trim: bool = False, render_from_draft: bool = False,
                               passthrough: bool = False) -> tuple[Any, str, list[Finding]]:
+                    result = _preflight(cand, trim=trim, render_from_draft=render_from_draft, passthrough=passthrough)
+                    _trace("preflight", [f.code for f in result[2]])
+                    return result
+
+                def _preflight(cand: PlannerDirectiveLLM, *, trim: bool, render_from_draft: bool,
+                               passthrough: bool) -> tuple[Any, str, list[Finding]]:
                     """Engine preflight S0-S10 of one candidate. Runs for EVERY directive (not only delegated / draft requests)."""
                     text = _text_for(cand)
                     early = (_open_ended_errors(cand, strict_compact=auto_active, is_revision=is_revision, parent=sealed,
@@ -2300,6 +2356,7 @@ class PlannerService:
                         + [_plain_limit(c) for c in spec.constraints],
                         points=operating_points(spec)), AUDIT_MAX_TOKENS)
                     if not prose:
+                        _trace("law_review", ["UNAVAILABLE"])
                         return None
                     for _attempt in range(2):
                         res = call_structured_llm(
@@ -2316,12 +2373,15 @@ class PlannerService:
                             except ValidationError:
                                 continue
                             mine = {s for s, text in laws.items() if text not in review} | set(found.constants)
-                            return rejected_findings(verdict, mine)
+                            refused = rejected_findings(verdict, mine)
+                            _trace("law_review", ["PHYSICALLY_INVALID_LAW"] if refused else ())
+                            return refused
+                    _trace("law_review", ["UNAVAILABLE"])
                     return None
 
                 def _audit_repair(cand: PlannerDirectiveLLM, rejected: list[PhysicsAuditFinding]):
                     """Derive and project again after a rejected review; None when no draft passes the preflight."""
-                    problem = ("PHYSICALLY_INVALID_LAW: an independent physics review rejected these assumed laws:\n"
+                    problem = ("PHYSICALLY_INVALID_LAW: an AI review rejected these assumed laws:\n"
                                + findings_text(rejected))
                     revised = _derive(previous=model_text or _clip_words(_draft_signature(cand), 4000), problem=problem,
                                       reviewed=True)
@@ -2529,8 +2589,8 @@ class PlannerService:
                     if rejected_laws is None:
                         blocks = [Finding(
                             code="PHYSICS_AUDIT_UNAVAILABLE", severity="BLOCK", stage="S0", auto_fix="ASK_USER",
-                            message="the independent physics review of the assumed laws could not be completed",
-                            question="I could not complete the independent physics check of the laws I assumed. Retry, "
+                            message="the AI review of the assumed laws could not be completed",
+                            question="I could not complete the AI review of the laws I assumed. Retry, "
                                      "or state the governing relations yourself.",
                             detail="PHYSICS_AUDIT_UNAVAILABLE: the assumed laws were not reviewed, so the draft is not "
                                    "accepted: " + "; ".join(review_laws[:8]))]
@@ -2544,10 +2604,11 @@ class PlannerService:
                         why = f"{first.law_symbol or 'model'}: {first.reason}"
                         blocks = [Finding(
                             code="PHYSICALLY_INVALID_LAW", severity="BLOCK", stage="S0", auto_fix="ASK_USER",
-                            message=_clip_words("an assumed law failed the independent physics review: " + why, 230),
-                            question=_clip_words("A law I assumed failed an independent physics check (" + why, 240)
+                            offenders=tuple(dict.fromkeys(f.law_symbol for f in rejected_laws[:3] if f.law_symbol)),
+                            message=_clip_words("an assumed law failed the AI review: " + why, 230),
+                            question=_clip_words("A law I assumed failed the AI review (" + why, 240)
                                      + "). Which relation should be used?",
-                            detail="PHYSICALLY_INVALID_LAW: rejected by the independent physics review:\n"
+                            detail="PHYSICALLY_INVALID_LAW: rejected by the AI review:\n"
                                    + findings_text(rejected_laws))]
                         break
                     d, run, text_now = fixed
@@ -2572,12 +2633,11 @@ class PlannerService:
                 if blocks:
                     if auto_active:
                         errors = [f.detail or f"{f.code}: {f.message}" for f in blocks[:4]]
-                        failure_proposal = _auto_failure_proposal(d, errors)
+                        guidance = failure_guidance(blocks[0].code, blocks[0].detail or blocks[0].message,
+                                                    ", ".join(blocks[0].offenders))
+                        failure_proposal = _auto_failure_proposal(d, errors, guidance)
                         return _finish(
-                            "directive",
-                            "Auto-fill could not produce an executable engineering plan after bounded repair. The deterministic "
-                            "validator still rejects the draft; inspect draft_errors, edit the goal, or answer the missing details "
-                            "explicitly.\n\n" + _clip_words(blocks[0].question or _plain_question(blocks[0]), 600),
+                            "directive", guidance,
                             [], failure_proposal, assumed_defaults=list(d.assumptions)[:8], auto_completed=False)
                     # never ship an unchecked "ready" directive: ask the user the targeted question instead
                     qs: list[ClarifyingQuestion] = []
@@ -2676,12 +2736,15 @@ class PlannerService:
                     calls = u.committed_count + u.pending_count + u.crash_charged_count
                 except Exception:  # noqa: BLE001 - the failure response itself must remain available
                     day_spent, calls = 0.0, 0
+                stopped = ("Auto-fill stopped before producing a runnable plan because the planner daily budget is exhausted. "
+                           "Raise the planner daily cap or retry after the UTC budget reset.")
+                _trace("budget", ["PLANNER_BUDGET_EXHAUSTED"])
                 return PlannerResponse(
                     kind="refusal",
-                    message_md=("Auto-fill stopped before producing a runnable plan because the planner daily budget is exhausted. "
-                                "Raise the planner daily cap or retry after the UTC budget reset."),
+                    message_md=stopped,
                     questions=[], proposal=_auto_diagnostic_failure_proposal([
-                        "PLANNER_BUDGET_EXHAUSTED: the planner daily UTC budget cap was reached before a validated draft could be produced."]),
+                        "PLANNER_BUDGET_EXHAUSTED: the planner daily UTC budget cap was reached before a validated draft could be produced."],
+                        stopped),
                     usage=PlannerUsage(input_tokens=total_in, output_tokens=total_out, cost_usd=0.0,
                                        day_spent_usd=day_spent, day_cap_usd=self.config.planner_max_cost_usd,
                                        calls_today=calls),

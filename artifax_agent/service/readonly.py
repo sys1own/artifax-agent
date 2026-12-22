@@ -20,7 +20,9 @@ __all__ = [
     "status_doc",
     "audit_workspace",
     "pareto_doc",
+    "probe_build_dir",
     "probe_point",
+    "reading",
     "emit_sim_files",
     "find_built_simulator",
 ]
@@ -39,7 +41,7 @@ def open_db(ws: Path, *, read_only: bool) -> Any:
 
 
 @contextlib.contextmanager
-def _reading(ws: Path) -> Iterator[Any]:
+def reading(ws: Path) -> Iterator[Any]:
     """A database view that adds nothing to the workspace. Merely opening a settled WAL database creates `-wal`/`-shm`
     files beside it, so when no unwritten log exists (nothing is writing) a private copy is read instead."""
     from ..storage.state_db import StateDB
@@ -271,7 +273,7 @@ def pareto_doc(ws: Path) -> dict[str, Any]:
     """Read-only stored Pareto front + design-variable/objective metadata."""
     from ..schemas.task_spec import TaskSpec
 
-    with _reading(ws) as db:
+    with reading(ws) as db:
         row = latest_run(db)
         task = None
         try:
@@ -356,8 +358,8 @@ def _built_binary(*build_dirs: Path) -> Path | None:
     return None
 
 
-def _probe_build_dir(ws: Path, model_blake3: str) -> Path:
-    """Where `probe` compiles a missing simulator: a private cache in the OS temp directory, never inside the workspace
+def probe_build_dir(ws: Path, model_blake3: str) -> Path:
+    """Where `probe` and `simulate` compile a missing simulator: a private cache in the OS temp directory, never inside the workspace
     (a certified project's file tree stays byte-for-byte what was certified)."""
     getuid = getattr(os, "getuid", None)
     base = Path(tempfile.gettempdir()) / f"artifax-probe-{getuid() if getuid else 'user'}"
@@ -383,7 +385,7 @@ def probe_point(
     from ..sim.cargo_driver import build_simulator, run_simulator
 
     started = time.monotonic()
-    with _reading(ws) as db:
+    with reading(ws) as db:
         row = latest_run(db)
         task = TaskSpec.model_validate_json(row["task_spec_json"])
         ir = active_ir(db, row)
@@ -407,7 +409,7 @@ def probe_point(
 
     binary = find_built_simulator(ws)
     if binary is None:
-        cache = _probe_build_dir(ws, ir.model_blake3)
+        cache = probe_build_dir(ws, ir.model_blake3)
         if allow_build:
             binary = build_simulator(ir, cache, target_dir=cargo_target_dir).binary     # reuses an unchanged build
         else:
