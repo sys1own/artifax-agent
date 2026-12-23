@@ -158,11 +158,22 @@ def _flexible_caps(a_tokens: int, sizes: Mapping[str, int]) -> dict[str, int]:
     return caps
 
 
+REUSE_HEAD = "Reusable certified outputs"
+
+
 def block_b(ir: SystemModelIR | None, front: Sequence[Mapping[str, Any]]) -> str:
     lines = ["# B. Active certified system model"]
     if ir is None or not ir.components:
         return "\n".join(lines + ["(no certified components yet)"])
     lines.append(f"Snapshot {ir.snapshot_seq}, digest {ir.model_blake3[:16]}.")
+    for c in ir.components:
+        ports = []
+        for p in c.ports:
+            if p.role in (SlotRole.INPUT_PORT, SlotRole.OUTPUT_PORT):
+                box = f" [{p.domain_lo:.6g}, {p.domain_hi:.6g}]" if p.domain_lo is not None and p.domain_hi is not None else ""
+                ports.append(f"{'in' if p.role == SlotRole.INPUT_PORT else 'out'} {p.name} {p.unit_expr}{box}")
+        lines.append(f"- {c.component_id} ({c.subsystem_tag}, tier {int(c.fidelity_tier)}, {c.program_kind.value}): "
+                     + "; ".join(ports))
     reuse: list[str] = []
     ranges = certified_output_ranges(ir)
     for c in ir.components:
@@ -177,23 +188,26 @@ def block_b(ir: SystemModelIR | None, front: Sequence[Mapping[str, Any]]) -> str
                     box = ""
                 reuse.append(f"{p.name} {p.unit_expr}{box} (from {c.component_id})")
     if reuse:
-        lines.append("Reusable certified outputs: take these as INPUT ports of the next law, by exact name, unit and box, and "
+        lines.append(REUSE_HEAD + ": take these as INPUT ports of the next law, by exact name, unit and box, and "
                      "compose downstream; never re-derive an already certified quantity from the design variables: "
                      + "; ".join(reuse[:20]) + (f"; +{len(reuse) - 20} more" if len(reuse) > 20 else ""))
-    for c in ir.components:
-        ports = []
-        for p in c.ports:
-            if p.role in (SlotRole.INPUT_PORT, SlotRole.OUTPUT_PORT):
-                box = f" [{p.domain_lo:.6g}, {p.domain_hi:.6g}]" if p.domain_lo is not None and p.domain_hi is not None else ""
-                ports.append(f"{'in' if p.role == SlotRole.INPUT_PORT else 'out'} {p.name} {p.unit_expr}{box}")
-        lines.append(f"- {c.component_id} ({c.subsystem_tag}, tier {int(c.fidelity_tier)}, {c.program_kind.value}): "
-                     + "; ".join(ports))
     cyc = [b for b in ir.execution_plan if b.is_cyclic_scc]
     lines.append(f"Execution plan: {len(ir.execution_plan)} blocks, {len(cyc)} coupled SCC(s)"
                  + ("".join(f"; {list(b.component_ids)} via {b.solver_strategy}" for b in cyc)))
     for i, p in enumerate(front[:5]):
         lines.append(f"Pareto {i + 1}: design {p.get('design')} objectives {p.get('objectives')} slacks {p.get('slacks')}")
     return "\n".join(lines)
+
+
+def _fit_model(text: str, cap: int) -> str:
+    """Block B under its cap: when it has to be cut, the reusable certified outputs go first so they are never the loss."""
+    if estimate_tokens(text) > cap:
+        lines = text.splitlines()
+        at = next((i for i, line in enumerate(lines) if line.startswith(REUSE_HEAD)), None)
+        if at is not None:
+            lines.insert(1, lines.pop(at))
+            text = "\n".join(lines)
+    return _fit(text, cap)
 
 
 def block_rejections(rejections: Sequence[str]) -> str:
@@ -302,7 +316,7 @@ def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Map
     texts = {"B": b_text, "C": card(BLOCK_CAPS["C"]), "P": problem_space_block, "D": d_text, "E": block_e(phase, directive)}
     caps = _flexible_caps(estimate_tokens(a), {k: estimate_tokens(v) if v else 0 for k, v in texts.items()})
     texts["C"] = card(caps["C"])
-    blocks = {"A": a, **{k: _fit(texts[k], caps[k]) if texts[k] else "" for k in "BCPDE"}}
+    blocks = {"A": a, **{k: (_fit_model if k == "B" else _fit)(texts[k], caps[k]) if texts[k] else "" for k in "BCPDE"}}
     brief = CycleBrief(blocks)
     if brief.tokens > MAX_BRIEF_TOKENS - PROMPT_OVERHEAD_TOKENS:  # unreachable with the caps above: a fail-closed guard
         raise ConfigError("CYCLE_BRIEF_OVER_CAP", f"{brief.tokens} > {MAX_BRIEF_TOKENS - PROMPT_OVERHEAD_TOKENS}")

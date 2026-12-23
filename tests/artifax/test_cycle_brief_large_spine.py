@@ -15,7 +15,8 @@ from hypo_verify.llm.budget import estimate_prompt_tokens
 from artifax_agent import cli
 from artifax_agent.control.bottleneck import Bottleneck
 from artifax_agent.control.cycle_brief import (BLOCK_A_HARD_CAP, BLOCK_CAPS, BLOCK_FLOORS, MAX_BRIEF_TOKENS,
-                                               PROMPT_OVERHEAD_TOKENS, block_a, build_brief, estimate_tokens)
+                                               PROMPT_OVERHEAD_TOKENS, _fit_model, block_a, build_brief,
+                                               estimate_tokens)
 from artifax_agent.control.dag_synthesis import locked_law_order, unbounded_locked_laws
 from artifax_agent.control.direct_definition import definition_of
 from artifax_agent.control.fsm import ArtifaxFSM
@@ -170,6 +171,14 @@ def test_a_pathological_spine_still_fails_closed_with_its_size() -> None:
     assert err.value.code == "PINNED_SPINE_OVER_CAP" and str(BLOCK_A_HARD_CAP) in err.value.message
 
 
+def test_a_cut_model_block_keeps_the_reusable_outputs() -> None:
+    components = [f"- def_{i} (exchanger, tier 2, ALGEBRAIC): in x_{i} m [0, 1]; out y_{i} m [0, 1]" for i in range(40)]
+    text = "\n".join(["# B. Active certified system model", "Snapshot 1.", *components,
+                      "Reusable certified outputs: y_39 m [0, 1] (from def_39)"])
+    cut = _fit_model(text, 300)
+    assert "y_39 m [0, 1] (from def_39)" in cut and estimate_tokens(cut) <= 300
+
+
 def test_prompt_overhead_covers_the_system_prompt_and_the_retry_suffix() -> None:
     assert estimate_prompt_tokens([{"content": REASONING_SYSTEM}, {"content": COMPACT_RETRY_DIRECTIVE}]) \
         <= PROMPT_OVERHEAD_TOKENS
@@ -250,6 +259,8 @@ def test_a_control_plane_error_mid_run_settles_reservations_and_stays_auditable(
 
 
 # ------------------------------------------------------------------------------------- the whole chain, full pipeline
+@pytest.mark.serial                  # ten verifier runs and simulator builds: minutes, and slower under parallel load
+@pytest.mark.timeout(1200)
 def test_the_ten_equation_exchanger_certifies_to_a_pareto_front_with_zero_model_calls(tmp_path, monkeypatch, capsys) -> None:
     ws, llm, mock = setup_campaign(tmp_path, monkeypatch, [], DRAFT)
     spec = tmp_path / "hx.json"
