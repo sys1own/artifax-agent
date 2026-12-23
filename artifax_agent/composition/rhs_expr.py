@@ -153,7 +153,9 @@ def _check_nodes(n: Mapping[str, Any]) -> None:
     if k == "call":
         fn = str(n.get("fn"))
         if fn not in RHS_FUNCTIONS:
-            raise RhsError("RHS_UNSUPPORTED_FUNCTION", f"function {fn!r} is not allowed in a constraint rhs")
+            hint = ("; rounding is not supported, so write a count as its continuous ratio without it"
+                    if fn in ("floor", "ceil", "ceiling", "round", "trunc", "int") else "")
+            raise RhsError("RHS_UNSUPPORTED_FUNCTION", f"function {fn!r} is not allowed in a constraint rhs{hint}")
         for a in n.get("args") or ():
             _check_nodes(a)
         return

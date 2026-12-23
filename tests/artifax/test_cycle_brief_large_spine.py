@@ -14,6 +14,7 @@ import pytest
 from hypo_verify.llm.budget import estimate_prompt_tokens
 
 from artifax_agent import cli
+from artifax_agent.composition.rhs_expr import RhsError, parse_rhs
 from artifax_agent.control.bottleneck import Bottleneck
 from artifax_agent.control.cycle_brief import (BLOCK_A_HARD_CAP, BLOCK_CAPS, BLOCK_FLOORS, MAX_BRIEF_TOKENS,
                                                PROMPT_OVERHEAD_TOKENS, _fit_model, block_a, build_brief,
@@ -316,6 +317,12 @@ def test_an_intermediate_is_never_wired_to_a_metric_just_because_the_units_match
     assert bound("T_guess", (law("T_base_max", "T_out + Q_load * R_th"), balance)) == set()   # the metric has its own law
     assert bound("T_out", (balance,)) == set()                   # the lock already means something else by T_out
     assert bound("T_base", ()) == {"T_base"}                     # an unknown name with no locked law is still bound
+
+
+def test_a_rounded_channel_count_is_rejected_with_what_to_write_instead() -> None:
+    with pytest.raises(RhsError) as err:
+        parse_rhs("floor(W / (w_ch + w_fin))")
+    assert err.value.code == "RHS_UNSUPPORTED_FUNCTION" and "continuous ratio" in str(err.value)
 
 
 # ------------------------------------------------------------------------------------------ control-plane failure
