@@ -22,7 +22,7 @@ from artifax_agent.control.direct_definition import definition_of
 from artifax_agent.control.fsm import ArtifaxFSM
 from artifax_agent.control.llm_agent import REASONING_SYSTEM
 from artifax_agent.control.repair_guard import COMPACT_RETRY_DIRECTIVE
-from artifax_agent.control.sound_bounds import preflight_with_rewrite
+from artifax_agent.control.sound_bounds import canonical_source_quote, preflight_with_rewrite
 from artifax_agent.falsum_seam.client import FalsumSeam
 from artifax_agent.governance.budget_governor import ledger_spend
 from artifax_agent.schemas.errors import ConfigError
@@ -253,6 +253,19 @@ def test_a_locked_law_that_writes_pi_out_in_full_is_still_certified_without_a_mo
     assert problem is None, str(problem)
     env = FalsumSeam(tmp_path / "vault").invoke(mode="MODE_B_STRUCTURED", target_form=checked, cycle_id=1)
     assert env.llm_telemetry.call_count == 0 and env.vault_run_id
+
+
+def test_a_law_the_verifier_cannot_decide_tightly_is_certified_with_the_unsplit_bound() -> None:
+    fin = {"schema_version": "invar.form.sweep.v1", "scientific_domain": "PHYSICS_THERMO", "quantifier": "forall_domain",
+           "problem_summary": "fin efficiency", "parameters": [], "extrema": [], "claim_unit": "1", "source_quote": "",
+           "searched": [{"name": "h_ch", "unit": "m", "low": "0.002", "high": "0.012"},
+                        {"name": "m_fin", "unit": "1/m", "low": "45.2859326573", "high": "271.870978422"}],
+           "formulas": [{"name": "eta_fin", "unit": "1", "expr": "tanh(m_fin * h_ch) / (m_fin * h_ch)"}],
+           "conditions": [{"lhs": "eta_fin", "op": "<=", "rhs": "1.5044"}]}
+    fin["source_quote"] = canonical_source_quote(fin)
+    checked, problem, notes = preflight_with_rewrite(fin, target_id="PARAM_SWEEP_UNIVERSAL", constructive=True)
+    assert problem is None and any("unsplit" in n for n in notes), str(problem)
+    assert 11.0 < float(checked["conditions"][0]["rhs"]) < 20.0
 
 
 # ------------------------------------------------------------------------------------------ control-plane failure

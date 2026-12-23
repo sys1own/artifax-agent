@@ -30,7 +30,8 @@ from .form_projection import _form_symbol_units, _probe_points, preflight_form, 
 
 __all__ = ["outward", "formula_enclosure", "canonical_source_quote",
            "with_canonical_quote", "snap_input_boxes", "repair_claim_bound", "positive_denominator_rewrite",
-           "normalize_form", "preflight_with_rewrite", "locked_thresholds", "render_infix", "CLAIM_MARGIN"]
+           "normalize_form", "preflight_with_rewrite", "locked_thresholds", "render_infix", "CLAIM_MARGIN",
+           "loosen_claim_bound"]
 
 SWEEP = "invar.form.sweep.v1"
 FIXED_POINT = "invar.form.fixed_point.v1"
@@ -249,6 +250,38 @@ def repair_claim_bound(form: Mapping[str, Any], thresholds: Mapping[str, Sequenc
     return out, [f"claim {name} {op} {rhs} -> {name} {op} {bound} (interval enclosure over the box)"]
 
 
+def loosen_claim_bound(form: Mapping[str, Any], thresholds: Mapping[str, Sequence[float]]
+                       ) -> tuple[dict[str, Any], list[str]]:
+    """For a constructive sweep law the verifier could not decide within its effort cap: claim the plain interval bound.
+
+    The tight bound needs the verifier to split the box, hopeless where a quantity repeats (`tanh(m*h)/(m*h)`); the
+    unsplit enclosure is weaker but still true, and is proved at once. Only loosens `forall box: formula <op> number`,
+    never a locked threshold; downstream input ranges are computed from the formula, not from this bound."""
+    out: dict[str, Any] = json.loads(json.dumps(dict(form)))
+    conditions = out.get("conditions") or []
+    if (out.get("schema_version") != SWEEP or out.get("quantifier") != "forall_domain" or out.get("extrema")
+            or len(conditions) != 1):
+        return out, []
+    cond = conditions[0]
+    name, op, rhs = str(cond.get("lhs")), str(cond.get("op")), str(cond.get("rhs"))
+    value, built = _number(rhs), _composed(out)
+    if value is None or built is None or name not in built[0]:
+        return out, []
+    if any(abs(value - t) <= 1e-9 * max(abs(t), 1.0) for t in thresholds.get(name, ())):
+        return out, []
+    try:
+        lo, hi = refined_reachable_interval(built[0][name], built[1], budget=1)   # one evaluation: no splitting
+    except (ValueError, KeyError, ArithmeticError):
+        return out, []
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        return out, []
+    bound = enclosing_bound(lo, hi, op)
+    if bound is None or not (float(bound) > value if op in ("<=", "<") else float(bound) < value):
+        return out, []
+    cond["rhs"] = bound
+    return out, [f"claim {name} {op} {rhs} -> {name} {op} {bound} (unsplit interval bound, the tight one is undecidable)"]
+
+
 # ------------------------------------------------------------------------------------------- denominator rewrite
 def _decimal_text(value: Fraction) -> str:
     den = value.denominator
@@ -371,18 +404,21 @@ def preflight_with_rewrite(form: Mapping[str, Any], *, target_id: str, construct
                            thresholds: Mapping[str, Sequence[float]] | None = None,
                            preflight: Callable[..., Any] = preflight_form,
                            **kwargs: Any) -> tuple[dict[str, Any], Any, list[str]]:
-    """`preflight(form, deep=True)` plus the two verifier-driven repairs of a constructive sweep law: the proven
-    denominator floor and, after a falsified bound, the enclosing interval bound. Returns (form, problem, notes)."""
+    """`preflight(form, deep=True)` plus the verifier-driven repairs of a constructive sweep law: the proven denominator
+    floor, the enclosing interval bound after a falsified one, and the looser unsplit bound when the verifier runs out of
+    effort. Returns (form, problem, notes)."""
     current = dict(form)
     notes: list[str] = []
     problem = preflight(current, target_id=target_id, deep=True, **kwargs)
-    for _ in range(2):
+    for _ in range(3):
         if problem is None or not constructive:
             break
         if str(getattr(problem, "code", "")) == "VERIFIED_FALSIFICATION":
             repaired, more = repair_claim_bound(current, thresholds or {}, force=True)
         elif any(marker in str(problem) for marker in _DENOMINATOR_CODES):
             repaired, more = positive_denominator_rewrite(current)
+        elif "BUDGET_EXHAUSTED" in str(problem):
+            repaired, more = loosen_claim_bound(current, thresholds or {})
         else:
             break
         if not more:
