@@ -17,11 +17,13 @@ from artifax_agent.control.bottleneck import Bottleneck
 from artifax_agent.control.cycle_brief import (BLOCK_A_HARD_CAP, BLOCK_CAPS, BLOCK_FLOORS, MAX_BRIEF_TOKENS,
                                                PROMPT_OVERHEAD_TOKENS, _fit_model, block_a, build_brief,
                                                estimate_tokens)
-from artifax_agent.control.dag_synthesis import locked_law_order, unbounded_locked_laws
+from artifax_agent.control.dag_synthesis import build_locked_law_form, locked_law_order, unbounded_locked_laws
 from artifax_agent.control.direct_definition import definition_of
 from artifax_agent.control.fsm import ArtifaxFSM
 from artifax_agent.control.llm_agent import REASONING_SYSTEM
 from artifax_agent.control.repair_guard import COMPACT_RETRY_DIRECTIVE
+from artifax_agent.control.sound_bounds import preflight_with_rewrite
+from artifax_agent.falsum_seam.client import FalsumSeam
 from artifax_agent.governance.budget_governor import ledger_spend
 from artifax_agent.schemas.errors import ConfigError
 from artifax_agent.schemas.llm_io import (ConstantDraft, ConstraintDraft, DesignVariableDraft, GoverningEquationDraft,
@@ -240,6 +242,17 @@ def test_an_undefined_symbol_is_to_be_defined_before_its_equation_is_dropped() -
 
 def test_the_reasoning_tier_is_told_a_law_predicts_and_never_bounds() -> None:
     assert "PREDICT its value: never substitute a one-sided bound" in REASONING_SYSTEM
+
+
+def test_a_locked_law_that_writes_pi_out_in_full_is_still_certified_without_a_model_call(tmp_path) -> None:
+    written = tuple((s, e.replace("pi*", "3.141592653589793*"), u) for s, e, u in CHAIN)
+    task = _task(equations=written)
+    form, _source = build_locked_law_form(task, "v_tube", {})
+    assert "3.14159" not in form["formulas"][0]["expr"] and "pi" in form["formulas"][0]["expr"]
+    checked, problem, _notes = preflight_with_rewrite(form, target_id="PARAM_SWEEP_UNIVERSAL", constructive=True)
+    assert problem is None, str(problem)
+    env = FalsumSeam(tmp_path / "vault").invoke(mode="MODE_B_STRUCTURED", target_form=checked, cycle_id=1)
+    assert env.llm_telemetry.call_count == 0 and env.vault_run_id
 
 
 # ------------------------------------------------------------------------------------------ control-plane failure

@@ -43,6 +43,12 @@ def _has_unrepresentable_literal(text: str) -> bool:
     return False
 
 
+def _named_pi(text: str) -> str:
+    """A literal that is exactly the double of pi (16+ digits, as a lock often writes it) read back as the constant `pi`.
+    Same value; the written-out form would otherwise be refused as unrepresentable."""
+    return _LONG_LITERAL.sub(lambda m: "pi" if float(m.group(0)) == math.pi else m.group(0), text)
+
+
 def definition_component_id(symbol: str) -> str:
     return re.sub(r"[^a-z0-9_]+", "_", f"def_{symbol}".lower()).strip("_")[:48]
 
@@ -85,7 +91,7 @@ def _definitions(task: Any) -> dict[str, tuple[str, str, str]]:
     options: dict[str, list[tuple[str, str, str]]] = {}
 
     def add(symbol: str, expr: str, unit: str, source: str) -> None:
-        options.setdefault(symbol, []).append((expr, unit, source))
+        options.setdefault(symbol, []).append((_named_pi(expr), unit, source))
 
     for o in task.objectives:
         if o.definition_expr:
