@@ -55,6 +55,7 @@ class TerminationState:
     endpoint_verified: bool | None = None
     stall_causes: Mapping[str, int] = field(default_factory=dict)  # zero-progress cycles of the current streak by cause
     recovery_pending: bool = False
+    idle_cycles: int = 0             # consecutive closed, feasible cycles with nothing left to propose
     #: problem-space map (optional, defaults keep every existing caller unchanged)
     limits_certified: int = 0        # bottlenecks promoted to PHYSICAL_LIMIT_CERTIFIED
     frontier_open: int = -1          # size of the LIVE filtered `rank_bottlenecks(..., problem_space=ps)` list; -1 = unknown
@@ -169,6 +170,12 @@ def evaluate_termination(s: TerminationState) -> tuple[str | None, str]:
                 rel = (window[-1] - window[0]) / max(abs(window[0]), 1e-12)
                 if rel < pol.hv_plateau_rel_eps:
                     return "PARETO_CONVERGED_CERTIFIED", f"hypervolume plateau over {w} cycles ({rel:+.4%})"
+    idle_limit = max(STALL_CYCLES, pol.hv_plateau_window + 1)
+    if s.idle_cycles >= idle_limit:    # a sound front converged above; this one can not change without a new proposal
+        why = ("the optimiser could not verify the extreme points of the front" if s.endpoint_verified is False
+               else "the certification conditions for the front are not met")
+        return ("STALLED_CIRCUIT_BREAKER", f"{s.idle_cycles} cycles with nothing left to propose and no certificate: {why}; "
+                "the front is reported as uncertified")
     if s.recovery_pending:
         return None, ""
     recent = [c for c in s.duplicate_cycles if c > s.current_cycle - DUPLICATE_WINDOW]

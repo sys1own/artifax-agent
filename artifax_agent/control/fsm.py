@@ -148,7 +148,7 @@ class ArtifaxFSM:
         self.ctx: dict[str, Any] = json.loads(row["fsm_context_json"] or "{}")
         self.ctx.setdefault("cycle_id", int(row["current_cycle"] or 0))
         for k, v in (("hv_history", []), ("fingerprints", []), ("duplicate_cycles", []), ("certified_bounds", {}),
-                     ("examined_upgrades", []), ("empty_streak", 0), ("no_progress", 0), ("contradictions", 0),
+                     ("examined_upgrades", []), ("empty_streak", 0), ("no_progress", 0), ("idle_cycles", 0), ("contradictions", 0),
                      ("last_opt", None), ("last_sens", []), ("last_cov", None), ("vault_runs", []), ("l3_notes", []),
                      ("recent_inconclusive", []),
                      ("terminal_reason", ""), ("shbt_frontier_active", False),
@@ -2098,6 +2098,7 @@ class ArtifaxFSM:
         bid = self._current_bottleneck()
         fault_removed = bool(self.record.falsum_verdict) and ps.note_progress_past_friction(bid, Stage.FALSUM_VERDICT,
                                                                                             cycle_id=self.cycle_id)
+        self.ctx["idle_cycles"] = self.ctx["idle_cycles"] + 1 if converging else 0
         gain = ps.score_cycle(delta={"progress": 1} if self.ctx["cycle_progress"] else {},
                               new_region=bool(self.ctx.pop("new_region", False)), fault_removed=fault_removed,
                               limit_certified=self.ctx.get("limit_certified_cycle") == self.cycle_id, contracted=False,
@@ -2131,7 +2132,7 @@ class ArtifaxFSM:
                               hv_ref_valid=(opt or {}).get("hv_ref_valid") if isinstance(opt, dict) else None,
                               anchors_polished=(opt or {}).get("anchors_polished") if isinstance(opt, dict) else None,
                               endpoint_verified=(opt or {}).get("endpoint_verified") if isinstance(opt, dict) else None,
-                              recovery_pending=bool(bns) and not self.loop.halt)
+                              recovery_pending=bool(bns) and not self.loop.halt, idle_cycles=self.ctx["idle_cycles"])
         ps = self._ps()
         ok_front, note = ps.frontier_exhausted(bns)
         st.limits_certified = ps.limits_certified()
