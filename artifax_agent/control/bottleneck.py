@@ -227,7 +227,8 @@ def _rank_raw(task: TaskSpec, ir: SystemModelIR | None, *, opt: Mapping[str, Any
         score = 99.0 if metric_of[mid] in dv_names else 100.0
         extra = f"; its right-hand side also needs {', '.join(gaps[mid])}" if mid in gaps else ""
         out.append(Bottleneck(f"B1:{mid}", 1, score, "NEW_SUBSYSTEM_MODEL",
-                              f"no certified component produces {metric_of[mid]} (needed by {mid}){extra}",
+                              f"no certified component produces {metric_of[mid]} (needed by {mid}){extra}"
+                              + ("" if metric_of[mid] in dv_names else f"; name that law's output exactly {metric_of[mid]}"),
                               {"metric_id": mid, "metric_port": metric_of[mid], **({"rhs_symbols": gaps[mid]} if mid in gaps else {})}))
     produced = {f"{c.component_id}.{p.name}" for c in (ir.components if ir else ()) for p in c.ports} | \
                {p.name for c in (ir.components if ir else ()) for p in c.ports}

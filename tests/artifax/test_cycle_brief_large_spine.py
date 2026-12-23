@@ -15,7 +15,7 @@ from hypo_verify.llm.budget import estimate_prompt_tokens
 
 from artifax_agent import cli
 from artifax_agent.composition.rhs_expr import RhsError, parse_rhs
-from artifax_agent.control.bottleneck import Bottleneck
+from artifax_agent.control.bottleneck import Bottleneck, rank_bottlenecks
 from artifax_agent.control.cycle_brief import (BLOCK_A_HARD_CAP, BLOCK_CAPS, BLOCK_FLOORS, MAX_BRIEF_TOKENS,
                                                PROMPT_OVERHEAD_TOKENS, _fit_model, block_a, build_brief,
                                                estimate_tokens)
@@ -323,6 +323,16 @@ def test_a_rounded_channel_count_is_rejected_with_what_to_write_instead() -> Non
     with pytest.raises(RhsError) as err:
         parse_rhs("floor(W / (w_ch + w_fin))")
     assert err.value.code == "RHS_UNSUPPORTED_FUNCTION" and "continuous ratio" in str(err.value)
+
+
+def test_an_open_metric_tells_the_model_the_exact_output_name_it_needs() -> None:
+    """Live cold plate: the Reynolds number was certified four times under other names and the constraint on `Re` stayed open."""
+    task = _task()
+    for found in rank_bottlenecks(task, None):
+        if found.bottleneck_id.startswith("B1:") and "needed by" in found.summary:
+            assert f"name that law's output exactly {found.detail['metric_port']}" in found.summary
+            return
+    raise AssertionError("no open metric was reported")
 
 
 # ------------------------------------------------------------------------------------------ control-plane failure
