@@ -36,7 +36,7 @@ def test_brief_is_capped_and_pins_the_locked_spine_verbatim():
 
 
 def test_oversized_pinned_spine_fails_closed():
-    big = synth_task({f"x{i}": (0.0, 1.0) for i in range(400)}, {"obj": ("y", "MAXIMIZE", 0.0)})
+    big = synth_task({f"x{i}": (0.0, 1.0) for i in range(900)}, {"obj": ("y", "MAXIMIZE", 0.0)})
     with pytest.raises(ConfigError) as err:
         build_brief(big, None, front=[], bottlenecks=[], refutations=[], phase="p", directive="d")
     assert err.value.code == "PINNED_SPINE_OVER_CAP"

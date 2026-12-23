@@ -47,22 +47,72 @@ def definition_component_id(symbol: str) -> str:
     return re.sub(r"[^a-z0-9_]+", "_", f"def_{symbol}".lower()).strip("_")[:48]
 
 
+def grounded_choice(candidates: Mapping[str, Any], given: set[str]) -> dict[str, int]:
+    """`{symbol: index}` of the candidate expression that computes each symbol from `given` without a cycle.
+
+    `candidates` maps a symbol to the symbol sets of its expressions (None for an unreadable one), in priority order. The
+    first expression wins; a later one is used only for a symbol the first ones can never compute, e.g. a rate law listed
+    after an energy balance that is circular with an outlet state. A symbol no expression can compute is absent."""
+    chosen: dict[str, int] = {}
+
+    def ready(deps: Any) -> bool:
+        return deps is not None and all(d in given or d in chosen for d in deps)
+
+    while True:
+        progress = True
+        while progress:
+            progress = False
+            for symbol, options in candidates.items():
+                if symbol not in chosen and ready(options[0]):
+                    chosen[symbol] = 0
+                    progress = True
+        for symbol, options in candidates.items():
+            if symbol in chosen:
+                continue
+            index = next((i for i in range(1, len(options)) if ready(options[i])), None)
+            if index is not None:
+                chosen[symbol] = index
+                break
+        else:
+            return chosen
+
+
 def _definitions(task: Any) -> dict[str, tuple[str, str, str]]:
-    """symbol -> (expression, unit, source id) for every locked definition (objective/constraint definition_expr first)."""
-    out: dict[str, tuple[str, str, str]] = {}
+    """symbol -> (expression, unit, source id) for every locked definition (objective/constraint definition_expr first).
+
+    A symbol with several locked expressions takes the first one that can be computed from the design variables and
+    constants without a cycle, else the first."""
+    options: dict[str, list[tuple[str, str, str]]] = {}
+
+    def add(symbol: str, expr: str, unit: str, source: str) -> None:
+        options.setdefault(symbol, []).append((expr, unit, source))
+
     for o in task.objectives:
-        if o.definition_expr and str(o.metric_port) not in out:
-            out[str(o.metric_port)] = (o.definition_expr, o.unit_expr, o.objective_id)
+        if o.definition_expr:
+            add(str(o.metric_port), o.definition_expr, o.unit_expr, o.objective_id)
     for k in task.constraints:
-        if k.definition_expr and str(k.metric_port) not in out:
-            out[str(k.metric_port)] = (k.definition_expr, k.unit_expr, k.constraint_id)
+        if k.definition_expr:
+            add(str(k.metric_port), k.definition_expr, k.unit_expr, k.constraint_id)
     for eq in getattr(task, "governing_equations", ()) or ():
         left, right = _BARE.match(eq.lhs_expr or ""), _BARE.match(eq.rhs_expr or "")
-        if left and left.group(1) not in out:
-            out[left.group(1)] = (eq.rhs_expr, eq.unit_expr, eq.equation_id)
-        elif right and right.group(1) not in out:
-            out[right.group(1)] = (eq.lhs_expr, eq.unit_expr, eq.equation_id)
-    return out
+        taken = left is not None and left.group(1) in options
+        if left:
+            add(left.group(1), eq.rhs_expr, eq.unit_expr, eq.equation_id)
+        if right and (not left or taken):
+            add(right.group(1), eq.lhs_expr, eq.unit_expr, eq.equation_id)
+
+    def deps(expr: str) -> set[str] | None:
+        try:
+            return rhs_symbols(expr) - set(_BUILTINS) - {"e_euler"}
+        except RhsError:
+            return None
+
+    constants = getattr(task, "global_constants", None) or {}
+    given = {d.name for d in getattr(task, "design_variables", ()) or ()}
+    given |= set(constants) if isinstance(constants, Mapping) else {c.name for c in constants}
+    repeated = any(len(v) > 1 for v in options.values())
+    chosen = grounded_choice({s: [deps(e) for e, _u, _i in v] for s, v in options.items()}, given) if repeated else {}
+    return {s: v[chosen.get(s, 0)] for s, v in options.items()}
 
 
 def definition_of(task: Any, symbol: str) -> tuple[str, str, str] | None:

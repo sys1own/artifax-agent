@@ -1,14 +1,18 @@
 """Fixed-token Stateless Cycle Brief (Layer 4, zero LLM).
 
-Every outer reasoning call receives a freshly compiled single-turn brief hard-capped at 6,000 input tokens, so the
-context on cycle 80 matches cycle 5. Block A (the locked TaskSpec spine) is pinned verbatim and never truncated or
-summarized; Blocks B-E are rebuilt from state and truncated line-wise to their caps:
+Every outer reasoning call receives a freshly compiled single-turn brief; together with the system prompt it stays within
+6,000 input tokens, so the context on cycle 80 matches cycle 5. Block A (the locked TaskSpec spine) is pinned: every bound,
+value, unit, objective, constraint and equation is rendered exactly and never truncated or summarized. Blocks B-E are
+rebuilt from state and truncated line-wise to their caps (nominal / floor):
 
-  A  Immutable pinned spine         1,200   objectives, hard constraints, regime, constants, design box, vocabulary
-  B  Active SystemModelIR state      1,400   components (tier, ports, units, certified boxes), SCC summary, top-5 Pareto
-  C  Quantitative bottleneck card    1,300   ranked bottlenecks, sensitivities, L3 diagnostics, recent rejections (<=400)
-  D  Relevant refutation ledger      1,000   top-8 entries: refuted claims, counterexample coordinates, MUS predicates
-  E  Cycle directive                 1,000   phase cue and what to decide (prose only; no JSON schema is shown here)
+  A  Immutable pinned spine         1,200 / -     objectives, hard constraints, regime, constants, design box, vocabulary
+  B  Active SystemModelIR state     1,000 / 500   certified outputs, components (tier, ports, units, boxes), top-5 Pareto
+  C  Quantitative bottleneck card     750 / 400   ranked bottlenecks, L3 diagnostics, recovery, recent rejections (<=400)
+  P  Problem-space map              1,000 / 300   certified limits, refuted regions, next move
+  D  Relevant refutation ledger       650 / 250   refuted claims, counterexample coordinates, MUS predicates
+  E  Cycle directive                1,150 / 900   phase cue and what to decide (prose only; no JSON schema is shown here)
+
+A large locked spine borrows headroom from B-E (P first, E last) up to BLOCK_A_HARD_CAP; beyond that the brief fails closed.
 
 v1.2 (audit v1 P1-1): the v1 directive (~770 tokens) exceeded its 400-token block cap and the line-wise truncation dropped
 it ENTIRELY, so the reasoning tier never saw the directive, the exclusion cards or the prior-failure notes. Block E now has a
@@ -18,6 +22,7 @@ for a deterministic reason is not repeated.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -30,10 +35,17 @@ from ..sim.lowering import INTRINSICS
 from .bottleneck import Bottleneck
 from .sound_bounds import outward
 
-__all__ = ["CycleBrief", "build_brief", "estimate_tokens", "BLOCK_CAPS", "MAX_BRIEF_TOKENS", "RECOVERY_CAP"]
+__all__ = ["CycleBrief", "build_brief", "block_a", "estimate_tokens", "BLOCK_CAPS", "BLOCK_FLOORS", "BLOCK_A_HARD_CAP",
+           "MAX_BRIEF_TOKENS", "PROMPT_OVERHEAD_TOKENS", "RECOVERY_CAP"]
 
-#: Block P (the deterministic problem-space map) takes 1000 tokens; the others shrink so the total (5750) stays under the 5900-token budget
+#: nominal block sizes; Block P is the deterministic problem-space map
 BLOCK_CAPS = {"A": 1200, "B": 1000, "C": 750, "P": 1000, "D": 650, "E": 1150}
+#: what each flexible block keeps however large the pinned spine is; listed in the order they give up headroom
+BLOCK_FLOORS = {"P": 300, "D": 250, "B": 500, "C": 400, "E": 900}
+#: the most a locked spine may take, however much the flexible blocks could still give
+BLOCK_A_HARD_CAP = 2800
+#: the reasoning system prompt, message framing and the compact-retry suffix, all sent on top of the brief
+PROMPT_OVERHEAD_TOKENS = 360
 REJECTION_CAP = 400
 MAX_BRIEF_TOKENS = 6000
 RECOVERY_CAP = 350
@@ -72,27 +84,57 @@ class CycleBrief:
         return estimate_tokens(self.text)
 
 
-def block_a(task: TaskSpec) -> str:
+def _num(value: float) -> str:
+    """A locked number exactly: the short form when it reads back to the same float, else every digit."""
+    short = f"{value:.10g}"
+    return short if float(short) == float(value) else repr(float(value))
+
+
+def _same(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+def _regime(text: str, compact: bool) -> str:
+    """The regime prose; when the spine is over its nominal size, only its first sentence and the sentences that carry a
+    number or a relation (nothing quantitative is ever dropped)."""
+    if not compact:
+        return text
+    sentences = re.split(r"(?<=[.;!?])\s+", text.strip())
+    return " ".join(x for i, x in enumerate(sentences) if i == 0 or re.search(r"[0-9<>=\u2264\u2265\u2248]", x))
+
+
+def block_a(task: TaskSpec, *, compact_regime: bool = False) -> str:
+    equations = getattr(task, "governing_equations", ()) or ()
+    printed = {(_same(eq.lhs_expr), _same(eq.rhs_expr)) for eq in equations}
+
+    def definition(port: str, expr: str | None) -> str:
+        """The metric's formula, unless the very same one is already printed (as a locked equation or on an earlier item)."""
+        if not expr or (_same(port), _same(expr)) in printed:
+            return ""
+        printed.add((_same(port), _same(expr)))
+        return f" := {expr}"
+
     lines = ["# A. Pinned locked specification (verbatim, never summarized)",
-             f"Task: {task.task_id}. Regime: {task.physical_regime}.",
+             f"Task: {task.task_id}. Regime: {_regime(task.physical_regime, compact_regime)}.",
              "Required subsystems: " + ", ".join(task.required_subsystems)]
-    lines.append("Design variables: " + "; ".join(f"{d.name} in [{d.lo:.6g}, {d.hi:.6g}] {d.unit_expr}"
+    lines.append("Design variables: " + "; ".join(f"{d.name} in [{_num(d.lo)}, {_num(d.hi)}] {d.unit_expr}"
                                                    for d in task.design_variables))
-    lines.append("Objectives: " + "; ".join(
-        f"{o.objective_id}: {o.direction} {o.metric_port} [{o.unit_expr}]"
-        + (f" := {o.definition_expr}" if o.definition_expr else "")
-        + (f", target {o.target_value:.6g}" if o.target_value is not None else "") for o in task.objectives))
-    if task.constraints:
-        lines.append("Hard constraints: " + "; ".join(
-            f"{k.constraint_id}: {k.metric_port}"
-            + (f" (:= {k.definition_expr})" if k.definition_expr else "")
-            + f" {k.comparator} {k.rhs_label()} {k.unit_expr}" for k in task.constraints))
-    if getattr(task, "governing_equations", ()):
+    if equations:
         lines.append("Locked governing equalities (MUST be satisfied identically, e.g. via FIXED_POINT_STABILITY): "
-                     + "; ".join(f"{eq.equation_id}: {eq.lhs_expr} = {eq.rhs_expr} [{eq.unit_expr}]"
-                                 for eq in task.governing_equations))
+                     + "; ".join(f"{eq.equation_id}: {eq.lhs_expr} = {eq.rhs_expr} [{eq.unit_expr}]" for eq in equations))
+    lines.append("Objectives: " + "; ".join(
+        f"{o.objective_id}: {o.direction} {o.metric_port} [{o.unit_expr}]" + definition(o.metric_port, o.definition_expr)
+        + (f", target {_num(o.target_value)}" if o.target_value is not None else "") for o in task.objectives))
+    if task.constraints:
+        items = []
+        for k in task.constraints:
+            d = definition(k.metric_port, k.definition_expr)
+            rhs = k.rhs_expr if k.rhs_expr is not None else _num(k.threshold)
+            items.append(f"{k.constraint_id}: {k.metric_port}" + (f" ({d.strip()})" if d else "")
+                         + f" {k.comparator} {rhs} {k.unit_expr}")
+        lines.append("Hard constraints: " + "; ".join(items))
     if task.global_constants:
-        lines.append("Locked constants: " + "; ".join(f"{n} = {v[0]:.10g} {v[1]}"
+        lines.append("Locked constants: " + "; ".join(f"{n} = {_num(v[0])} {v[1]}"
                                                       for n, v in sorted(task.global_constants.items())))
     for law in task.conservation_laws:
         lines.append(f"Conservation law {law.law_id} ({law.kind}): in {list(law.inlet_ports)} out "
@@ -101,19 +143,26 @@ def block_a(task: TaskSpec) -> str:
     return "\n".join(lines)
 
 
+def _flexible_caps(a_tokens: int, sizes: Mapping[str, int]) -> dict[str, int]:
+    """Caps for B-E given the pinned spine: nominal while the brief fits, else taken back in BLOCK_FLOORS order."""
+    caps = {k: BLOCK_CAPS[k] for k in BLOCK_FLOORS}
+    used = {k: min(sizes.get(k, 0), caps[k]) for k in caps}
+    excess = a_tokens + sum(used.values()) + len(caps) - (MAX_BRIEF_TOKENS - PROMPT_OVERHEAD_TOKENS)
+    for k in BLOCK_FLOORS:
+        if excess <= 0:
+            break
+        cut = min(excess, max(0, used[k] - BLOCK_FLOORS[k]))
+        if cut:
+            caps[k] = used[k] - cut
+            excess -= cut
+    return caps
+
+
 def block_b(ir: SystemModelIR | None, front: Sequence[Mapping[str, Any]]) -> str:
     lines = ["# B. Active certified system model"]
     if ir is None or not ir.components:
         return "\n".join(lines + ["(no certified components yet)"])
     lines.append(f"Snapshot {ir.snapshot_seq}, digest {ir.model_blake3[:16]}.")
-    for c in ir.components:
-        ports = []
-        for p in c.ports:
-            if p.role in (SlotRole.INPUT_PORT, SlotRole.OUTPUT_PORT):
-                box = f" [{p.domain_lo:.6g}, {p.domain_hi:.6g}]" if p.domain_lo is not None and p.domain_hi is not None else ""
-                ports.append(f"{'in' if p.role == SlotRole.INPUT_PORT else 'out'} {p.name} {p.unit_expr}{box}")
-        lines.append(f"- {c.component_id} ({c.subsystem_tag}, tier {int(c.fidelity_tier)}, {c.program_kind.value}): "
-                     + "; ".join(ports))
     reuse: list[str] = []
     ranges = certified_output_ranges(ir)
     for c in ir.components:
@@ -130,7 +179,15 @@ def block_b(ir: SystemModelIR | None, front: Sequence[Mapping[str, Any]]) -> str
     if reuse:
         lines.append("Reusable certified outputs: take these as INPUT ports of the next law, by exact name, unit and box, and "
                      "compose downstream; never re-derive an already certified quantity from the design variables: "
-                     + "; ".join(reuse[:10]) + (f"; +{len(reuse) - 10} more" if len(reuse) > 10 else ""))
+                     + "; ".join(reuse[:20]) + (f"; +{len(reuse) - 20} more" if len(reuse) > 20 else ""))
+    for c in ir.components:
+        ports = []
+        for p in c.ports:
+            if p.role in (SlotRole.INPUT_PORT, SlotRole.OUTPUT_PORT):
+                box = f" [{p.domain_lo:.6g}, {p.domain_hi:.6g}]" if p.domain_lo is not None and p.domain_hi is not None else ""
+                ports.append(f"{'in' if p.role == SlotRole.INPUT_PORT else 'out'} {p.name} {p.unit_expr}{box}")
+        lines.append(f"- {c.component_id} ({c.subsystem_tag}, tier {int(c.fidelity_tier)}, {c.program_kind.value}): "
+                     + "; ".join(ports))
     cyc = [b for b in ir.execution_plan if b.is_cyclic_scc]
     lines.append(f"Execution plan: {len(ir.execution_plan)} blocks, {len(cyc)} coupled SCC(s)"
                  + ("".join(f"; {list(b.component_ids)} via {b.solver_strategy}" for b in cyc)))
@@ -186,7 +243,11 @@ def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Map
                 problem_space_block: str = "") -> CycleBrief:
     a = block_a(task)
     if estimate_tokens(a) > BLOCK_CAPS["A"]:
-        raise ConfigError("PINNED_SPINE_OVER_CAP", "the locked TaskSpec spine exceeds its 1,200-token pinned block")
+        a = block_a(task, compact_regime=True)
+    if estimate_tokens(a) > BLOCK_A_HARD_CAP:
+        raise ConfigError("PINNED_SPINE_OVER_CAP", f"the locked TaskSpec spine needs {estimate_tokens(a)} tokens after "
+                          f"lossless compaction; at most {BLOCK_A_HARD_CAP} fit the {MAX_BRIEF_TOKENS}-token brief. Split "
+                          "the design into smaller locked tasks")
     b_text = block_b(ir, front)
     if composition_handoff:
         handoff = composition_handoff
@@ -231,14 +292,18 @@ def build_brief(task: TaskSpec, ir: SystemModelIR | None, *, front: Sequence[Map
     rec = _fit(recovery, RECOVERY_CAP) if recovery else ""
     shbt_slice = _fit(shbt_context, 900 if not rec else 400) if shbt_context and task.physics_profile != "STANDARD" else ""
     other = [x for x in (rec, rej, shbt_slice) if x]
-    if other:
-        room = BLOCK_CAPS["C"] - sum(estimate_tokens(x) + 1 for x in other)
-        c_text = "\n".join([_fit(c_text, room), *other])
-    blocks = {"A": a, "B": _fit(b_text, BLOCK_CAPS["B"]),
-              "C": _fit(c_text, BLOCK_CAPS["C"]), "P": _fit(problem_space_block, BLOCK_CAPS["P"]) if problem_space_block else "",
-              "D": _fit(d_text, BLOCK_CAPS["D"]),
-              "E": _fit(block_e(phase, directive), BLOCK_CAPS["E"])}
+
+    def card(cap: int) -> str:
+        if not other:
+            return c_text
+        room = max(cap // 3, cap - sum(estimate_tokens(x) + 1 for x in other))
+        return "\n".join([_fit(c_text, room), *other])
+
+    texts = {"B": b_text, "C": card(BLOCK_CAPS["C"]), "P": problem_space_block, "D": d_text, "E": block_e(phase, directive)}
+    caps = _flexible_caps(estimate_tokens(a), {k: estimate_tokens(v) if v else 0 for k, v in texts.items()})
+    texts["C"] = card(caps["C"])
+    blocks = {"A": a, **{k: _fit(texts[k], caps[k]) if texts[k] else "" for k in "BCPDE"}}
     brief = CycleBrief(blocks)
-    if brief.tokens > MAX_BRIEF_TOKENS:  # unreachable with the caps above; kept as a fail-closed guard
-        raise ConfigError("CYCLE_BRIEF_OVER_CAP", f"{brief.tokens} > {MAX_BRIEF_TOKENS}")
+    if brief.tokens > MAX_BRIEF_TOKENS - PROMPT_OVERHEAD_TOKENS:  # unreachable with the caps above: a fail-closed guard
+        raise ConfigError("CYCLE_BRIEF_OVER_CAP", f"{brief.tokens} > {MAX_BRIEF_TOKENS - PROMPT_OVERHEAD_TOKENS}")
     return brief

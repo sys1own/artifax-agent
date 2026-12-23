@@ -78,7 +78,7 @@ def test_locked_law_order_is_topological_inlines_constants_and_fails_closed_on_c
     cyclic = task.model_copy(update={"governing_equations": tuple(
         e.model_copy(update={"rhs_expr": "rho_t*v_tube*D_i/mu_t + 0*Q_dot"}) if e.lhs_expr == "Re" else e
         for e in task.governing_equations)})
-    assert locked_law_order(cyclic, ["Q_dot"], {}) == []
+    assert locked_law_order(cyclic, ["Q_dot"], {}) == ["v_tube"]   # nothing on the cycle, only what feeds it
 
 
 def test_locked_law_chain_certifies_step_by_step_with_full_coverage(tmp_path) -> None:

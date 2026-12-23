@@ -113,7 +113,9 @@ def check_symbol_completeness(task: Any) -> None:
         "TASK_UNDEFINED_SYMBOL",
         f"symbols with no definition in the lock ({detail}). Declare each of {', '.join(names[:8])} as a design variable, a "
         "global constant (with its value and unit), or define it by its own governing equation `symbol = expression` over "
-        "declared symbols; never leave a physical property or geometry symbol undefined")
+        "declared symbols; never leave a physical property or geometry symbol undefined. When the goal states neither a "
+        "value nor a law for a symbol, delete the equation that uses it instead of inventing one: a metric without a locked "
+        "equation is derived and certified later")
 
 
 def case_collisions(names: Iterable[str]) -> list[tuple[str, str]]:
@@ -464,7 +466,8 @@ def draft_to_task_spec(
     _check_metric_definition_consistency(draft)
     for dv in draft.design_variables:
         if not (math.isfinite(dv.lo) and math.isfinite(dv.hi) and dv.lo < dv.hi):
-            raise ConfigError("TASK_DESIGN_BOX_INVALID", dv.name)
+            raise ConfigError("TASK_DESIGN_BOX_INVALID", f"{dv.name}: [{dv.lo:g}, {dv.hi:g}] is not a range with finite "
+                              "bounds and lo < hi; copy the range the goal states")
     gov_eqs = tuple(
         GoverningEquationSpec(
             equation_id=eq.equation_id,

@@ -133,6 +133,10 @@ class DocsReporter:
         print(f"[artifax] cycle {record.cycle_id}: {record.outcome or 'n/a'}"
               + (f" best={record.best_objectives}" if record.best_objectives else ""), file=self.console)
 
+    def on_error(self, fsm: Any) -> None:
+        """A run stopped by an error: re-render the dossier and re-seal the manifest at the state that was reached."""
+        refresh_documents(self.ws, self.db, self.run_id)
+
     def on_terminal(self, verdict: str, reason: str, fsm: Any) -> None:
         refresh_documents(self.ws, self.db, self.run_id, verdict=verdict, reason=reason)
         print(f"[artifax] terminal verdict {verdict}: {reason}", file=self.console)

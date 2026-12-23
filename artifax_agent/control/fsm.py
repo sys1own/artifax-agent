@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import math
 import re
 from dataclasses import dataclass, field
@@ -49,7 +50,7 @@ from .bound_claim import build_bound_form
 from .cycle_brief import build_brief
 from .diagnostics import prefix_code, truncate_words
 from .form_projection import binding_from_inventory, pinned_parameter_diagnostic, preflight_form
-from .dag_synthesis import ready_locked_laws
+from .dag_synthesis import ready_locked_laws, unbounded_locked_laws
 from .direct_definition import build_definition_sweep_form, definition_component_id
 from .sound_bounds import locked_thresholds, preflight_with_rewrite
 from .widened_recert import widen_form_to_child_box
@@ -280,7 +281,27 @@ class ArtifaxFSM:
             self.ctx["terminal_reason"] = str(exc)
             self._persist("FINALIZE_DOSSIER")
             self._finalize()
+        except Exception as exc:
+            self._record_control_plane_error(exc)
+            raise
         return self.state
+
+    def _record_control_plane_error(self, exc: Exception) -> None:
+        """An unexpected error mid-run: close every open budget reservation and record what failed, where. No terminal
+        verdict is set, so the workspace stays resumable; the caller re-raises the original error."""
+        code = str(getattr(exc, "code", "") or type(exc).__name__)
+        try:
+            settle = getattr(self.gov, "recover_orphaned_reservations", None)
+            payload = {"code": code, "message": str(exc)[:300], "state": self.state, "cycle": self.cycle_id,
+                       "reservations_settled": settle() if callable(settle) else 0}
+            self.diagnostic("CONTROL_PLANE_ERROR", payload)
+            self._event("CONTROL_PLANE_ERROR", payload)
+            reseal = getattr(self.reporter, "on_error", None)
+            if callable(reseal):   # the manifest is otherwise sealed only at cycle and run ends
+                reseal(self)
+            self.db.checkpoint()
+        except Exception as secondary:   # never mask the original error
+            print(f"[artifax] could not record the control-plane error {code}: {type(secondary).__name__}", file=sys.stderr)
 
     # ------------------------------------------------------------------------------------------- DIAGNOSE
     def _coverage(self, ir: SystemModelIR | None, binary: Path | None = None) -> dict[str, Any] | None:
@@ -781,6 +802,10 @@ class ArtifaxFSM:
                     addresses_bottleneck_id=bottleneck_id,
                     engineering_rationale=f"Zero-LLM certification of the locked equation {source} for {symbol}, the next "
                                           f"step toward {metric}.")
+        blocked = unbounded_locked_laws(self.task, list(targets), produced)
+        if blocked:
+            self.diagnostic("LOCKED_LAW_UNBOUNDED", {"symbols": blocked[:8], "reason": "no finite enclosure over the "
+                                                     "certified input ranges (a pole, or an operator without one)"})
         return None
 
     def _feasibility_assessment(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> str:

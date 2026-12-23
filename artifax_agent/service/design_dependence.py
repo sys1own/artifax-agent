@@ -11,6 +11,7 @@ from typing import Any, Iterable
 
 from hypo_verify.ir.function_registry import BUILTIN_CONSTANTS
 
+from ..control.direct_definition import grounded_choice
 from .expression_preflight import orchestration_rhs_symbols
 
 __all__ = ["DependencyMap", "dependency_map", "independent_constraints", "describe_constraint"]
@@ -70,15 +71,15 @@ def dependency_map(spec: Any) -> DependencyMap:
     """Build the dependence of every defined or solved symbol of a planner directive, TaskSpecDraft or TaskSpec."""
     variables = {d.name for d in spec.design_variables}
     fixed = (_constant_names(spec) | set(BUILTIN_CONSTANTS)) - variables
-    definitions: dict[str, frozenset[str]] = {}
+    options: dict[str, list[frozenset[str]]] = {}
     relations: list[frozenset[str]] = []
     for eq in getattr(spec, "governing_equations", ()) or ():
         lhs = str(eq.lhs_expr).strip()
         left, right = _symbols(lhs), _symbols(eq.rhs_expr)
         if left is None or right is None:
             continue
-        if lhs.isidentifier() and lhs not in variables and lhs not in fixed and lhs not in definitions:
-            definitions[lhs] = right
+        if lhs.isidentifier() and lhs not in variables and lhs not in fixed:
+            options.setdefault(lhs, []).append(right)
         else:
             relations.append(left | right)
     for item in (*spec.objectives, *spec.constraints):
@@ -88,7 +89,18 @@ def dependency_map(spec: Any) -> DependencyMap:
             continue
         symbols = _symbols(expr)
         if symbols is not None:
-            definitions.setdefault(metric, symbols)
+            options.setdefault(metric, []).append(symbols)
+
+    # a symbol with several equations is defined by the one that is computable without a cycle; the others are relations.
+    # A symbol only reachable through a cycle is solved by all of its equations together, so it depends on all of them.
+    chosen = grounded_choice(options, variables | fixed)
+    definitions: dict[str, frozenset[str]] = {}
+    for name, candidates in options.items():
+        if name in chosen:
+            definitions[name] = candidates[chosen[name]]
+            relations.extend(c | {name} for i, c in enumerate(candidates) if i != chosen[name])
+        else:
+            definitions[name] = frozenset().union(*candidates)
 
     def closure(start: Iterable[str]) -> set[str]:
         seen: set[str] = set()

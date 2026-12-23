@@ -21,7 +21,7 @@ from .direct_definition import (_BUILTINS, _definitions, _factor_correlated_powe
 from .implicit_binding import _inline
 from .sound_bounds import canonical_source_quote, enclosing_bound, formula_enclosure, outward
 
-__all__ = ["locked_law_order", "build_locked_law_form", "ready_locked_laws"]
+__all__ = ["locked_law_order", "build_locked_law_form", "ready_locked_laws", "unbounded_locked_laws"]
 
 _MAX_LAWS = 64
 
@@ -35,16 +35,18 @@ def _deps(expr: str) -> set[str] | None:
 
 def locked_law_order(task: Any, targets: Sequence[str], produced: Mapping[str, Any]) -> list[str]:
     """The uncertified locked quantities needed for `targets`, dependencies first. Constant-only definitions are not listed
-    (they are inlined). A target whose chain is cyclic, unreadable or ends in an undefined quantity contributes nothing."""
+    (they are inlined). A quantity whose own chain is cyclic, unreadable or ends in an undefined quantity is not listed, but
+    the closed-form laws that feed it are: they certify now and leave only the open closure to the reasoning route."""
     defs = _definitions(task)
     given = set(task.global_constants) | {d.name for d in task.design_variables}
     swept: dict[str, bool] = {}     # symbol -> does its definition reach a design variable or a certified output?
+    open_chain: set[str] = set()    # symbols with no closed chain; on a cycle that holds whichever way they are reached
 
     def visit(symbol: str, stack: tuple[str, ...], order: list[str]) -> bool:
         if symbol in given or symbol in produced:
             swept.setdefault(symbol, symbol not in task.global_constants)
             return True
-        if symbol in stack or symbol not in defs or len(stack) >= _MAX_LAWS:
+        if symbol in stack or symbol in open_chain or symbol not in defs or len(stack) >= _MAX_LAWS:
             return False
         if symbol in swept:
             if swept[symbol] and symbol not in order:
@@ -52,10 +54,12 @@ def locked_law_order(task: Any, targets: Sequence[str], produced: Mapping[str, A
             return True
         deps = _deps(defs[symbol][0])
         if deps is None:
+            open_chain.add(symbol)
             return False
-        for dep in sorted(deps):
-            if not visit(dep, (*stack, symbol), order):
-                return False
+        closed = [visit(dep, (*stack, symbol), order) for dep in sorted(deps)]   # every branch, not up to the first open one
+        if not all(closed):
+            open_chain.add(symbol)
+            return False
         swept[symbol] = any(swept.get(d, False) for d in deps)
         if swept[symbol] and symbol not in order:
             order.append(symbol)
@@ -63,13 +67,7 @@ def locked_law_order(task: Any, targets: Sequence[str], produced: Mapping[str, A
 
     out: list[str] = []
     for target in targets:
-        chain = list(out)
-        saved = dict(swept)
-        if visit(target, (), chain):
-            out = chain
-        else:
-            swept.clear()
-            swept.update(saved)
+        visit(target, (), out)
     return out
 
 
@@ -142,6 +140,20 @@ def build_locked_law_form(task: Any, symbol: str, produced: Mapping[str, Sequenc
     form["conditions"][0]["rhs"] = bound
     form["source_quote"] = canonical_source_quote(form) or ""
     return form, source
+
+
+def unbounded_locked_laws(task: Any, targets: Sequence[str], produced: Mapping[str, Sequence[Any]]) -> list[str]:
+    """Laws whose inputs are all available but that `build_locked_law_form` can not bound (a pole, a negative range that
+    feeds a divisor, an unsupported operator). Reported, so a hand-over to the reasoning route is never silent."""
+    defs = _definitions(task)
+    have = set(task.global_constants) | {d.name for d in task.design_variables} | set(produced)
+    out = []
+    for symbol in locked_law_order(task, targets, produced):
+        deps = _deps(defs[symbol][0]) or set()
+        inline = {s for s in deps - have if s in defs and (_deps(defs[s][0]) or set()) <= set(task.global_constants)}
+        if deps <= have | inline and build_locked_law_form(task, symbol, produced) is None:
+            out.append(symbol)
+    return out
 
 
 def ready_locked_laws(task: Any, targets: Sequence[str], produced: Mapping[str, Sequence[Any]]
