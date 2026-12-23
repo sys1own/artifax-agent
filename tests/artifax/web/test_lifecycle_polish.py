@@ -17,6 +17,7 @@ from artifax_agent.schemas.llm_io import (ConstantDraft, ConstraintDraft, Design
 from artifax_agent.service import ART, DB_NAME, LEDGER_NAME
 from artifax_agent.service.readonly import audit_workspace, never_locked, open_db
 from artifax_agent.web.revision_scope import only_asks_to_resume
+from artifax_agent.docs_writer.dossier import component_validity_notes
 from artifax_agent.service.validity import declared_ranges, validity_notes
 from artifax_agent.storage.billing_ledger import BillingLedger
 from artifax_agent.storage.state_db import utc_now
@@ -207,3 +208,25 @@ def test_an_interrupted_project_never_reads_resume_as_a_new_design(client, web_c
     res = client.post(f"/api/v1/projects/{pid}/run", json={
         "directive": "Resume this run with the updated budget cap.", "budget": {"preset": "quick"}})
     assert res.status_code == 409 and "NOTHING_TO_RESUME" in res.text, res.text
+
+
+def test_a_fitted_correlation_certified_by_the_search_is_disclosed():
+    from types import SimpleNamespace
+
+    def law(num, den):
+        return {"kind": "assign", "target": "y", "expr": {"kind": "binary", "op": "pow", "lhs": {"kind": "sym", "name": "Re"},
+                                                         "rhs": {"kind": "const", "num": num, "den": den}}}
+
+    def component(ident, eq):
+        port = SimpleNamespace(name="Re", domain_lo=979.0, domain_hi=18364.0)
+        return SimpleNamespace(component_id=ident, equations=[eq], ports_with_role=lambda _role: [port])
+
+    compiled = law("4", "5")
+    compiled["expr"]["rhs"] = {"kind": "binary", "op": "div", "lhs": {"kind": "const", "num": "4", "den": "1"},
+                               "rhs": {"kind": "const", "num": "5", "den": "1"}}
+    assert component_validity_notes(SimpleNamespace(components=[component("film", compiled)]))
+    ir = SimpleNamespace(components=[component("film", law("4", "5")), component("root", law("1", "3")),
+                                     component("square", law("2", "1"))])
+    notes = component_validity_notes(ir)
+    assert len(notes) == 1 and notes[0].startswith("film: fitted correlation (exponent 0.8)")
+    assert "Re in [979, 1.84e+04]" in notes[0] and "unverified" in notes[0]

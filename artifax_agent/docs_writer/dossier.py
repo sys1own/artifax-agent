@@ -8,13 +8,14 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ..schemas.system_ir import SlotRole, SystemModelIR
 from ..schemas.task_spec import TaskSpec
 
-__all__ = ["DossierData", "read_assumed_laws", "read_assumed_values", "read_validity_notes", "render_dossier",
+__all__ = ["DossierData", "read_assumed_laws", "read_assumed_values", "read_validity_notes", "component_validity_notes", "render_dossier",
            "write_dossier"]
 
 
@@ -65,6 +66,50 @@ def _provenance_of(workspace: Path) -> dict[str, Any] | None:
             break
         ws = ws.parent / name
     return None
+
+
+def _constant_value(node: Any) -> Fraction | None:
+    """The number a constant sub-expression states (the compiler writes 0.8 as 4 / 5), else None."""
+    if not isinstance(node, dict):
+        return None
+    if node.get("kind") == "const":
+        return Fraction(int(str(node.get("num", 0))), int(str(node.get("den", 1))))
+    if node.get("kind") == "unary":
+        value = _constant_value(node.get("arg"))
+        return None if value is None else -value
+    if node.get("kind") == "binary" and node.get("op") == "div":
+        top, bottom = _constant_value(node.get("lhs")), _constant_value(node.get("rhs"))
+        return top / bottom if top is not None and bottom else None
+    return None
+
+
+def _fitted_exponents(node: Any) -> list[str]:
+    """Exponents of an AST that no closed-form derivation produces (not halves or thirds): the mark of a fitted law."""
+    if isinstance(node, list):
+        return [x for v in node for x in _fitted_exponents(v)]
+    if not isinstance(node, dict):
+        return []
+    found = [x for v in node.values() for x in _fitted_exponents(v)]
+    if node.get("kind") == "binary" and node.get("op") == "pow":
+        value = _constant_value(node.get("rhs"))
+        if value is not None and value.denominator not in (1, 2, 3):
+            found.append(f"{float(value):g}")
+    return found
+
+
+def component_validity_notes(ir: Any) -> list[str]:
+    """Disclose certified components that are fitted correlations: the certificate proves their arithmetic over the input
+    box, not that the fit holds there."""
+    out: list[str] = []
+    for c in getattr(ir, "components", None) or ():
+        exponents = dict.fromkeys(x for eq in c.equations for x in _fitted_exponents(eq.get("expr")))
+        if not exponents:
+            continue
+        box = "; ".join(f"{p.name} in [{p.domain_lo:.3g}, {p.domain_hi:.3g}]" for p in c.ports_with_role(SlotRole.INPUT_PORT)
+                        if p.domain_lo is not None and p.domain_hi is not None)
+        out.append(f"{c.component_id}: fitted correlation (exponent {', '.join(exponents)}), used over {box or 'its input box'}"
+                   "; its empirical validity range was not checked (unverified)")
+    return out[:8]
 
 
 def read_validity_notes(workspace: Path) -> list[str]:

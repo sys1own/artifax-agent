@@ -664,7 +664,7 @@ def build_spec_evidence_packet(
     compiled simulator, a fresh cargo build, or the sandboxed Python oracle is used, in that order."""
     from ..composition.tx_store import TxStore
     from ..governance.refutation_ledger import RefutationLedger
-    from .dossier import read_assumed_laws, read_assumed_values, read_validity_notes
+    from .dossier import component_validity_notes, read_assumed_laws, read_assumed_values, read_validity_notes
     from ..service.readonly import latest_run, open_db
     from ..storage.run_manifest import read_manifest
 
@@ -748,7 +748,7 @@ def build_spec_evidence_packet(
         constants=[{"name": n, "value": v[0], "unit": v[1]} for n, v in sorted(consts.items())],
         certified_bounds=bounds, supersessions=supers[:6], refutations=refs, bottlenecks=bottlenecks,
         ai_assumed=(read_assumed_values(ws) + [f"law {s}" for s in read_assumed_laws(ws)[0]])[:40],
-        rationale_excerpts=rationale, infeasibility=inf, validity_notes=read_validity_notes(ws),
+        rationale_excerpts=rationale, infeasibility=inf, validity_notes=read_validity_notes(ws) + component_validity_notes(ir),
     )
     if bounds and verdict_class(verdict) == "CERTIFIED":
         packet.optimality = "best certified design is within the locked optimality gap of the Falsum-certified bound"
