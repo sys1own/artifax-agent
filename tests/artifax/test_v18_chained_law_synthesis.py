@@ -297,12 +297,20 @@ def test_an_optional_upgrade_is_retired_after_two_attempts_so_it_cannot_halt_a_c
 
     from artifax_agent.control.fsm import ArtifaxFSM
 
-    fsm = SimpleNamespace(ctx={"examined_upgrades": []}, record=SimpleNamespace(notes=[]),
+    fsm = SimpleNamespace(ctx={"examined_upgrades": []}, cycle_id=4,
+                          record=SimpleNamespace(notes=[], outcome="COMMITTED"),
                           _current_bottleneck=lambda: "B4:mass_law")
     ArtifaxFSM._retire_spent_upgrade(fsm, False)                      # an open metric: nothing is retired
     assert fsm.ctx == {"examined_upgrades": []}
+    fsm.record.outcome = "PROPOSAL_UNTRANSLATABLE"                    # never reached the verifier: no attempt
+    ArtifaxFSM._retire_spent_upgrade(fsm, True)
+    ArtifaxFSM._retire_spent_upgrade(fsm, True)
+    assert fsm.ctx == {"examined_upgrades": []}
+    fsm.record.outcome = "FALSUM_INCONCLUSIVE_UNVERIFIED"
+    fsm.ctx["last_failure"] = {"cycle": 4, "code": "UNIQUENESS_FAILED:EXACT_ALGEBRAIC_DUPLICATE"}
     ArtifaxFSM._retire_spent_upgrade(fsm, True)
     assert fsm.ctx["examined_upgrades"] == []                        # one retry is still allowed
+    fsm.record.outcome = "COMMITTED"
     ArtifaxFSM._retire_spent_upgrade(fsm, True)
     assert fsm.ctx["examined_upgrades"] == ["mass_law"] and "retired" in fsm.record.notes[0]
 

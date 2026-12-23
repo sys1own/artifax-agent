@@ -115,7 +115,7 @@ def wiring_dimension_error(src_ref: str, dst_ref: str, src_dim: Mapping[str, tup
             f"{fit or 'none (this port has no matching variable, constant or output)'}")
 
 
-#: cycles an optional fidelity upgrade may spend without superseding its component
+#: verifier-answered cycles an optional fidelity upgrade may spend without superseding its component
 UPGRADE_ATTEMPTS = 2
 
 
@@ -2135,10 +2135,16 @@ class ArtifaxFSM:
         return needed
 
     def _retire_spent_upgrade(self, closure: bool) -> None:
-        """A fidelity upgrade (B4) is optional. Once every metric is closed, one that has had two cycles without
-        superseding its component is marked examined, so it can neither stall nor halt an already certified model."""
+        """A fidelity upgrade (B4) is optional. Once every metric is closed, one that the verifier has answered twice
+        without the component being superseded is marked examined, so it can neither stall nor halt an already certified
+        model. A cycle that never reached the verifier (untranslatable, over budget) is no attempt."""
         bid = self._current_bottleneck()
         if not closure or not bid.startswith("B4:"):
+            return
+        last = self.ctx.get("last_failure") or {}
+        duplicate = (int(last.get("cycle") or -1) == self.cycle_id
+                     and str(last.get("code") or "").startswith("UNIQUENESS_FAILED:"))
+        if self.record.outcome != "COMMITTED" and not duplicate:
             return
         component_id = bid[3:]
         examined = self.ctx["examined_upgrades"]
@@ -2149,7 +2155,7 @@ class ArtifaxFSM:
         if attempts[component_id] >= UPGRADE_ATTEMPTS:
             examined.append(component_id)
             self.record.notes.append(f"optional fidelity upgrade of {component_id} retired after "
-                                     f"{UPGRADE_ATTEMPTS} attempts that did not supersede it")
+                                     f"{UPGRADE_ATTEMPTS} verified attempts that did not supersede it")
 
     def _track_loop(self, ir: SystemModelIR | None, bns: Sequence[Bottleneck],
                     current: Mapping[str, Any] | None = None) -> None:
