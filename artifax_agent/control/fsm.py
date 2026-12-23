@@ -23,7 +23,7 @@ from ..composition.system_ir import build_system_ir, expr_of, extend_wiring, ope
 from ..composition.tx_store import TxStore
 from ..composition.vault_admission import AdmittedComponent, AdmittedRefutation, admit_bundle
 from ..consistency.gate_l1_static import normalize_wire_units
-from ..consistency.gate_l2_domain import output_expression, reachable_interval
+from ..consistency.gate_l2_domain import certified_output_ranges, output_expression, refined_reachable_interval
 from ..consistency.infeasibility import prove_infeasibility
 from ..consistency.pipeline import GateOutcome, as_gate, integrate, supersede
 from ..falsum_seam.client import FalsumSeamProtocol
@@ -49,7 +49,9 @@ from .bound_claim import build_bound_form
 from .cycle_brief import build_brief
 from .diagnostics import prefix_code, truncate_words
 from .form_projection import binding_from_inventory, pinned_parameter_diagnostic, preflight_form
+from .dag_synthesis import ready_locked_laws
 from .direct_definition import build_definition_sweep_form, definition_component_id
+from .sound_bounds import locked_thresholds, preflight_with_rewrite
 from .widened_recert import widen_form_to_child_box
 from .implicit_binding import build_implicit_balance_form, implicit_component_id
 from .llm_agent import TranslationFailed
@@ -689,6 +691,10 @@ class ArtifaxFSM:
                 engineering_rationale=f"Zero-LLM deterministic certification of the locked definition of {dep} ({src_id}), the "
                                       f"quantity the definition of {b.detail.get('dependent_metric')} is built on.",
             )
+        # (E) Zero-LLM topological synthesis over a DAG of locked explicit laws: certify the next ready step atomically
+        law = ArtifaxFSM._try_locked_law_dag(self, ir, bns, active_ids)
+        if law is not None:
+            return law
         # (C) Zero-LLM implicit-balance binding: a locked governing equation that determines a constrained/optimised state
         # (e.g. a steady-state temperature) is encoded as the one FIXED_POINT_STABILITY form the verifier accepts, built from
         # the locked equation itself. The dry compile + real Falsum run still decide; a refusal falls through to the LLM route.
@@ -728,6 +734,49 @@ class ArtifaxFSM:
                 addresses_bottleneck_id=b.bottleneck_id,
                 engineering_rationale=f"Zero-LLM deterministic encoding of locked implicit balance {eq_id} for {spec.metric_port}.",
             )
+        return None
+
+    def _try_locked_law_dag(self, ir: SystemModelIR | None, bns: list[Bottleneck],
+                            active_ids: set[str]) -> HypothesisProposal | None:
+        """The next locked equation on the way to an open metric, as its own sweep law. Fail closed and bounded: a form is
+        tried once (a changed upstream range makes a new form), and a refusal falls through to the reasoning route."""
+        specs = {o.objective_id: o for o in self.task.objectives} | {c.constraint_id: c for c in self.task.constraints}
+        targets: dict[str, str] = {}
+        for b in bns:
+            if b.bottleneck_id.startswith("B1:"):
+                spec = specs.get(b.bottleneck_id.split(":", 1)[1])
+                if spec is not None:
+                    targets.setdefault(str(spec.metric_port), b.bottleneck_id)
+        if not targets:
+            return None
+        attempted = list(self.ctx.get("locked_law_attempted") or [])
+        produced = certified_output_ranges(ir)
+        # one target at a time, so each proposal names the bottleneck whose chain it advances
+        for metric, bottleneck_id in targets.items():
+            for symbol, form, source in ready_locked_laws(self.task, [metric], produced):
+                cid = definition_component_id(symbol)
+                digest = hashlib.sha256(canonical_json(form).encode("utf-8")).hexdigest()
+                key = f"{symbol}:{digest[:16]}"
+                if cid in active_ids or key in attempted:
+                    continue
+                attempted.append(key)
+                self.ctx["locked_law_attempted"] = attempted
+                form, problem, notes = preflight_with_rewrite(
+                    form, target_id="PARAM_SWEEP_UNIVERSAL", constructive=True, thresholds=locked_thresholds(self.task),
+                    preflight=preflight_form)
+                if problem is not None:
+                    self.diagnostic("LOCKED_LAW_SYNTHESIS_REFUSED", {"symbol": symbol, "source": source,
+                                                                     "reason": str(problem)[:300]})
+                    continue
+                self.diagnostic("LOCKED_LAW_SYNTHESIS", {"symbol": symbol, "component_id": cid, "source": source,
+                                                         "toward": metric, "repairs": notes[:4]})
+                return HypothesisProposal(
+                    target_subsystem=normalize_slug(source), candidate_component_id=cid,
+                    hypothesis_intent="NEW_SUBSYSTEM_MODEL", falsum_mode="MODE_B_STRUCTURED",
+                    falsum_target_id="PARAM_SWEEP_UNIVERSAL", fidelity_tier=2, structured_target_form=form,
+                    addresses_bottleneck_id=bottleneck_id,
+                    engineering_rationale=f"Zero-LLM certification of the locked equation {source} for {symbol}, the next "
+                                          f"step toward {metric}.")
         return None
 
     def _feasibility_assessment(self, ir: SystemModelIR | None, bns: list[Bottleneck]) -> str:
@@ -901,6 +950,8 @@ class ArtifaxFSM:
                                        for p in c.ports),
                 "certified_outputs": sorted(f"{c.component_id}.{p.name}" for c in (ir.components if ir else ())
                                             for p in c.ports if is_producing_port(p.role)),
+                "certified_output_ranges": {n: [r[0], r[1], r[2]] for n, r in certified_output_ranges(ir).items()},
+                "locked_thresholds": locked_thresholds(self.task),
                 "epistemic_scope": str(self.ctx.get("epistemic_scope") or "STANDARD_PHYSICS"),
                 "locked_constants": sorted(self.task.global_constants),
                 "locked_constant_values": {n: [v[0], v[1]] for n, v in sorted(self.task.global_constants.items())},
@@ -989,7 +1040,7 @@ class ArtifaxFSM:
         try:
             expr = output_expression(ir, comp.component_id, port.name)
             if expr is not None:
-                lo, hi = reachable_interval(expr, {d.name: (d.lo, d.hi) for d in self.task.design_variables})
+                lo, hi = refined_reachable_interval(expr, {d.name: (d.lo, d.hi) for d in self.task.design_variables})
                 if math.isfinite(lo) and math.isfinite(hi):
                     return lo, hi
         except (ValueError, KeyError):
@@ -1780,6 +1831,11 @@ class ArtifaxFSM:
         self.record.committed_digest = digest
         self.record.outcome = "COMMITTED"
         self.ctx["committed_component_id"] = cand.component_id
+        coverage = self.ctx.setdefault("l2_classes", {})
+        superseded = out.report.supersedes_component_id
+        self.ctx["coverage_upgraded"] = bool(superseded and coverage.get(superseded) == "PARTIAL_OVERLAP"
+                                             and out.report.l2_overlap_class == "FULL_COVERAGE")
+        coverage[cand.component_id] = str(out.report.l2_overlap_class)
         parent_open = len(open_metrics(parent_ir, self.task))
         child_open = set(open_metrics(cir, self.task))
         self.ctx["cycle_progress"] = len(child_open) < parent_open or bool(out.report.supersedes_component_id) or not child_open
@@ -2102,7 +2158,16 @@ class ArtifaxFSM:
             if improved:
                 delta["objectives"] = improved
         handoff = None
+        advancing = False
         component_id = self.ctx.get("committed_component_id")
+        if outcome == "COMMITTED" and ir is not None and component_id:
+            comp = ir.get_component(component_id)
+            if comp is not None and "outputs" in before and "open" in before:
+                # a quantity nobody produced yet, on the locked dependency chain of a metric that was open
+                needed = self._open_dependencies(before["open"])
+                advancing = any(is_producing_port(p.role) and p.name in needed and p.name not in before["outputs"]
+                                for p in comp.ports)
+            advancing = advancing or bool(self.ctx.get("coverage_upgraded"))
         if outcome == "COMMITTED" and ir is not None and component_id and "outputs" in before and current and current["open"]:
             comp = ir.get_component(component_id)
             plan = self.loop.plan
@@ -2121,10 +2186,12 @@ class ArtifaxFSM:
             mode=str(prop.get("mode") or "NONE"), outcome=outcome, detail=detail.strip(),
             progress=bool(delta) or outcome == "UPPER_BOUND_CERTIFIED",
             progress_delta=delta, target=str(prop.get("target_id") or ""), graph_key=self._graph_key(ir),
-            intermediate=handoff is not None, failure_code=failure_code,
+            intermediate=handoff is not None, failure_code=failure_code, advancing=advancing,
             open_bottlenecks=[b.bottleneck_id for b in bns if b.tier <= 4], has_constraints=bool(self.task.constraints))
         if handoff and self.loop.history[-1]["intermediate_progress"]:
             self.ctx["composition_handoff"] = handoff
+            self.ctx["cycle_progress"] = True
+        if advancing:
             self.ctx["cycle_progress"] = True
         if signal is None or plan is None:
             return

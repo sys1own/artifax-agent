@@ -45,6 +45,7 @@ from .form_projection import (
     MODE_B_TARGETS, binding_from_inventory, diagnostic_fields, disambiguate_case_collisions, expected_schema_version, form_guidance, preflight_form,
     merge_repair_skeleton, prune_unknown_form_fields, canonicalize_scientific_literals, render_repair_feedback, target_schema,
 )
+from .sound_bounds import normalize_form, preflight_with_rewrite
 from ..schemas.llm_io import (
     SLUG_PATTERN, AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, NlBriefOut, ReasoningArtifact,
     TaskSpecDelta, TaskSpecDraft, WiringIntent, normalize_cosmetic_slugs,
@@ -59,6 +60,8 @@ __all__ = ["TierConfig", "resolve_tier_config", "OuterLLMAgent", "TranslationFai
 M = TypeVar("M", bound=BaseModel)
 FORM_SCHEMA_NAME = "TargetForm"
 _FORMLESS_INTENTS = ("CERTIFY_PHYSICAL_UPPER_BOUND", "TEST_GLOBAL_INFEASIBILITY")
+#: intents that ADMIT a law: only these may have their input boxes snapped or their box-wide claim re-derived
+_CONSTRUCTIVE_INTENTS = ("NEW_SUBSYSTEM_MODEL", "EXTEND_VALIDITY_DOMAIN", "UPGRADE_MODEL_FIDELITY")
 MAX_BRIEF_TOKENS = 6000
 REASONING_MAX_OUTPUT_TOKENS = 4096
 CONTINUATION_MAX_OUTPUT_TOKENS = 2048
@@ -122,6 +125,10 @@ def hypothesis_guidance(inventory: Mapping[str, Any]) -> str:
         "- addresses_bottleneck_id must be copied verbatim from bottleneck_ids; leave structured_target_form null.\n"
         + shbt_rule +
         "- Factor correlated denominator subtractions A(x) - B(x) into sums/products of manifestly positive terms.")
+
+
+def _brief_fingerprint(brief: str) -> str:
+    return hashlib.sha256(" ".join(brief.lower().split()).encode("utf-8")).hexdigest()[:16]
 
 
 def disambiguate_candidate_id(proposal: HypothesisProposal, taken: set[str] | frozenset[str], cycle_id: int,
@@ -612,21 +619,30 @@ class OuterLLMAgent:
         # Structured targets always preflight/project through Mode B first, even when the prose brief must be generated
         # only if the deterministic fallback is later selected.
         form = proposal.structured_target_form if not was_mode_a else None
+        constructive = (proposal.hypothesis_intent in _CONSTRUCTIVE_INTENTS
+                        and proposal.falsum_target_id == "PARAM_SWEEP_UNIVERSAL")
         initial_problem = None
         if form is not None:
-            initial_problem = preflight_form(form, target_id=proposal.falsum_target_id, deep=True,
-                                             refutation_ok=True, binding=binding_from_inventory(inventory))
+            form, initial_problem = self._compile_form(form, proposal.falsum_target_id, inventory,
+                                                       constructive=constructive, refutation_ok=True)
             if initial_problem is None:
                 getattr(self, "mode_a_cooldown", {}).pop(self._mode_key(proposal), None)
-                return final_validated(proposal)  # the translation already produced a form that dry-compiles: no extra call
+                # the translation already produced a form that dry-compiles: no extra call
+                if form != proposal.structured_target_form:
+                    proposal = proposal.model_copy(update={"structured_target_form": form})
+                return final_validated(proposal)
         key = self._mode_key(proposal)
+        # headroom is kept back for the Mode A fallback only when that fallback would really run at the end of this repair
+        reserve = 0
+        if (self.projection_failures.get(key, 0) + 1 >= MODE_A_FALLBACK_AFTER
+                and proposal.falsum_target_id in MODE_B_TARGETS):
+            refused, need = self._fallback_gate(proposal, key, cycle_id)
+            reserve = need if refused is None else 0
         try:
             form = self.project_target_form(
-                art.text, proposal.falsum_target_id, inventory, cycle_id=cycle_id,
-                reserve_tokens=MODE_A_FALLBACK_MAX_TOKENS if self.projection_failures.get(key, 0) + 1 >= MODE_A_FALLBACK_AFTER
-                and proposal.falsum_target_id in MODE_B_TARGETS else 0,
+                art.text, proposal.falsum_target_id, inventory, cycle_id=cycle_id, reserve_tokens=reserve,
                 avoid=tuple(self.projection_memory.get(key, ())), initial_problem=initial_problem, initial_form=form,
-                emit_failure=False)
+                emit_failure=False, constructive=constructive)
         except TranslationFailed as exc:
             # Projection failures persist by (target, bottleneck), never by the component id or subsystem tag.
             prior_memory = [str(m)[:170] for m in self.projection_memory.get(key, [])]
@@ -659,6 +675,48 @@ class OuterLLMAgent:
         getattr(self, "mode_a_cooldown", {}).pop(key, None)
         return final_validated(proposal.model_copy(update={"falsum_mode": "MODE_B_STRUCTURED", "structured_target_form": form}))
 
+    def _compile_form(self, form: Mapping[str, Any], target_id: str, inventory: Mapping[str, Any], *,
+                      constructive: bool, refutation_ok: bool = False) -> tuple[dict[str, Any], Any]:
+        """(form, problem): the zero-token normalisation plus dry compile of one model-authored target form. The first
+        variant that compiles wins: certified input ranges with the prompt rendered from the form, then the model's own
+        input boxes, then the form exactly as written."""
+        ranges = inventory.get("certified_output_ranges") or {}
+        thresholds = inventory.get("locked_thresholds") or {}
+        kwargs: dict[str, Any] = {"binding": binding_from_inventory(inventory)}
+        if refutation_ok:
+            kwargs["refutation_ok"] = True
+        first: tuple[dict[str, Any], Any] | None = None
+        for use in ([ranges, None] if constructive and ranges else [None]):
+            candidate, notes = normalize_form(form, constructive=constructive, ranges=use, thresholds=thresholds)
+            candidate, problem, more = preflight_with_rewrite(candidate, target_id=target_id, constructive=constructive,
+                                                              thresholds=thresholds, preflight=preflight_form, **kwargs)
+            if problem is None:
+                if notes or more:
+                    self._emit("TARGET_FORM_NORMALIZED", {"target": target_id, "repairs": (notes + more)[:6]})
+                return candidate, None
+            first = first or (candidate, problem)
+        assert first is not None
+        if first[0] != dict(form) and preflight_form(dict(form), target_id=target_id, deep=True, **kwargs) is None:
+            return dict(form), None
+        return first
+
+    def _fallback_gate(self, proposal: HypothesisProposal, key: str, cycle_id: int) -> tuple[str | None, int]:
+        """(why the Mode A fallback would be refused now, or None; the cycle tokens it needs). The ONE predicate used both
+        to reserve headroom during the Mode B repair and to admit the fallback, so the two can never disagree."""
+        need = MODE_A_FALLBACK_MAX_TOKENS + (0 if proposal.nl_hypothesis_brief else NL_BRIEF_TRANSLATION_TOKENS)
+        cooldown_until = getattr(self, "mode_a_cooldown", {}).get(key)
+        if cooldown_until is not None and cycle_id <= cooldown_until:
+            return "COOLDOWN", need
+        spent = getattr(self, "mode_a_attempts", {}).get(key) or []
+        if len(spent) >= MODE_A_MAX_PER_BOTTLENECK:
+            return "MAX_ATTEMPTS", need
+        if proposal.nl_hypothesis_brief and _brief_fingerprint(proposal.nl_hypothesis_brief) in spent:
+            return "DUPLICATE_BRIEF", need
+        room = self._cycle_headroom(cycle_id)
+        if room is not None and room < need:
+            return "CYCLE_HEADROOM", need
+        return None, need
+
     def _mode_a_fallback(self, proposal: HypothesisProposal, reasoning_text: str, inventory: Mapping[str, Any], key: str,
                          cycle_id: int) -> HypothesisProposal | None:
         """Deterministic Mode B -> Mode A escalation, or None when a guard refuses it (the caller then keeps Mode B).
@@ -666,23 +724,17 @@ class OuterLLMAgent:
         Guards (each emits MODE_A_FALLBACK_SKIPPED with its reason): an active token-cap cooldown, a prose brief already
         spent on this bottleneck, MODE_A_MAX_PER_BOTTLENECK, or insufficient cycle headroom. BudgetGovernor enforcement
         remains authoritative."""
+        refused, need = self._fallback_gate(proposal, key, cycle_id)
         cooldown_until = getattr(self, "mode_a_cooldown", {}).get(key)
-        if cooldown_until is not None:
-            if cycle_id <= cooldown_until:
-                self._emit("MODE_A_FALLBACK_SKIPPED", {"target": proposal.falsum_target_id, "key": key,
-                                                       "reason": "COOLDOWN"})
-                return None
+        if cooldown_until is not None and refused != "COOLDOWN":
             getattr(self, "mode_a_cooldown", {}).pop(key, None)
+        if refused is not None:
+            detail: dict[str, Any] = {"target": proposal.falsum_target_id, "key": key, "reason": refused}
+            if refused == "CYCLE_HEADROOM":
+                detail.update(headroom_tokens=self._cycle_headroom(cycle_id), needed_tokens=need)
+            self._emit("MODE_A_FALLBACK_SKIPPED", detail)
+            return None
         spent = self.mode_a_attempts.setdefault(key, [])
-        if len(spent) >= MODE_A_MAX_PER_BOTTLENECK:
-            self._emit("MODE_A_FALLBACK_SKIPPED", {"target": proposal.falsum_target_id, "key": key, "reason": "MAX_ATTEMPTS"})
-            return None
-        need = MODE_A_FALLBACK_MAX_TOKENS + (0 if proposal.nl_hypothesis_brief else NL_BRIEF_TRANSLATION_TOKENS)
-        room = self._cycle_headroom(cycle_id)
-        if room is not None and room < need:
-            self._emit("MODE_A_FALLBACK_SKIPPED", {"target": proposal.falsum_target_id, "key": key, "reason": "CYCLE_HEADROOM",
-                                                   "headroom_tokens": room, "needed_tokens": need})
-            return None
         brief_text = proposal.nl_hypothesis_brief
         if not brief_text:
             try:
@@ -692,7 +744,7 @@ class OuterLLMAgent:
                 brief_text = None
         if not brief_text:
             return None
-        fp = hashlib.sha256(" ".join(brief_text.lower().split()).encode("utf-8")).hexdigest()[:16]
+        fp = _brief_fingerprint(brief_text)
         if fp in spent:
             self._emit("MODE_A_FALLBACK_SKIPPED", {"target": proposal.falsum_target_id, "key": key, "reason": "DUPLICATE_BRIEF"})
             return None
@@ -723,7 +775,7 @@ class OuterLLMAgent:
     def project_target_form(self, reasoning_text: str, target_id: str, inventory: Mapping[str, Any], *,
                             cycle_id: int, reserve_tokens: int = 0, avoid: tuple[str, ...] = (),
                             initial_problem: str | None = None, initial_form: dict[str, Any] | None = None,
-                            emit_failure: bool = True) -> dict[str, Any]:
+                            emit_failure: bool = True, constructive: bool = False) -> dict[str, Any]:
         """Fast-tier projection of the engineer's derivation into Falsum's target-conditioned micro-schema.
 
         Each attempt is gated by the zero-token deterministic dry compile (`preflight_form`: the same lifters, assembler,
@@ -733,7 +785,7 @@ class OuterLLMAgent:
         fingerprints of earlier cycles so the identical invalid pattern is not re-proposed.
 
         `reserve_tokens`: the cycle headroom to leave untouched for the Mode A fallback that this cycle's exhaustion would
-        trigger. A further attempt is only started while the cycle can still pay for it AND the reserve; the rejection that
+        trigger; it is ignored once the fallback itself can no longer be paid for. A further attempt is only started while the cycle can still pay for it AND the reserve; the rejection that
         ends the loop is announced as `final` (no "retrying" promise), and the global BudgetGovernor caps are unchanged."""
         if target_id not in MODE_B_TARGETS:
             raise TranslationFailed("PROJECT_TARGET_FORM", f"target {target_id} has no structured form")
@@ -773,14 +825,20 @@ class OuterLLMAgent:
         avoid_txt = ("\n\nINVALID PATTERNS ALREADY REJECTED IN EARLIER CYCLES (do not produce them again): "
                      + " | ".join(a[:170] for a in avoid[-PROJECTION_MEMORY_PER_KEY:])) if avoid else ""
 
+        def held_back() -> int:
+            """The fallback reserve while the fallback is still payable; once it is not, repair is the only use left."""
+            room = self._cycle_headroom(cycle_id)
+            reserve = max(0, int(reserve_tokens))
+            return 0 if room is not None and room < reserve else reserve
+
         def affordable() -> bool:
             room = self._cycle_headroom(cycle_id)
-            return room is None or room >= last_tokens + max(0, int(reserve_tokens))
+            return room is None or room >= last_tokens + held_back()
 
         for attempt in range(1, MAX_PROJECTION_ATTEMPTS + 1):
             if attempt > 1 and not affordable():
                 self._emit("TARGET_FORM_REPAIR_STOPPED", {"attempt": attempt - 1, "target": target_id,
-                                                          "reason": "CYCLE_HEADROOM", "reserve_tokens": int(reserve_tokens)})
+                                                          "reason": "CYCLE_HEADROOM", "reserve_tokens": held_back()})
                 break
             rejection_inventory = ""
             if rejection_entries:
@@ -822,9 +880,9 @@ class OuterLLMAgent:
                 form = merge_repair_skeleton(previous_obj, form, diag["field"],
                                              tuple(getattr(problem, "symbols", ()) or ()),
                                              ("source_quote",) if compile_fidelity_error else ())
+            form, problem = self._compile_form(form, target_id, inventory, constructive=constructive)
             previous_obj = dict(form)
             previous = json.dumps(form, ensure_ascii=True, separators=(",", ":"))[:3000]
-            problem = preflight_form(form, target_id=target_id, deep=True, binding=binding_from_inventory(inventory))
             if problem:
                 diagnosis = diagnostic_fields(problem)["diagnosis"]
                 if diagnosis in ("INTERVAL_DEPENDENCY_OVERAPPROXIMATION", "DENOMINATOR_POLE"):

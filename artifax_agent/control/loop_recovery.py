@@ -16,7 +16,9 @@ history of cycle outcomes and, the moment a non-progress pattern shows, steers t
 It never edits the locked TaskSpec, never relaxes a gate, never fabricates progress and never calls a model: it only reorders
 and annotates what the (unchanged) FSM, brief and gates already do. All state is plain JSON in the FSM context, so a resumed run
 continues the same ladder. Progress is monotonic evidence only: a certified component committed, certified coverage / the
-hypervolume improved, a bound or refutation certified, or a genuine 0x17 infeasibility certificate.
+hypervolume improved, a bound or refutation certified, or a genuine 0x17 infeasibility certificate. A commit that advances
+the locked dependency graph of an open metric (a new quantity on the way to it, or a partial-overlap law re-certified with
+full coverage) is progress too: it restarts the ladder, and failures before it no longer count.
 """
 from __future__ import annotations
 
@@ -97,12 +99,23 @@ class RecoveryPlan:
                             signal=str(d.get("signal") or ""), created_cycle=int(d.get("created_cycle") or 0))
 
 
+def _since_advance(history: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The entries after the last commit that advanced the dependency graph (all of them when there is none)."""
+    start = max((i + 1 for i, h in enumerate(history) if h.get("advancing")), default=0)
+    return list(history[start:])
+
+
 def halt_reason(history: Sequence[Mapping[str, Any]], rung_log: Sequence[Mapping[str, Any]]) -> str:
-    """Accurate fail-closed reason: schema/projection exhaustion is not a physics dead end, and the text says which."""
-    recent = [h for h in history if not h.get("progress")][-WINDOW:]
+    """Accurate fail-closed reason: schema/projection exhaustion is not a physics dead end, and the text says which. A
+    committed component is never listed as a failure."""
+    stalled = [h for h in _since_advance(history) if not h.get("progress")]
+    recent = [h for h in stalled if h.get("outcome") != "COMMITTED"][-WINDOW:]
     classes = [str(h.get("outcome") or "") for h in recent]
     n_proj = sum(1 for c in classes if is_projection_failure(c))
     ladder = f"{len(rung_log)} recovery step(s) applied"
+    if not classes and stalled:
+        return (f"no open metric closed: the last {min(len(stalled), WINDOW)} certified component(s) did not advance an open "
+                f"bottleneck; {ladder}")
     if classes and n_proj * 2 > len(classes):
         return (f"schema/projection exhaustion: {n_proj} of the last {len(classes)} non-progress cycles never produced a "
                 f"verifier-compilable form ({', '.join(sorted(set(classes)))}); not a physics dead end; {ladder}")
@@ -183,28 +196,39 @@ class LoopController:
     def record(self, *, cycle: int, bottleneck_id: str | None, action: str, mode: str, outcome: str, detail: str,
                progress: bool, graph_key: Sequence[Any], open_bottlenecks: Sequence[str],
                has_constraints: bool = True, progress_delta: Mapping[str, Any] | None = None,
-               target: str = "", intermediate: bool = False, failure_code: str = "") -> tuple[LoopSignal | None, RecoveryPlan | None]:
+               target: str = "", intermediate: bool = False, failure_code: str = "",
+               advancing: bool = False) -> tuple[LoopSignal | None, RecoveryPlan | None]:
         """Append one finished cycle and, when it shows a non-progress pattern, return the signal and the next recovery plan
         (also stored, so the next cycle's brief and ranking apply it). A progress cycle clears the escalation of its own
         bottleneck and any consumed plan."""
         bn = bottleneck_id or "-"
         delta = dict(progress_delta or {})
         top_level = any(k in delta for k in ("closed", "box_fraction", "feasible_fraction", "hypervolume"))
+        advancing = advancing and outcome == "COMMITTED"
         count = int(self.state["consecutive_intermediate_commits"])
-        if top_level:
+        if top_level or advancing:
             count = 0
         elif outcome == "COMMITTED" and intermediate:
             count = min(count + 1, INTERMEDIATE_COMMIT_CAP + 1)
         self.state["consecutive_intermediate_commits"] = count
-        credited = outcome == "COMMITTED" and intermediate and 0 < count <= INTERMEDIATE_COMMIT_CAP
+        credited = outcome == "COMMITTED" and intermediate and (advancing or 0 < count <= INTERMEDIATE_COMMIT_CAP)
         cls = failure_code if failure_code.startswith("UNIQUENESS_FAILED:") else failure_class(outcome)
         rec = {"cycle": cycle, "bn": bn, "action": action or "NONE", "mode": mode or "NONE", "outcome": cls,
-               "target": target, "fp": " ".join(str(detail or "").split())[:200], "progress": bool(progress or credited),
+               "target": target, "fp": " ".join(str(detail or "").split())[:200],
+               "progress": bool(progress or credited or advancing),
                "intermediate_progress": credited, "model_progress_delta": delta}
+        if advancing:
+            rec["advancing"] = True
         hist = self.state["history"]
         hist.append(rec)
         del hist[:-HISTORY_CAP]
         self.state["plan"] = None            # a plan steers exactly the cycle after the one that created it
+        if advancing:
+            for key in ("escalation", "deprioritized"):
+                self.state[key] = {}
+            self.state["applied"] = []
+            self.state.pop("rotation", None)
+            return None, None
         if progress:
             self.state["escalation"].pop(bn, None)
             self.state["deprioritized"].pop(bn, None)
@@ -239,7 +263,7 @@ class LoopController:
 
     # ------------------------------------------------------------------------------------------------ internals
     def _detect(self, rec: Mapping[str, Any], bn: str) -> LoopSignal | None:
-        hist = self.state["history"]
+        hist = _since_advance(self.state["history"])
         cls = rec["outcome"]
         if cls == "INFEASIBILITY_NOT_PROVEN" or (rec["action"] == INFEASIBILITY_INTENT and cls.startswith("INFEASIBILITY")):
             return LoopSignal("SPURIOUS_INFEASIBILITY", bn, cls, (rec["cycle"],))

@@ -16,6 +16,7 @@ from artifax_agent.control.form_projection import form_guidance, preflight_form
 from artifax_agent.control.llm_agent import MAX_PROJECTION_ATTEMPTS, OuterLLMAgent, TranslationFailed, resolve_tier_config
 from artifax_agent.falsum_seam.client import FalsumSeam
 from artifax_agent.storage.state_db import utc_now
+from artifax_agent.control.sound_bounds import with_canonical_quote
 from tests.artifax.campaign import sweep
 from tests.artifax.helpers import MockProvider, make_governor
 
@@ -139,7 +140,8 @@ def test_null_form_is_projected_after_zero_token_preflight_repair(env, monkeypat
 def test_a_form_that_already_dry_compiles_costs_no_extra_call(env, monkeypatch):
     agent, flash, mock, _, _ = _agent(env, monkeypatch, [proposal(form=SWEEP_OK)])
     out = agent.propose_hypothesis("## brief", INV, cycle_id=2)
-    assert len(mock.requests) == 2 and out.structured_target_form == SWEEP_OK
+    # the model's law and claim are kept; the prompt sentence is rendered from the form itself, never taken from model prose
+    assert len(mock.requests) == 2 and out.structured_target_form == with_canonical_quote(SWEEP_OK)
 
 
 def test_final_projected_form_is_revalidated_before_verification(env, monkeypatch):

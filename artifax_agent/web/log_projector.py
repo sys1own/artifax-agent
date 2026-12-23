@@ -49,6 +49,21 @@ _OUTCOME_LABELS = {
     "PROPOSAL_UNTRANSLATABLE": "no usable proposal; nothing was verified",
 }
 
+#: verifier rejections of one form that are not about the output format: each has its own fixed one-line reason
+_FIDELITY_REASONS = (
+    ("e_dropped_regime_branch", "the verification prompt stated a validity range the form did not check "
+                                "(E_DROPPED_REGIME_BRANCH)"),
+    ("e_numeric_literal_lost", "a number in the verification prompt did not appear in the form (E_NUMERIC_LITERAL_LOST)"),
+    ("e_gamed_claim_demotion", "the form did not test the stated claim (E_GAMED_CLAIM_DEMOTION)"),
+    ("reserved identifier", "a built-in constant or reserved name was declared as a quantity (E_SCHEMA)"),
+)
+
+
+def _fidelity_reason(error: Any) -> str:
+    text = str(error or "").lower()
+    return next((reason for marker, reason in _FIDELITY_REASONS if marker in text), "")
+
+
 _TRANSLATION_SUBJECTS = {
     "PROPOSE_HYPOTHESIS": "the design proposal",
     "PROJECT_TARGET_FORM": "the verification target",
@@ -62,6 +77,8 @@ def translation_failure_reason(error: Any) -> str:
     """Map an exhausted-translation error onto a short, fixed reason phrase. The raw error (which can echo model output)
     is only inspected here and never copied into the log."""
     text = str(error or "").lower()
+    if _fidelity_reason(text):
+        return _fidelity_reason(text)
     # verifier dry-compile rejections (Mode B projection) are physics/formulation failures with a fixed code vocabulary, not
     # output-format failures: name the class, never the model's own text
     if "derived_domain_unbounded" in text:
@@ -493,6 +510,9 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
                  or (max_attempts > 0 and attempt >= max_attempts))
         raw_code = str(line_obj.get("code") or line_obj.get("diagnosis") or "").strip()
         code_tag = f": {raw_code[:48]}" if raw_code and re.fullmatch(r"[A-Z0-9_]+", raw_code) else ""
+        reason = _fidelity_reason(line_obj.get("error"))
+        if reason:   # the reason already names the verifier code
+            code_tag = f": {reason}"
         return [
             _log_frame(
                 ts,
@@ -514,8 +534,10 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         return [_log_frame(ts, f"Skipped the prose verification fallback: {why}", level="info", phase="verify", cycle=cycle)]
 
     if kind == "TARGET_FORM_REPAIR_STOPPED":
-        return [_log_frame(ts, "Stopped repairing the verification target: the cycle must keep budget for the fallback",
-                           level="info", phase="verify", cycle=cycle)]
+        why = ("this cycle has no budget left for another attempt" if line_obj.get("reserve_tokens") == 0
+               else "the cycle must keep budget for the fallback")
+        return [_log_frame(ts, f"Stopped repairing the verification target: {why}", level="info", phase="verify",
+                           cycle=cycle)]
 
     if kind == "WIRING_AMBIGUOUS":
         unres = line_obj.get("unresolved")

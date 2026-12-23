@@ -15,6 +15,7 @@ and are otherwise left unbounded (conservative: they can only lower the coverage
 """
 from __future__ import annotations
 
+import heapq
 import json
 import math
 from typing import Any, Mapping
@@ -28,9 +29,14 @@ from ..schemas.system_ir import DESIGN_VAR, GLOBAL_CONST, ProgramKind, SlotRole,
 from ..sim.differential import SplitMix64
 from .gate_l1_static import LevelResult
 
-__all__ = ["check_l2", "expr_to_csel", "reachable_interval", "output_expression", "PARTIAL_MIN_FRACTION"]
+__all__ = ["check_l2", "expr_to_csel", "reachable_interval", "refined_reachable_interval", "output_expression",
+           "certified_output_ranges", "PARTIAL_MIN_FRACTION", "REFINE_BUDGET", "BUILTIN_BOXES"]
 
 PARTIAL_MIN_FRACTION = 0.05
+REFINE_BUDGET = 512   # sub-box evaluations per bound (one native evaluation is well under a millisecond)
+_RANGE_CACHE: dict[tuple, dict[str, tuple[float, float, str, str]]] = {}
+#: outward enclosures of the built-in constants (`math.pi` / `math.e` round the true values down)
+BUILTIN_BOXES = {"pi": (math.pi, math.nextafter(math.pi, math.inf)), "e_euler": (math.e, math.nextafter(math.e, math.inf))}
 ROUNDING_RTOL = 1e-12
 _INF = math.inf
 _CSEL_BIN = {"add": "+", "sub": "-", "mul": "*", "div": "/", "pow": "^"}
@@ -161,6 +167,92 @@ def reachable_interval(expr: dict, box: Mapping[str, tuple[float, float]]) -> tu
     return float(lo), float(hi)
 
 
+def refined_reachable_interval(expr: dict, box: Mapping[str, tuple[float, float]], *,
+                               budget: int = REFINE_BUDGET) -> tuple[float, float]:
+    """A sound enclosure of `expr` over `box`, tightened by adaptive bisection (branch and bound).
+
+    Naive interval arithmetic bounds every occurrence of a repeated variable independently, so a composed law can be
+    enclosed far too widely (or appear to divide by zero). The union of the outward-rounded enclosures of a partition of
+    the box is itself an enclosure, and it converges to the true range as the partition is refined: the sub-box holding
+    the current extreme is split until `budget` evaluations are spent. An unevaluable sub-box counts as unbounded."""
+    names = sorted(expr_free_symbols(expr_of(expr)))
+    full = {n: tuple(float(x) for x in (box[n] if n in box else BUILTIN_BOXES[n])) for n in names}
+    text = json.dumps(expr_to_csel(expr))
+
+    def ev(sub: Mapping[str, tuple[float, float]]) -> tuple[float, float]:
+        try:
+            lo, hi = _native.evaluate_interval_f64(text, dict(sub))
+        except (ValueError, ArithmeticError, RuntimeError):
+            return -_INF, _INF
+        lo, hi = float(lo), float(hi)
+        return (-_INF if math.isnan(lo) else lo), (_INF if math.isnan(hi) else hi)
+
+    # only genuinely wide axes are bisected: a constant carries an ulp-wide box, which can not be split
+    free = [n for n in names if full[n][1] - full[n][0] > 1e-9 * max(abs(full[n][0]), abs(full[n][1]), 1e-300)]
+    naive = ev(full)
+
+    def bound(side: int) -> float:
+        sign = -1.0 if side == 1 else 1.0    # a max-heap on the upper end, a min-heap on the lower end
+        heap = [(sign * naive[side], 0, full)]
+        serial, spent = 1, 0
+        while spent + 2 <= budget:
+            _key, _n, sub = heap[0]
+            widths = [((sub[n][1] - sub[n][0]) / (full[n][1] - full[n][0]), n) for n in free]
+            if not widths:
+                break
+            width, name = max(widths)
+            lo, hi = sub[name]
+            mid = lo + 0.5 * (hi - lo)
+            if width < 1e-9 or not lo < mid < hi:
+                break
+            heapq.heappop(heap)
+            for part in ((lo, mid), (mid, hi)):
+                child = {**sub, name: part}
+                heapq.heappush(heap, (sign * ev(child)[side], serial, child))
+                serial += 1
+                spent += 1
+        return sign * heap[0][0]
+
+    return max(naive[0], bound(0)), min(naive[1], bound(1))
+
+
+def certified_output_ranges(ir: SystemModelIR | None) -> dict[str, tuple[float, float, str, str]]:
+    """output port name -> (lo, hi, unit, component id): the sound reachable range of every uniquely produced certified
+    output over the locked design box (composed through upstream laws down to design variables and constants). An
+    implicit / dynamic producer contributes its certified bracket when it has one; an unbounded port is omitted."""
+    if ir is None or not getattr(ir, "design_variables", None):
+        return {}
+    key = (ir.model_blake3, tuple((d.name, d.lo, d.hi) for d in ir.design_variables))
+    if key in _RANGE_CACHE:
+        return dict(_RANGE_CACHE[key])
+    box = {d.name: (d.lo, d.hi) for d in ir.design_variables}
+    producers: dict[str, list[tuple[Any, Any]]] = {}
+    for comp in ir.components:
+        for port in comp.ports:
+            if port.role == SlotRole.OUTPUT_PORT:
+                producers.setdefault(port.name, []).append((comp, port))
+    out: dict[str, tuple[float, float, str, str]] = {}
+    for name, items in sorted(producers.items()):
+        if len(items) != 1:
+            continue
+        comp, port = items[0]
+        lo, hi = port.domain_lo, port.domain_hi
+        if lo is None or hi is None:
+            try:
+                expr = output_expression(ir, comp.component_id, port.name)
+                if expr is None:
+                    continue
+                lo, hi = refined_reachable_interval(expr, box)
+            except (_NotBoundable, ValueError, KeyError):
+                continue
+        if math.isfinite(lo) and math.isfinite(hi) and lo <= hi:
+            out[name] = (float(lo), float(hi), port.unit_expr, comp.component_id)
+    if len(_RANGE_CACHE) >= 8:
+        _RANGE_CACHE.clear()
+    _RANGE_CACHE[key] = out
+    return dict(out)
+
+
 def _point_eval(expr: dict, point: Mapping[str, float]) -> float:
     names = sorted(expr_free_symbols(expr_of(expr)))
     lo, hi = _native.evaluate_interval_f64(json.dumps(expr_to_csel(expr)), {n: (point[n], point[n]) for n in names})
@@ -204,6 +296,15 @@ def check_l2(ir: SystemModelIR, candidate_id: str, *, witness_samples: int = 256
         width = hi - lo
         covered = 1.0 if width == 0 else ((ihi - ilo) / width if math.isfinite(width) else 0.0)
         inside = p.domain_lo - _slack(p.domain_lo) <= lo and hi <= p.domain_hi + _slack(p.domain_hi)
+        if not inside and expr is not None:
+            # the naive enclosure of a composed expression can overshoot the true range: decide coverage on the tightened
+            # (still sound) enclosure before reporting a gap
+            try:
+                rlo, rhi = refined_reachable_interval(expr, box)
+                if p.domain_lo - _slack(p.domain_lo) <= rlo and rhi <= p.domain_hi + _slack(p.domain_hi):
+                    inside, covered = True, 1.0
+            except (_NotBoundable, ValueError, KeyError):
+                pass
         full = full and inside
         fraction *= covered
         if not inside:

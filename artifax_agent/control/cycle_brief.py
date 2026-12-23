@@ -21,12 +21,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
+from ..consistency.gate_l2_domain import certified_output_ranges
 from ..governance.refutation_ledger import RefutationEntry
 from ..schemas.errors import ConfigError
 from ..schemas.system_ir import SlotRole, SystemModelIR
 from ..schemas.task_spec import TaskSpec
 from ..sim.lowering import INTRINSICS
 from .bottleneck import Bottleneck
+from .sound_bounds import outward
 
 __all__ = ["CycleBrief", "build_brief", "estimate_tokens", "BLOCK_CAPS", "MAX_BRIEF_TOKENS", "RECOVERY_CAP"]
 
@@ -113,10 +115,17 @@ def block_b(ir: SystemModelIR | None, front: Sequence[Mapping[str, Any]]) -> str
         lines.append(f"- {c.component_id} ({c.subsystem_tag}, tier {int(c.fidelity_tier)}, {c.program_kind.value}): "
                      + "; ".join(ports))
     reuse: list[str] = []
+    ranges = certified_output_ranges(ir)
     for c in ir.components:
         for p in c.ports:
             if p.role == SlotRole.OUTPUT_PORT:
-                box = f" [{p.domain_lo:.6g}, {p.domain_hi:.6g}]" if p.domain_lo is not None and p.domain_hi is not None else ""
+                if p.domain_lo is not None and p.domain_hi is not None:
+                    box = f" [{p.domain_lo:.6g}, {p.domain_hi:.6g}]"
+                elif p.name in ranges and ranges[p.name][3] == c.component_id:
+                    box = (f" reachable range [{outward(ranges[p.name][0], upper=False, digits=6)}, "
+                           f"{outward(ranges[p.name][1], upper=True, digits=6)}]")
+                else:
+                    box = ""
                 reuse.append(f"{p.name} {p.unit_expr}{box} (from {c.component_id})")
     if reuse:
         lines.append("Reusable certified outputs: take these as INPUT ports of the next law, by exact name, unit and box, and "

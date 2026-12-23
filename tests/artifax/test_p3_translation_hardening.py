@@ -16,6 +16,7 @@ from artifax_agent.schemas.llm_io import (
     SLUG_PATTERN, HypothesisProposal, normalize_cosmetic_slugs, normalize_slug,
 )
 from artifax_agent.storage.state_db import utc_now
+from artifax_agent.control.sound_bounds import with_canonical_quote
 from tests.artifax.campaign import sweep
 from tests.artifax.helpers import MockProvider, make_governor
 from tests.artifax.test_p3_plateau_and_state_events import _closed_fsm
@@ -120,7 +121,8 @@ def test_active_candidate_id_gets_a_deterministic_unique_suffix_and_the_model_is
     agent, mock = _agent(env, monkeypatch, [dict(GOOD, candidate_component_id="plant")])
     out = agent.propose_hypothesis("brief", inv, cycle_id=2, validate=validate)
     assert out.candidate_component_id == "plant_c2" and out.supersedes_component_id is None
-    assert out.structured_target_form == FORM and out.target_subsystem == GOOD["target_subsystem"]
+    assert out.structured_target_form == with_canonical_quote(FORM)  # only the prompt sentence is re-rendered from the form
+    assert out.target_subsystem == GOOD["target_subsystem"]
     assert len(mock.requests) == 2  # resolved deterministically: no failed cycle, no extra Flash call
 
 

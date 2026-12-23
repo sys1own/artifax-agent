@@ -26,6 +26,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from hypo_verify.ir.expr_ast import render_expr
 from hypo_verify.api.embedded import render_form_question, run_structured_fastpath
 from hypo_verify.ir.units import UnitParse, parse_unit
 from hypo_verify.nl.sample import evaluate_payload, structured_error_digest
@@ -33,6 +34,7 @@ from hypo_verify.nl.target_schemas import FORM_BY_TARGET, form_wire_schema, is_t
 
 from ..consistency.pinned_params import unlicensed_form_parameters
 from ..composition.rhs_expr import RhsError, eval_rhs_ast, parse_rhs, rhs_ast, rhs_dimension
+from ..composition.system_ir import expr_of
 from ..schemas.engine_contract import RESERVED_SYMBOLS
 from ..schemas.llm_io import TargetId
 from ..sim.lowering import INTRINSICS
@@ -40,13 +42,14 @@ from .capability_preflight import divisor_floor_findings
 
 __all__ = ["binding_from_inventory", "pinned_parameter_diagnostic", "target_schema", "expected_schema_version", "form_guidance", "preflight_form", "FormPreflightError",
     "FormDiagnostic", "CancellingFormula", "DenominatorProbe", "probe_denominators", "MODE_B_TARGETS", "disambiguate_case_collisions",
-    "merge_repair_skeleton", "prune_unknown_form_fields"]
+    "merge_repair_skeleton", "prune_unknown_form_fields", "sanitize_reserved_identifiers"]
 
 MODE_B_TARGETS = tuple(t for t in TargetId.__args__ if t in FORM_BY_TARGET)  # type: ignore[attr-defined]
 
 _COMMON = (
-    "Encode ONLY what the engineer concluded; add no physics, numbers or names. ASCII infix expressions over declared "
-    "names; operators + - * / ^ (fractional exponents such as (M_0 - 1)^1.35 are fine); functions: {funcs}. "
+    "Encode ONLY what the engineer concluded; add no physics, numbers or names. ASCII infix over declared names; `pi` "
+    "is built in (never declare `pi`/`e` or type 3.14159); operators + - * / ^; "
+    "functions: {funcs}. "
     "Units are SI labels such as 'K', 'W', 'm', 'm^2', 'W/(m^2*K)', 'Pa', or '1' for dimensionless, and every formula's "
     "`unit` must be the unit its expression really has. Numeric fields are decimal strings in the stated unit. `source_quote` is ONE self-contained sentence that restates the claim with its "
     "numeric bound and every searched range; `claim_unit` is the claim bound's unit. Every `searched` input "
@@ -255,6 +258,55 @@ def _rename_in(node: Any, mapping: dict[str, str]) -> Any:
             out = re.sub(rf"(?<![A-Za-z0-9_.]){re.escape(old)}(?![A-Za-z0-9_])", new, out)
         return out
     return node
+
+
+# --------------------------------------------------------------------------------------------- reserved identifiers
+_PI_LITERAL = re.compile(r"(?<![A-Za-z0-9_.])3\.14159\d*(?![A-Za-z0-9_.])")
+
+
+def _finite(text: Any) -> float | None:
+    try:
+        value = float(str(text).strip())
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def sanitize_reserved_identifiers(form: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Drop declarations of the built-in constants and rename any other use of a reserved name `pi` / `e`."""
+    out: dict[str, Any] = json.loads(json.dumps(dict(form)))
+    notes: list[str] = []
+    mapping: dict[str, str] = {}
+    for key in ("parameters", "searched", "formulas", "unknowns"):
+        items = out.get(key)
+        if not isinstance(items, list):
+            continue
+        kept = []
+        for item in items:
+            name = item.get("name") if isinstance(item, dict) else None
+            if name in ("pi", "e"):
+                true_value = math.pi if name == "pi" else math.e
+                value = _finite(item.get("value"))
+                if key == "parameters" and value is not None and abs(value - true_value) <= 1e-4 * true_value:
+                    notes.append(f"dropped built-in constant {name}")
+                    if name == "e":
+                        mapping["e"] = "e_euler"
+                    continue
+                mapping[name] = f"{name}_val"
+            kept.append(item)
+        out[key] = kept
+    if mapping:
+        out = _rename_in(out, mapping)
+        notes.extend(f"renamed {a} -> {b}" for a, b in sorted(mapping.items()))
+    for key in ("formulas", "balances"):
+        for item in out.get(key) or []:
+            if isinstance(item, dict) and isinstance(item.get("expr"), str):
+                text = _PI_LITERAL.sub(lambda m: "pi" if abs(float(m.group(0)) - math.pi) < 5e-6 else m.group(0),
+                                       item["expr"])
+                if text != item["expr"]:
+                    item["expr"] = text
+                    notes.append("wrote a decimal approximation of pi as pi")
+    return out, notes
 
 
 def disambiguate_case_collisions(form: dict[str, Any], protected: set[str]) -> tuple[dict[str, Any], dict[str, str]]:
@@ -1031,6 +1083,61 @@ def probe_denominators(form: Any, name: str) -> DenominatorProbe | None:
         return None
 
 
+def _zero_reaching_divisors(form: Any, name: str) -> list[tuple[str, list[tuple[str, float, float]]]]:
+    """`(denominator, [(symbol, lo, hi)])` for each divisor WITHOUT any subtraction whose symbols' boxes reach zero: there
+    the cause is that box, not correlated cancellation. Formula references are expanded; pure, never raises."""
+    if not isinstance(form, Mapping):
+        return []
+    ranges = _form_ranges(form)
+    composed: dict[str, Any] = {}
+
+    def expand(node: Any) -> Any:
+        if isinstance(node, dict):
+            if node.get("kind") == "sym" and node.get("name") in composed:
+                return composed[node["name"]]
+            return {k: expand(v) for k, v in node.items()}
+        return [expand(v) for v in node] if isinstance(node, list) else node
+
+    def nodes(node: Any):
+        if isinstance(node, dict):
+            yield node
+            for v in node.values():
+                yield from nodes(v)
+        elif isinstance(node, list):
+            for v in node:
+                yield from nodes(v)
+
+    for item in [*(form.get("formulas") or ()), *(form.get("balances") or ())]:
+        if not isinstance(item, Mapping):
+            continue
+        key = str(item.get("name") or item.get("unknown") or "")
+        try:
+            composed[key] = expand(rhs_ast(str(item.get("expr") or "")))
+        except RhsError:
+            continue
+    roots = [composed[name]] if name in composed else list(composed.values())
+    out: list[tuple[str, list[tuple[str, float, float]]]] = []
+    for node in (n for root in roots for n in nodes(root)):
+        if node.get("kind") != "binary" or node.get("op") != "div":
+            continue
+        inner = list(nodes(node.get("rhs")))
+        if any(n.get("kind") == "unary" or n.get("op") == "sub"
+               or (n.get("kind") == "const" and str(n.get("num")).startswith("-")) for n in inner):
+            continue
+        zero = sorted({(str(n["name"]), *ranges[n["name"]]) for n in inner
+                       if n.get("kind") == "sym" and n.get("name") in ranges
+                       and ranges[n["name"]][0] <= 0.0 <= ranges[n["name"]][1]})
+        if not zero:
+            continue
+        try:
+            text = render_expr(expr_of(node["rhs"]))
+        except (ValueError, TypeError):
+            text = ", ".join(z[0] for z in zero)
+        if all(text != seen for seen, _ in out):
+            out.append((text, zero))
+    return out[:4]
+
+
 def _unbounded_diagnostic(form: Any, combined: str, detail: str, *, code: str = "DERIVED_DOMAIN_UNBOUNDED") -> FormDiagnostic:
     """DERIVED_DOMAIN_UNBOUNDED / nonzero-denominator diagnostic with offending formula, field path and denominator chain."""
     m = _UNBOUNDED_NAME_RE.search(combined)
@@ -1049,6 +1156,17 @@ def _unbounded_diagnostic(form: Any, combined: str, detail: str, *, code: str = 
     chain = _denominator_chain(form, name) if name else []
     where = (f" The verifier names formula '{name}' ({field}: {expr})" + (f"; it divides by: {'; '.join(chain)}" if chain else "")
              + ".") if name and expr else (f" Verifier detail: {detail}." if detail else "")
+    zero = _zero_reaching_divisors(form, name)
+    if zero:
+        named = {z[0]: z for _text, items in zero for z in items}
+        boxes = "; ".join(f"`{n}` with box [{lo:.6g}, {hi:.6g}]" for n, lo, hi in named.values())
+        hint = (f"DIVISOR_REACHES_ZERO: the divisor `{zero[0][0]}` has no subtraction, so this is not a cancellation: it "
+                f"reaches zero because the searched box of {boxes} includes zero. Give each such input a strictly positive "
+                "lower bound (for a certified upstream output, use exactly its certified range).")
+        text = (f"the verifier could not bound an intermediate formula ({code}: division crosses zero over the "
+                "searched box)." + where + " " + hint)
+        return FormDiagnostic(text, code=code, field=field, expression=expr, hint=hint,
+                              symbols=tuple(named), diagnosis="DIVISOR_REACHES_ZERO")
     probe = probe_denominators(form, name) if name else None
     if probe is not None:
         worst = probe.worst
@@ -1235,7 +1353,8 @@ def binding_from_inventory(inventory: Mapping[str, Any]) -> dict[str, Any]:
     return {"locked_constants": {str(n): (v[0], v[1]) for n, v in (inventory.get("locked_constant_values") or {}).items()},
             "design_variables": sorted(str(n) for n in (inventory.get("design_variables") or ())),
             "active_ports": sorted(str(p) for p in (inventory.get("certified_outputs", inventory.get("active_ports")) or ())),
-            "scope": str(inventory.get("epistemic_scope") or "STANDARD_PHYSICS")}
+            "scope": str(inventory.get("epistemic_scope") or "STANDARD_PHYSICS"),
+            "certified_ranges": dict(inventory.get("certified_output_ranges") or {})}
 
 
 def pinned_parameter_diagnostic(form: Any, binding: Mapping[str, Any]) -> "FormDiagnostic | None":
@@ -1267,6 +1386,20 @@ def pinned_parameter_diagnostic(form: Any, binding: Mapping[str, Any]) -> "FormD
                           symbols=tuple(i.name for i in bad))
 
 
+def _with_certified_ranges(problem: Any, binding: Mapping[str, Any] | None) -> Any:
+    """Name the certified reachable range of each zero-reaching divisor that an upstream law produces."""
+    if getattr(problem, "diagnosis", "") != "DIVISOR_REACHES_ZERO" or not binding:
+        return problem
+    ranges = binding.get("certified_ranges") or {}
+    known = [f"{s} is certified to lie in [{float(ranges[s][0]):.6g}, {float(ranges[s][1]):.6g}] {ranges[s][2]}"
+             for s in problem.symbols if s in ranges]
+    if not known:
+        return problem
+    more = " Upstream certified ranges: " + "; ".join(known) + "."
+    return FormDiagnostic(str(problem) + more, code=problem.code, field=problem.field, expression=problem.expression,
+                          hint=problem.hint + more, symbols=problem.symbols, diagnosis=problem.diagnosis)
+
+
 def preflight_form(form: Any, *, target_id: str | None = None, deep: bool = False,
                    refutation_ok: bool = False, binding: Mapping[str, Any] | None = None) -> str | None:
     """Zero-token dry compile. Returns None when the form compiles cleanly, else concise compiler diagnostics.
@@ -1288,7 +1421,8 @@ def preflight_form(form: Any, *, target_id: str | None = None, deep: bool = Fals
     except Exception as exc:  # noqa: BLE001 - a dry compile must never raise into the control loop
         return f"{type(exc).__name__}: {str(exc)[:300]}"
     if cand.clean:
-        return _fastpath_dry_run(form, refutation_ok=refutation_ok, pins=pins) if deep else None
+        problem = _fastpath_dry_run(form, refutation_ok=refutation_ok, pins=pins) if deep else None
+        return _with_certified_ranges(problem, binding)
     if cand.compile is not None and not cand.compile.ok:
         diags = "; ".join(f"{d.error_code} ({d.offending_collection}:{d.offending_id}): {d.math_explanation}"[:260]
                           for d in cand.compile.diagnostics[:4])
