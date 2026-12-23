@@ -12,9 +12,10 @@ from artifax_agent.control.failure_hints import TABLE
 from artifax_agent.control.form_projection import preflight_form
 from artifax_agent.control.loop_recovery import halt_reason
 from artifax_agent.schemas.llm_io import (ConstantDraft, ConstraintDraft, DesignVariableDraft, ObjectiveDraft,
-                                          TaskSpecDraft)
+                                          GoverningEquationDraft, TaskSpecDraft)
 from artifax_agent.service.engine_preflight import run_engine_preflight
-from artifax_agent.service.lock import draft_to_task_spec
+from artifax_agent.service.lock import draft_to_task_spec, drop_redundant_definitions
+from artifax_agent.control.sound_bounds import drop_unused_inputs
 from artifax_agent.service.lock_domain import shorten_long_symbols
 from artifax_agent.schemas.errors import ConfigError
 from artifax_agent.web.planner import (PlannerDirectiveLLM, _card_assumptions, _coefficient_assumptions, _kept_wording,
@@ -207,3 +208,26 @@ def test_a_refused_form_is_not_reported_as_physics_stagnation():
     assert halt_reason(refused, []).startswith("verification/projection stall")
     unsettled = [{"progress": False, "outcome": "FALSUM_INCONCLUSIVE", "fp": "c1: solver could not decide"}] * 3
     assert halt_reason(unsettled, []).startswith("physics stagnation")
+
+
+def test_an_unreadable_law_is_a_clean_refusal_not_a_crash():
+    draft = _pack_draft("depth")
+    bad = draft.model_copy(update={
+        "governing_equations": (GoverningEquationDraft(equation_id="bad", lhs_expr="E_usable",
+                                                       rhs_expr="d(E_rated)/dt [", unit_expr="J"),)})
+    assert drop_redundant_definitions(bad)[0] is not None
+    with pytest.raises(ConfigError):
+        draft_to_task_spec(bad, "maximise usable energy")
+
+
+def test_an_input_no_formula_uses_is_not_declared_to_the_verifier():
+    form = {"schema_version": "invar.form.sweep.v1", "quantifier": "forall_domain",
+            "searched": [{"name": n, "unit": "m", "low": "1", "high": "2"} for n in ("L", "D", "N_t")],
+            "parameters": [{"name": "k", "unit": "1", "value": "2"}, {"name": "unused_k", "unit": "1", "value": "3"}],
+            "formulas": [{"name": "A", "expr": "k*L*D", "unit": "m^2", "origin": "derived"}],
+            "conditions": [{"lhs": "A", "op": "<=", "rhs": "8"}], "claim_unit": "m^2",
+            "source_quote": "For every L, D, N_t, A <= 8 m^2", "extrema": []}
+    out, notes = drop_unused_inputs(form)
+    assert [x["name"] for x in out["searched"]] == ["L", "D"] and [x["name"] for x in out["parameters"]] == ["k"]
+    assert "N_t" not in out["source_quote"] and len(notes) == 2
+    assert drop_unused_inputs(out) == (out, [])

@@ -35,7 +35,7 @@ from .exporter import build_bundle, build_sim_archive, sweep_old_tmp
 from .assumptions import attach_planner_record
 from .planner import PlannerService, estimate_budget_fit
 from .preflight import Preflight
-from .revision_scope import asks_for_no_change
+from .revision_scope import asks_for_no_change, only_asks_to_resume
 from .project_store import ALLOWED_INTENTS, PROJECT_ID_PATTERN, ProjectStore
 from .run_manager import RunManager
 from . import spec_service
@@ -380,6 +380,7 @@ def create_app(
             "BUDGET_ABOVE_CEILING": 422,
             "TASK_SPEC_INVALID": 422,
             "REVISION_NO_CHANGE": 409,
+            "NOTHING_TO_RESUME": 409,
             "PLANNER_BAD_OUTPUT": 422,
             "POINT_OUT_OF_BOUNDS": 422,
             "UNKNOWN_DESIGN_VARIABLE": 422,
@@ -644,6 +645,9 @@ def create_app(
             err = ArtifaxError("INTENT_NOT_ALLOWED", f"cannot start a run in status {status}")
             err.allowed = ALLOWED_INTENTS.get(status, [])  # type: ignore[attr-defined]
             raise err
+        if body.directive_mode == "goal" and only_asks_to_resume(body.directive):   # would be read as a new design
+            raise ArtifaxError("NOTHING_TO_RESUME", "nothing is locked in this project, so there is no run to resume: "
+                               "send the design request to start one, or tag the project whose run you want to resume")
         limits = resolve_budget_limits(
             body.budget.preset,
             max_cost_usd=body.budget.max_cost_usd,

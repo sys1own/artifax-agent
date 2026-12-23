@@ -18,7 +18,8 @@ from ..service.revision import changes_vs_parent, keep_parent_wording, same_unit
 from .provenance import _si, user_quantities
 
 __all__ = ["Targets", "targeted_items", "restore_untargeted", "inherit_unchanged", "parent_diff", "inherited_keys",
-           "expression_key", "unrequested_additions", "wants_change", "revision_guard", "sealed_parent"]
+           "expression_key", "unrequested_additions", "wants_change", "revision_guard", "sealed_parent",
+           "only_asks_to_resume"]
 
 # the whole parent design is being turned into something else: nothing of it is pinned
 # The verb must act on the design as a whole: a "converter", "transformer" or "pivot" is a part, not a repurposing.
@@ -538,6 +539,16 @@ _BUDGET_TALK_RE = re.compile(
 _DESIGN_WORD_RE = re.compile(
     r"\d|[<>=\u2264\u2265]|\b(?:improv\w+|better|objective|material|long(?:er)?|short(?:er)?|light(?:er)?|heav\w+|"
     r"strong\w*|stiff\w*|cheap\w*|compact\w*)\b", re.I)
+
+
+_RESUME_ONLY_RE = re.compile(
+    r"\W*(?:please\s+)?(?:resume|continue|carry\s+on|keep\s+going|restart|retry|rerun)"
+    r"(?:\W+(?:it|this|that|the|a|an|my|previous|last|same|run|job|optimi[sz]ation|again|now|please|with|and))*\W*", re.I)
+
+
+def only_asks_to_resume(directive: str) -> bool:
+    """True when the whole message asks to carry a run on ("resume this run with a bigger budget"): it states no task."""
+    return _RESUME_ONLY_RE.fullmatch(_BUDGET_TALK_RE.sub(" ", directive or "").strip()) is not None
 
 
 def asks_for_no_change(directive: str, parent_task_spec: Mapping[str, Any] | None) -> bool:

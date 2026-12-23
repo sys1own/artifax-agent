@@ -148,8 +148,10 @@ def _locked_nothing(ws: Path, db: Any, row: Any) -> bool:
     if (ws / ART / MANIFEST).exists() or (ws / DOSSIER).exists() or (ws / ART / _SEAM_DIR_NAME).is_dir() \
             and any((ws / ART / _SEAM_DIR_NAME).iterdir()):
         return False
-    return not any(db.query(f"SELECT 1 FROM {table} WHERE run_id=? LIMIT 1", (row["run_id"],))
-                   for table in ("diagnostics", "terminal_certificates")) and not _snapshots(db, row["run_id"])
+    # INIT_LOCK records its own cycle-0 diagnostics (a clamped or truncated call); only a later cycle proves a lock
+    return not db.query("SELECT 1 FROM diagnostics WHERE run_id=? AND cycle_id > 0 LIMIT 1", (row["run_id"],)) \
+        and not db.query("SELECT 1 FROM terminal_certificates WHERE run_id=? LIMIT 1", (row["run_id"],)) \
+        and not _snapshots(db, row["run_id"])
 
 
 def _snapshots(db: Any, run_id: str) -> list[str]:

@@ -12,7 +12,7 @@ from artifax_agent.control.fsm import ArtifaxFSM, CycleRecord
 from artifax_agent.control.llm_agent import OuterLLMAgent
 from artifax_agent.docs_writer.dossier import read_assumed_values
 from artifax_agent.docs_writer.spec_context import SpecComponent, SpecEvidencePacket
-from artifax_agent.docs_writer.tech_spec import build_messages, render_fallback_body, verify_tech_spec
+from artifax_agent.docs_writer.tech_spec import _leak_findings, build_messages, render_fallback_body, verify_tech_spec
 from artifax_agent.falsum_seam.client import FalsumSeam
 from artifax_agent.schemas.budget import BudgetLimits
 from artifax_agent.schemas.errors import ConfigError
@@ -206,3 +206,9 @@ def test_a_conditional_infeasibility_is_stated_as_conditional():
     body = render_fallback_body(packet)
     assert "only if" in body and "law F = P/c" in body
     assert not any("conditional" in v for v in verify_tech_spec(body, packet).violations)
+
+
+def test_a_hyphenated_word_is_not_a_leaked_key_and_a_key_still_is():
+    assert "SECRET_LEAK" not in _leak_findings("the proof is task-specification-only and risk-averse", None)
+    assert "SECRET_LEAK" in _leak_findings("key sk-abcdefghij0123456789ABCDEF here", None)
+    assert "SECRET_LEAK" in _leak_findings("keysk-abcdefghij0123456789ABCDEF here", None)

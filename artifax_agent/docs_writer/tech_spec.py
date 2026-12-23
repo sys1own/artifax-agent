@@ -167,6 +167,10 @@ def _any_match(nums: Sequence[float], v: float) -> bool:
 
 
 # ================================================================================================== deterministic gate
+# "task-specification" holds the letters of an `sk-` key: inside a word, followed only by lowercase words, it is prose
+_HYPHENATED_WORD_RE = re.compile(r"(?<=[a-z])sk-(?=[a-z]+(?:-[a-z]+)*(?![A-Za-z0-9_-]))")
+
+
 def _leak_findings(text: str, workspace_root: Path | None) -> list[str]:
     found: list[str] = []
     try:
@@ -179,7 +183,8 @@ def _leak_findings(text: str, workspace_root: Path | None) -> list[str]:
     try:
         from hypo_verify.llm.errors import redact_secrets
 
-        if redact_secrets(text) != text:
+        prose = _HYPHENATED_WORD_RE.sub("sk ", text)
+        if redact_secrets(prose) != prose:
             found.append("SECRET_LEAK")
     except Exception:  # noqa: BLE001
         pass

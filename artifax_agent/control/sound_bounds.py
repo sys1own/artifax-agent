@@ -30,7 +30,7 @@ from .form_projection import _form_symbol_units, _probe_points, preflight_form, 
 
 __all__ = ["outward", "formula_enclosure", "canonical_source_quote",
            "with_canonical_quote", "snap_input_boxes", "repair_claim_bound", "positive_denominator_rewrite",
-           "normalize_form", "preflight_with_rewrite", "locked_thresholds", "render_infix", "CLAIM_MARGIN",
+           "normalize_form", "drop_unused_inputs", "preflight_with_rewrite", "locked_thresholds", "render_infix", "CLAIM_MARGIN",
            "loosen_claim_bound"]
 
 SWEEP = "invar.form.sweep.v1"
@@ -384,6 +384,46 @@ def positive_denominator_rewrite(form: Mapping[str, Any]) -> tuple[dict[str, Any
     return out, notes
 
 
+_PROSE_KEYS = frozenset({"source_quote", "problem_summary", "reasoning_notes", "note"})
+
+
+def drop_unused_inputs(form: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Remove declared inputs that no formula, balance, condition or extremum mentions.
+
+    Quantifying over an unused variable says nothing, but the archived claim keeps the symbol and the verifier's
+    duplicate check then fails (`KeyError`) for every later claim of the same shape."""
+    out: dict[str, Any] = json.loads(json.dumps(dict(form)))
+    used: set[str] = set()
+
+    def read(node: Any) -> None:
+        if isinstance(node, str):
+            used.update(re.findall(r"[A-Za-z_]\w*", node))
+        elif isinstance(node, list):
+            for v in node:
+                read(v)
+        elif isinstance(node, dict):
+            for k, v in node.items():
+                if k not in _PROSE_KEYS:
+                    read(v)
+
+    for key, value in out.items():
+        if key in _PROSE_KEYS:
+            continue
+        if key in ("searched", "parameters"):
+            read([{k: v for k, v in item.items() if k not in ("name", "unit")} for item in value or ()
+                  if isinstance(item, dict)])
+        else:
+            read(value)
+    notes: list[str] = []
+    for key in ("searched", "parameters"):
+        items = out.get(key) or []
+        kept = [x for x in items if not isinstance(x, dict) or x.get("name") in used]
+        if len(kept) != len(items) and (kept or key == "parameters"):
+            notes += [f"dropped unused input {x.get('name')}" for x in items if x not in kept]
+            out[key] = kept
+    return (with_canonical_quote(out), notes) if notes else (dict(form), notes)
+
+
 # ------------------------------------------------------------------------------------------------------- pipeline
 def normalize_form(form: Mapping[str, Any], *, constructive: bool,
                    ranges: Mapping[str, Sequence[Any]] | None = None,
@@ -397,7 +437,8 @@ def normalize_form(form: Mapping[str, Any], *, constructive: bool,
             notes += more
         out, more = repair_claim_bound(out, thresholds or {})
         notes += more
-    return with_canonical_quote(out), notes
+    out, more = drop_unused_inputs(out)
+    return with_canonical_quote(out), notes + more
 
 
 def preflight_with_rewrite(form: Mapping[str, Any], *, target_id: str, constructive: bool,

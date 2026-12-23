@@ -45,7 +45,7 @@ from .form_projection import (
     MODE_B_TARGETS, binding_from_inventory, diagnostic_fields, disambiguate_case_collisions, expected_schema_version, form_guidance, preflight_form,
     merge_repair_skeleton, prune_unknown_form_fields, canonicalize_scientific_literals, render_repair_feedback, target_schema,
 )
-from .sound_bounds import normalize_form, preflight_with_rewrite
+from .sound_bounds import drop_unused_inputs, normalize_form, preflight_with_rewrite
 from ..schemas.llm_io import (
     SLUG_PATTERN, AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, NlBriefOut, ReasoningArtifact,
     TaskSpecDelta, TaskSpecDraft, WiringIntent, normalize_cosmetic_slugs,
@@ -699,8 +699,9 @@ class OuterLLMAgent:
                 return candidate, None
             first = first or (candidate, problem)
         assert first is not None
-        if first[0] != dict(form) and preflight_form(dict(form), target_id=target_id, deep=True, **kwargs) is None:
-            return dict(form), None
+        written = drop_unused_inputs(form)[0]
+        if first[0] != written and preflight_form(written, target_id=target_id, deep=True, **kwargs) is None:
+            return written, None
         return first
 
     def _fallback_gate(self, proposal: HypothesisProposal, key: str, cycle_id: int) -> tuple[str | None, int]:

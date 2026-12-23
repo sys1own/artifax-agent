@@ -16,6 +16,7 @@ from artifax_agent.schemas.llm_io import (ConstantDraft, ConstraintDraft, Design
                                           ObjectiveDraft, TaskSpecDraft)
 from artifax_agent.service import ART, DB_NAME, LEDGER_NAME
 from artifax_agent.service.readonly import audit_workspace, never_locked, open_db
+from artifax_agent.web.revision_scope import only_asks_to_resume
 from artifax_agent.service.validity import declared_ranges, validity_notes
 from artifax_agent.storage.billing_ledger import BillingLedger
 from artifax_agent.storage.state_db import utc_now
@@ -101,6 +102,26 @@ def test_a_stop_during_init_lock_is_recorded_as_interrupted_not_budget_capped(tm
     assert report["passed"] and report["state"] == "INTERRUPTED_BEFORE_LOCK" and report["sealed"] is False
 
 
+def test_a_budget_wall_during_init_lock_offers_start_and_audits_as_never_locked(tmp_path, monkeypatch):
+    def walled(ws, **_kw):
+        _provisional_row(Path(ws))
+        db = open_db(Path(ws), read_only=False)
+        try:
+            with db.begin_immediate() as cur:       # the clamped reasoning call leaves its own diagnostics
+                cur.execute("INSERT INTO diagnostics (run_id, cycle_id, seq, kind, payload_json) VALUES (?,0,0,?,?)",
+                            ("run_prelock", "REASONING_TRUNCATED", "{}"))
+        finally:
+            db.close()
+        raise BudgetExceededAbort("cost_usd", 0.015, 0.015, "budget cap")
+
+    monkeypatch.setattr(worker, "start_run", walled)
+    monkeypatch.setattr(worker.BudgetLimits, "model_validate", classmethod(lambda cls, value: None))
+    worker.run_job(tmp_path, {"intent": "start", "goal": "g", "physics_profile": "standard", "limits": {}}, pricing={})
+    ended = [json.loads(x) for x in (tmp_path / ART / "events.jsonl").read_text(encoding="utf-8").splitlines()][-1]
+    assert ended["verdict"] is None and ended["locked"] is False and ended["next"] == ["start"]
+    assert audit_workspace(tmp_path)["state"] == "INTERRUPTED_BEFORE_LOCK"
+
+
 def test_blanking_the_task_of_a_sealed_workspace_is_still_tamper(tmp_path):
     seed_workspace(tmp_path)
     assert audit_workspace(tmp_path)["passed"]
@@ -170,3 +191,19 @@ def test_the_composer_keeps_the_cap_and_review_label():
     source = (STATIC / "app.js").read_text(encoding="utf-8")
     assert "localStorage.getItem('artifax.budget')" in source and "'Auto-fill & Review'" in source
     assert "rec.logEl.hidden = !!detail.verdict && !rec.logEl.children.length" in source
+
+
+@pytest.mark.parametrize("message,resume_only", [
+    ("Resume this run with the updated budget cap.", True), ("please continue", True),
+    ("retry the run with a $0.20 budget cap", True), ("Design a continuous conveyor roller", False),
+    ("Resume the design of a lighter beam", False), ("continue with a titanium spar", False),
+    ("Help me design a battery pack", False)])
+def test_only_a_bare_request_to_carry_on_is_refused_as_a_new_design(message, resume_only):
+    assert only_asks_to_resume(message) is resume_only
+
+
+def test_an_interrupted_project_never_reads_resume_as_a_new_design(client, web_cfg):
+    pid = client.post("/api/v1/projects", json={"display_name": "interrupted"}).json()["project_id"]
+    res = client.post(f"/api/v1/projects/{pid}/run", json={
+        "directive": "Resume this run with the updated budget cap.", "budget": {"preset": "quick"}})
+    assert res.status_code == 409 and "NOTHING_TO_RESUME" in res.text, res.text

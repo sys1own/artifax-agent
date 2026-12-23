@@ -417,9 +417,10 @@ def _check_metric_definition_consistency(draft: Any) -> None:
         lhs = bare_symbol(eq.lhs_expr)
         if lhs:
             try:
-                governing.setdefault(lhs, []).append((canonical_expr_key(rhs_ast(eq.rhs_expr)), eq.rhs_expr))
-            except Exception:
+                item = (canonical_expr_key(rhs_ast(eq.rhs_expr)), eq.rhs_expr)
+            except Exception:       # reported by validate_symbolic_constraints; it must leave no empty entry behind
                 continue
+            governing.setdefault(lhs, []).append(item)
 
     def check(kind: str, ident: str, metric_port: str, definition: str | None) -> None:
         if not definition:
@@ -485,9 +486,10 @@ def drop_redundant_definitions(draft: Any) -> tuple[Any, list[str]]:
         m = _BARE_SYMBOL_RE.fullmatch(eq.lhs_expr or "")
         if m:
             try:
-                governing.setdefault(m.group(1), []).append(rhs_ast(eq.rhs_expr))
+                law = rhs_ast(eq.rhs_expr)
             except Exception:
                 continue
+            governing.setdefault(m.group(1), []).append(law)
 
     def inline(node: Any, seen: frozenset[str]) -> Any:
         if isinstance(node, list):
