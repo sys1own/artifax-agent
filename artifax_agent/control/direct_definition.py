@@ -121,6 +121,28 @@ def _definitions(task: Any) -> dict[str, tuple[str, str, str]]:
     return {s: v[chosen.get(s, 0)] for s, v in options.items()}
 
 
+def may_read_as_metric(task: Any, output: str, port: str) -> bool:
+    """Whether an output named `output` may stand for the metric `port` on the strength of its unit alone.
+
+    Never when the lock says how `port` is computed (only that law computes it), and never when the lock already uses
+    `output` as a symbol of its own: a coolant outlet temperature is not the base temperature, although both are in K."""
+    metrics = [*(getattr(task, "objectives", ()) or ()), *(getattr(task, "constraints", ()) or ())]
+    if any(str(m.metric_port) == port and getattr(m, "definition_expr", None) for m in metrics):
+        return False
+    used = {str(m.metric_port) for m in metrics}
+    used |= {d.name for d in getattr(task, "design_variables", ()) or ()}
+    constants = getattr(task, "global_constants", None) or {}
+    used |= set(constants) if isinstance(constants, Mapping) else {c.name for c in constants}
+    texts = [getattr(m, "definition_expr", None) for m in metrics]
+    for eq in getattr(task, "governing_equations", ()) or ():
+        if any((side := _BARE.match(text or "")) and side.group(1) == port for text in (eq.lhs_expr, eq.rhs_expr)):
+            return False
+        texts += [eq.lhs_expr, eq.rhs_expr]
+    for text in texts:
+        used |= set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text or ""))
+    return output == port or output not in used
+
+
 def definition_of(task: Any, symbol: str) -> tuple[str, str, str] | None:
     return _definitions(task).get(symbol)
 

@@ -51,7 +51,7 @@ from .cycle_brief import build_brief
 from .diagnostics import prefix_code, truncate_words
 from .form_projection import binding_from_inventory, pinned_parameter_diagnostic, preflight_form
 from .dag_synthesis import ready_locked_laws, unbounded_locked_laws
-from .direct_definition import build_definition_sweep_form, definition_component_id
+from .direct_definition import build_definition_sweep_form, definition_component_id, may_read_as_metric
 from .sound_bounds import locked_thresholds, preflight_with_rewrite
 from .widened_recert import widen_form_to_child_box
 from .implicit_binding import build_implicit_balance_form, implicit_component_id
@@ -1678,8 +1678,9 @@ class ArtifaxFSM:
     def _bind_addressed_metric(self, wires: Sequence[PortWire], cand: CertifiedComponent,
                                target_mid: str) -> tuple[PortWire, ...]:
         """Bind the open metric the candidate addresses (and every sibling metric reading the same metric symbol) to the
-        candidate's ONLY output when that has the exact SI dimension and its name differs from the metric symbol. Port
-        roles are lowercase enum values: the v1 comparison against uppercase names never matched, so this never ran."""
+        candidate's ONLY output when that has the exact SI dimension and its name differs from the metric symbol, and the
+        lock does not say the two are different quantities (`may_read_as_metric`). Port roles are lowercase enum values:
+        the v1 comparison against uppercase names never matched, so this never ran."""
         from hypo_verify.ir.units import UnitError, parse_unit
         metrics = ([(OBJECTIVE, o.objective_id, o.metric_port, o.unit_expr, None) for o in self.task.objectives]
                    + [(CONSTRAINT, k.constraint_id, k.metric_port, None, tuple(k.si_dim_q7)) for k in self.task.constraints])
@@ -1700,7 +1701,8 @@ class ArtifaxFSM:
                 except (UnitError, ValueError):
                     continue
             # a dimensionless output matches every ratio-valued metric by dimension alone: never guess for those
-            matching = [q.name for q in producing if tuple(q.si_dim_q7) == q7 and any(q7)]
+            matching = [q.name for q in producing
+                        if tuple(q.si_dim_q7) == q7 and any(q7) and may_read_as_metric(self.task, q.name, port)]
             if len(matching) == 1:
                 out.append(PortWire(wire_id=f"w_{cand.component_id}_{matching[0]}__{dst_kind.strip('$').lower()}_{mid}",
                                     src_component=cand.component_id, src_port=matching[0],

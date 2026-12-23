@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,6 +29,7 @@ from artifax_agent.governance.budget_governor import ledger_spend
 from artifax_agent.schemas.errors import ConfigError
 from artifax_agent.schemas.llm_io import (ConstantDraft, ConstraintDraft, DesignVariableDraft, GoverningEquationDraft,
                                           ObjectiveDraft, TaskSpecDraft)
+from artifax_agent.schemas.system_ir import SlotRole
 from artifax_agent.service.design_dependence import dependency_map, independent_constraints
 from artifax_agent.service.lock import draft_to_task_spec, drop_redundant_definitions
 from tests.artifax.campaign import setup_campaign
@@ -295,6 +297,25 @@ def test_a_definition_that_only_inlines_the_other_governing_equations_is_dropped
         with pytest.raises(ConfigError) as err:
             draft_to_task_spec(kept, "minimise T_base with T_base <= 400 K")
         assert err.value.code == "TASK_DEFINITION_GOVERNING_MISMATCH"
+
+
+def test_an_intermediate_is_never_wired_to_a_metric_just_because_the_units_match() -> None:
+    """Live cold plate: the coolant outlet temperature, built toward the base temperature, was certified as it."""
+    kelvin = (0, 0, 0, 0, 1, 0, 0)
+    law = lambda lhs, rhs: SimpleNamespace(lhs_expr=lhs, rhs_expr=rhs)  # noqa: E731
+    metric = SimpleNamespace(objective_id="min_t", metric_port="T_base_max", unit_expr="K")
+
+    def bound(output: str, equations: tuple) -> set[str]:
+        task = SimpleNamespace(objectives=[metric], constraints=[], design_variables=[], global_constants={},
+                               governing_equations=equations)
+        cand = SimpleNamespace(component_id="c", ports=[SimpleNamespace(name=output, role=SlotRole.OUTPUT_PORT, si_dim_q7=kelvin)])
+        return {w.src_port for w in ArtifaxFSM._bind_addressed_metric(SimpleNamespace(task=task), (), cand, "min_t")}
+
+    balance = law("T_in + Q_load / (m_dot * c_p)", "T_out")      # written with its sides swapped, as the live lock had it
+    assert bound("T_out", (balance, law("T_out + Q_load * R_th", "T_base_max"))) == set()
+    assert bound("T_guess", (law("T_base_max", "T_out + Q_load * R_th"), balance)) == set()   # the metric has its own law
+    assert bound("T_out", (balance,)) == set()                   # the lock already means something else by T_out
+    assert bound("T_base", ()) == {"T_base"}                     # an unknown name with no locked law is still bound
 
 
 # ------------------------------------------------------------------------------------------ control-plane failure
