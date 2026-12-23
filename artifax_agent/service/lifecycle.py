@@ -13,7 +13,7 @@ from ..schemas.errors import TERMINAL_VERDICT_EXIT, ConfigError, ExitCode, Integ
 from . import ART, DB_NAME, LEDGER_NAME
 from .assemble import assemble_fsm
 from .engine_preflight import run_engine_preflight
-from .lock import draft_to_task_spec
+from .lock import draft_to_task_spec, drop_redundant_definitions
 from .lock_domain import check_domain_wellposedness, rename_reserved_symbols, repair_auxiliary_bounds
 from .locking import RunLock
 from .readonly import latest_run, open_db
@@ -374,6 +374,10 @@ def start_run(
                     """A draft is first flagged by `_validate_draft`, and its exact diagnostic goes back to the translator (one
                     bounded repair pass). Only a LATER draft that still carries the defect is repaired deterministically:
                     un-stated endpoints of attributable defects move inward, on the record."""
+                    d, redundant = drop_redundant_definitions(d)
+                    if redundant:
+                        init_diag(ws, db, run_id, "LOCK_REDUNDANT_DEFINITION_DROPPED", {"notes": redundant, "action": "deterministic_drop"})
+                        _log("INIT_LOCK: " + "; ".join(redundant))
                     d, symbols = rename_reserved_symbols(d)
                     if symbols:
                         init_diag(ws, db, run_id, "LOCK_RESERVED_SYMBOL_RENAMED", {"renamed": symbols, "action": "deterministic_rename"})

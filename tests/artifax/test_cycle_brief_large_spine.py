@@ -29,7 +29,7 @@ from artifax_agent.schemas.errors import ConfigError
 from artifax_agent.schemas.llm_io import (ConstantDraft, ConstraintDraft, DesignVariableDraft, GoverningEquationDraft,
                                           ObjectiveDraft, TaskSpecDraft)
 from artifax_agent.service.design_dependence import dependency_map, independent_constraints
-from artifax_agent.service.lock import draft_to_task_spec
+from artifax_agent.service.lock import draft_to_task_spec, drop_redundant_definitions
 from tests.artifax.campaign import setup_campaign
 from tests.artifax.test_e2e_ramjet import DRAFT
 
@@ -266,6 +266,35 @@ def test_a_law_the_verifier_cannot_decide_tightly_is_certified_with_the_unsplit_
     checked, problem, notes = preflight_with_rewrite(fin, target_id="PARAM_SWEEP_UNIVERSAL", constructive=True)
     assert problem is None and any("unsplit" in n for n in notes), str(problem)
     assert 11.0 < float(checked["conditions"][0]["rhs"]) < 20.0
+
+
+def test_a_definition_that_only_inlines_the_other_governing_equations_is_dropped_not_fatal() -> None:
+    law = "T_in + Q * (R_base + R_conv)"
+    inlined = "T_in + Q * (t / (k * A) + 1 / (h * A))"
+
+    def draft(definition: str) -> TaskSpecDraft:
+        return TaskSpecDraft(
+            task_id="plate", physical_regime="steady conduction", required_subsystems=("plate",),
+            design_variables=(DesignVariableDraft(name="t", unit_expr="m", lo=0.001, hi=0.01),),
+            objectives=(ObjectiveDraft(objective_id="min_t", metric_port="T_base", direction="MINIMIZE", unit_expr="K",
+                                       definition_expr=definition),),
+            constraints=(ConstraintDraft(constraint_id="t_max", description="base temperature at most 400 K",
+                                         metric_port="T_base", comparator="<=", threshold=400, unit_expr="K"),),
+            global_constants=tuple(ConstantDraft(name=n, value=v, unit_expr=u) for n, v, u in (
+                ("T_in", 300, "K"), ("Q", 100, "W"), ("k", 180, "W/(m*K)"), ("h", 900, "W/(m^2*K)"), ("A", 0.01, "m^2"))),
+            governing_equations=tuple(GoverningEquationDraft(equation_id=f"eq_{lhs.lower()}", lhs_expr=lhs, rhs_expr=rhs, unit_expr=u)
+                                      for lhs, rhs, u in (("T_base", law, "K"), ("R_base", "t / (k * A)", "K/W"),
+                                                          ("R_conv", "1 / (h * A)", "K/W"))))
+
+    fixed, notes = drop_redundant_definitions(draft(inlined))
+    assert notes and fixed.objectives[0].definition_expr is None
+    assert draft_to_task_spec(fixed, "minimise T_base with T_base <= 400 K").objectives[0].definition_expr is None
+    for different in ("T_in + Q * (t / (k * A))", "T_in + Q * (R_base + 2 * R_conv)"):
+        kept, notes = drop_redundant_definitions(draft(different))
+        assert not notes and kept.objectives[0].definition_expr == different
+        with pytest.raises(ConfigError) as err:
+            draft_to_task_spec(kept, "minimise T_base with T_base <= 400 K")
+        assert err.value.code == "TASK_DEFINITION_GOVERNING_MISMATCH"
 
 
 # ------------------------------------------------------------------------------------------ control-plane failure

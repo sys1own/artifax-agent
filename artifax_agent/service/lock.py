@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import math
+import random
 import re
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from ..control.input_normalizer import normalize_thousands
 from ..schemas.engine_contract import MAX_SYMBOL_LENGTH
@@ -429,6 +430,86 @@ def _check_metric_definition_consistency(draft: Any) -> None:
         check("objective", o.objective_id, o.metric_port, getattr(o, "definition_expr", None))
     for k in draft.constraints:
         check("constraint", k.constraint_id, k.metric_port, getattr(k, "definition_expr", None))
+
+
+def _same_law(a: Any, b: Any, design: Mapping[str, tuple[float, float]], constants: Mapping[str, float]) -> bool:
+    """Do two expression ASTs agree at random points of the declared box? Any unevaluable point answers no."""
+    from ..composition.rhs_expr import eval_rhs_ast
+    from ..composition.system_ir import expr_free_symbols, expr_of
+
+    draw = random.Random(0)   # seeded: the lock must not depend on the run
+    names = sorted(set(expr_free_symbols(expr_of(a))) | set(expr_free_symbols(expr_of(b))))
+    for _ in range(48):
+        env = {"pi": math.pi, "e_euler": math.e}
+        for n in names:
+            if n in design:
+                env[n] = draw.uniform(*design[n])
+            elif n in constants:
+                env[n] = constants[n]
+            elif n not in env:
+                env[n] = draw.uniform(0.5, 2.0)
+        try:
+            x, y = eval_rhs_ast(a, env), eval_rhs_ast(b, env)
+        except (ArithmeticError, ValueError, KeyError):
+            return False
+        if not (math.isfinite(x) and math.isfinite(y) and math.isclose(x, y, rel_tol=1e-9)):
+            return False
+    return True
+
+
+def drop_redundant_definitions(draft: Any) -> tuple[Any, list[str]]:
+    """Omit a `definition_expr` that only substitutes other locked governing equations into the law of its metric.
+
+    Such a second copy states nothing new, yet `_check_metric_definition_consistency` rejects it because it changes the
+    metric's interface. Dropping it leaves the governing equality as the one law. A definition that computes something
+    else is kept, so that check still rejects it."""
+    from ..composition.rhs_expr import canonical_expr_key, rhs_ast
+
+    design = {d.name: (float(d.lo), float(d.hi)) for d in draft.design_variables}
+    constants = {c.name: float(c.value) for c in draft.global_constants}
+    governing: dict[str, list[Any]] = {}
+    for eq in draft.governing_equations or ():
+        m = _BARE_SYMBOL_RE.fullmatch(eq.lhs_expr or "")
+        if m:
+            try:
+                governing.setdefault(m.group(1), []).append(rhs_ast(eq.rhs_expr))
+            except Exception:
+                continue
+
+    def inline(node: Any, seen: frozenset[str]) -> Any:
+        if isinstance(node, list):
+            return [inline(v, seen) for v in node]
+        if not isinstance(node, dict):
+            return node
+        name = node.get("name")
+        if node.get("kind") == "sym" and name in governing and name not in seen and name not in design | constants.keys():
+            return inline(governing[name][0], seen | {name})
+        return {k: inline(v, seen) for k, v in node.items()}
+
+    notes: list[str] = []
+
+    def clean(item: Any) -> Any:
+        definition = getattr(item, "definition_expr", None)
+        metric = str(item.metric_port).rsplit(".", 1)[-1]
+        if not definition or metric not in governing:
+            return item
+        try:
+            own = rhs_ast(definition)
+            if canonical_expr_key(own) in {canonical_expr_key(g) for g in governing[metric]}:
+                return item
+            here = frozenset({metric})
+            if not any(_same_law(inline(own, here), inline(g, here), design, constants) for g in governing[metric]):
+                return item
+        except Exception:
+            return item   # unreadable: left to the parse and consistency checks
+        notes.append(f"{metric}: omitted definition_expr {definition!r}, the governing equations already compute it")
+        return item.model_copy(update={"definition_expr": None})
+
+    objectives = tuple(clean(o) for o in draft.objectives)
+    constraints = tuple(clean(k) for k in draft.constraints)
+    if not notes:
+        return draft, []
+    return draft.model_copy(update={"objectives": objectives, "constraints": constraints}), notes
 
 
 def _check_constraint_direction_language(draft: Any) -> None:
