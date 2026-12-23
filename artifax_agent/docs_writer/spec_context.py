@@ -45,7 +45,7 @@ _FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 _WS_RE = re.compile(r"\s+")
 
 CERTIFIED_VERDICTS = ("GOAL_ACHIEVED_CERTIFIED", "PARETO_CONVERGED_CERTIFIED", "FRONTIER_EXHAUSTED_CERTIFIED")
-INFEASIBLE_VERDICTS = ("DEFINITIVE_INFEASIBILITY_CERTIFIED",)
+INFEASIBLE_VERDICTS = ("DEFINITIVE_INFEASIBILITY_CERTIFIED", "CONDITIONAL_INFEASIBILITY_CERTIFIED")
 
 
 def verdict_class(verdict: str | None) -> str:
@@ -139,6 +139,8 @@ class SpecEvidencePacket(_M):
     constraints: list[SpecConstraint] = Field(default_factory=list)
     governing_equations: list[dict[str, str]] = Field(default_factory=list)
     constants: list[dict[str, Any]] = Field(default_factory=list)
+    ai_assumed: list[str] = Field(default_factory=list)    # sealed items the user did not state
+    validity_notes: list[str] = Field(default_factory=list)  # empirical ranges left or undeclared
     # ---- active SystemModelIR
     components: list[SpecComponent] = Field(default_factory=list)
     wires: list[str] = Field(default_factory=list)
@@ -662,6 +664,7 @@ def build_spec_evidence_packet(
     compiled simulator, a fresh cargo build, or the sandboxed Python oracle is used, in that order."""
     from ..composition.tx_store import TxStore
     from ..governance.refutation_ledger import RefutationLedger
+    from .dossier import read_assumed_laws, read_assumed_values, read_validity_notes
     from ..service.readonly import latest_run, open_db
     from ..storage.run_manifest import read_manifest
 
@@ -710,6 +713,8 @@ def build_spec_evidence_packet(
                        "mus_expressions": [str(x)[:240] for x in list(p.get("mus_expressions") or ())[:8]],
                        "law_vault_runs": dict(sorted((p.get("law_vault_runs") or {}).items())),
                        "scope": p.get("scope", "CERTIFIED_LAWS"), "partial_closure": bool(p.get("partial_closure", False))}
+                if p.get("assumed_premises"):
+                    inf["assumed_premises"] = [str(x)[:240] for x in p["assumed_premises"][:12]]
         rationale = _rationale_excerpts(db, run_id, art)
         spend = _total_spend(db, run_id)
         cycles = int(run["current_cycle"] or 0)
@@ -742,7 +747,8 @@ def build_spec_evidence_packet(
                              for e in (getattr(task, "governing_equations", ()) or ())],
         constants=[{"name": n, "value": v[0], "unit": v[1]} for n, v in sorted(consts.items())],
         certified_bounds=bounds, supersessions=supers[:6], refutations=refs, bottlenecks=bottlenecks,
-        rationale_excerpts=rationale, infeasibility=inf,
+        ai_assumed=(read_assumed_values(ws) + [f"law {s}" for s in read_assumed_laws(ws)[0]])[:40],
+        rationale_excerpts=rationale, infeasibility=inf, validity_notes=read_validity_notes(ws),
     )
     if bounds and verdict_class(verdict) == "CERTIFIED":
         packet.optimality = "best certified design is within the locked optimality gap of the Falsum-certified bound"

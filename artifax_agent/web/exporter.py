@@ -18,7 +18,7 @@ from hypo_verify.research.zip_export import ExportBlockedError, scan_archive_for
 
 from ..docs_writer.reporter import DOSSIER, MANIFEST, PROGRESS_LOG
 from ..docs_writer.tech_spec import TECH_SPEC, TECH_SPEC_META
-from ..schemas.errors import ArtifaxError, ConfigError
+from ..schemas.errors import DESIGN_CERTIFIED_VERDICTS, ArtifaxError, ConfigError
 from ..service import ART, DB_NAME, LEDGER_NAME
 from ..service.lineage import verify_lineage
 from ..service.readonly import active_ir, audit_workspace, emit_sim_files, latest_run, open_db
@@ -328,7 +328,7 @@ def build_sim_archive(
         err.failed_checks = failed  # type: ignore[attr-defined]
         raise err
 
-    certified = bool(verdict and str(verdict).endswith("_CERTIFIED"))
+    certified = str(verdict or "") in DESIGN_CERTIFIED_VERDICTS
     if not certified and not allow_unverified:
         raise ArtifaxError(
             "EXPORT_UNVERIFIED",

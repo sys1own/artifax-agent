@@ -55,7 +55,7 @@ ANCHOR_REL_TOL = 5e-3
 MIN_ANCHOR_COVERAGE = 0.6
 
 _VERDICT_TOKENS = ("GOAL_ACHIEVED_CERTIFIED", "PARETO_CONVERGED_CERTIFIED", "FRONTIER_EXHAUSTED_CERTIFIED", "DEFINITIVE_INFEASIBILITY_CERTIFIED",
-                   "BUDGET_EXHAUSTED_CHECKPOINTED", "STALLED_CIRCUIT_BREAKER", "FATAL_INTEGRITY_HALT",
+                   "CONDITIONAL_INFEASIBILITY_CERTIFIED", "BUDGET_EXHAUSTED_CHECKPOINTED", "STALLED_CIRCUIT_BREAKER", "FATAL_INTEGRITY_HALT",
                    "FATAL_TOOLCHAIN_HALT")
 _VERDICT_RE = re.compile(r"\b(" + "|".join(_VERDICT_TOKENS) + r")\b")
 _NEGATION_RE = re.compile(
@@ -150,12 +150,13 @@ def extract_numbers(text: str) -> list[float]:
 
 
 def _numbers_match(n: float, v: float, *, tol: float = ANCHOR_REL_TOL) -> bool:
-    """`n` reproduces `v` within 3+ significant digits, directly or through an SI/percent scale prefix (MPa vs Pa)."""
+    """`n` reproduces `v` within 3+ significant digits, directly or through an SI prefix or centi/percent scale (MPa vs Pa).
+    A bare factor of ten is not a unit: it would let a wrong ratio pass as a rescaled sealed number."""
     if v == 0.0:
         return abs(n) <= 1e-12
     if n == 0.0:
         return False
-    for k in (0, 3, -3, 6, -6, 9, -9, 12, -12, 2, -2, 1, -1):
+    for k in (0, 3, -3, 6, -6, 9, -9, 12, -12, 2, -2):
         if abs(n * (10.0 ** k) - v) <= tol * abs(v):
             return True
     return False
@@ -230,6 +231,46 @@ def _contradiction_rows(text: str, packet: SpecEvidencePacket) -> list[str]:
     return bad
 
 
+def _assumed_premises(packet: SpecEvidencePacket) -> list[str]:
+    return [str(x) for x in (packet.infeasibility or {}).get("assumed_premises") or ()]
+
+
+_PERCENT_RE = re.compile(r"(?<![A-Za-z0-9_.])(\d+(?:\.\d+)?)\s*(?:\\?%|percent\b)")
+_CERTIFIED_LAW_RE = re.compile(
+    r"(?i)\bcertified\s+(?:[a-z-]+\s+){0,2}(?:law|equation|relation|formula|model|component)s?\b"
+    r"|\b(?:law|equation|relation|formula)s?\b[^.;]{0,60}\b(?:is|are|was|were|been)\s+certified\b")
+
+
+def _unverified_percentages(body: str, packet: SpecEvidencePacket) -> list[str]:
+    """Percentages that are neither a sealed number nor a sealed fraction: ratios the writer derived by itself."""
+    universe = numeric_universe(packet)
+    bad = []
+    for text in _PERCENT_RE.findall(_normalise_numbers(body)):
+        p = float(text)
+        if p in (0.0, 1.0, 100.0):
+            continue
+        if not any(math.isclose(p, abs(u) * k, rel_tol=ANCHOR_REL_TOL) for u in universe for k in (1.0, 100.0)):
+            bad.append(text)
+    return list(dict.fromkeys(bad))
+
+
+def _uncertified_called_certified(body: str, packet: SpecEvidencePacket) -> str | None:
+    """A sentence that calls a relation certified when no vault receipt stands behind it."""
+    receipted = [c for c in packet.components if c.vault_run_id]
+    produced = {str(o.get("name")) for c in receipted for o in c.outputs}
+    unreceipted = [str(e.get("id")) for e in packet.governing_equations
+                   if e.get("equation", "").split("=", 1)[0].strip() not in produced]
+    for s in _sentences(body):
+        if s.lstrip().startswith("#") or _NEGATION_RE.search(s):
+            continue
+        if not receipted and _CERTIFIED_LAW_RE.search(s):
+            return s.strip()[:120]
+        if re.search(r"(?i)\bcertified\b", s) and any(
+                re.search(rf"(?<![A-Za-z0-9_]){re.escape(i)}(?![A-Za-z0-9_])", s) for i in unreceipted):
+            return s.strip()[:120]
+    return None
+
+
 def verify_tech_spec(text: str, packet: SpecEvidencePacket, *, workspace_root: Path | None = None) -> GateReport:
     """Deterministic, zero-token Post-LLM Grounding, Verdict-Scope & Leak-Safety gate."""
     rep = GateReport()
@@ -255,6 +296,9 @@ def verify_tech_spec(text: str, packet: SpecEvidencePacket, *, workspace_root: P
                                   "without a certified design")
     if vclass == "INFEASIBLE" and not re.search(r"(?i)infeasib", body):
         rep.violations.append("VERDICT_OMITTED: a certified-infeasible run must state the infeasibility explicitly")
+    if _assumed_premises(packet) and not (re.search(r"(?i)assum", body) and re.search(r"(?i)conditional|only if|provided", body)):
+        rep.violations.append("VERDICT_OVERCLAIM: the infeasibility holds only under AI-assumed premises; say it is "
+                              "conditional and list the assumptions")
     if vclass == "PARTIAL" and not re.search(r"(?i)\b(?:preliminary|partial)\b", body):
         rep.violations.append("VERDICT_OMITTED: a partial/checkpointed run must be labelled preliminary or partial")
     if packet.is_conditional_shbt:
@@ -265,6 +309,11 @@ def verify_tech_spec(text: str, packet: SpecEvidencePacket, *, workspace_root: P
                     and not _NEGATION_RE.search(s):
                 rep.violations.append("SCOPE_OVERCLAIM: text claims experimental validation of an SHBT-conditional model")
                 break
+
+    uncertified = _uncertified_called_certified(body, packet)
+    if uncertified:
+        rep.violations.append("VERDICT_OVERCLAIM: an item without a vault receipt is described as certified "
+                              f"({uncertified!r})")
 
     # ---- 2. structure / hygiene of the Markdown itself
     if len(re.findall(r"(?m)^##\s", body)) < 3:
@@ -294,6 +343,10 @@ def verify_tech_spec(text: str, packet: SpecEvidencePacket, *, workspace_root: P
             rep.violations.append(f"ANCHOR_COVERAGE: only {hit}/{len(anchors)} sealed numbers are reproduced")
     for msg in _contradiction_rows(body, packet):
         rep.violations.append("NUMERIC_CONTRADICTION: " + msg)
+    percentages = _unverified_percentages(body, packet)
+    if percentages:
+        rep.violations.append(f"UNVERIFIED_RATIO: percentages {percentages[:4]} appear nowhere in the evidence packet; do "
+                              "not derive percentage ratios")
 
     # ---- 4. leak & hygiene scan
     for kind in _leak_findings(body, workspace_root):
@@ -322,6 +375,7 @@ AT_UPPER_BOUND / INTERIOR), binding constraints and margins, and sensitivities (
 gradients). Say explicitly which variables are pinned by bounds and which carry the load.
 5. rationale_excerpts are tagged NON_AUTHORITATIVE_DESIGN_RATIONALE: use them only for physical narrative; never let them \
 override a sealed number or the verdict.
+Derive no percentage ratios of your own. Call a relation certified only when its component carries a vault run id.
 6. State modeling assumptions and limitations ONLY from the packet (certified domain boxes, locked constants, component \
 equations). Mark anything beyond the packet as a non-certified engineering suggestion.
 7. Output plain Markdown only: no code fence around the whole answer, no HTML, no links or URLs, no images, no title line \
@@ -357,8 +411,8 @@ impossible. Do NOT present a feasible design. Write exactly these sections, in t
 ## 1. Executive Summary: Why The Specification Is Infeasible
 ## 2. Locked Requirements
 (design variables with bounds, objectives, hard constraints, constants as tables)
-## 3. Certified Laws And The Conflicting Constraint Core
-(walk through the certified component laws and the infeasibility certificate's MUS conflict from the packet)
+## 3. Governing Relations And The Conflicting Constraint Core
+(walk through the component laws; call one certified only if the packet gives it a vault run id and the infeasibility certificate's MUS conflict from the packet)
 ## 4. Physical Ceiling Versus Requested Target
 (quantify only what the packet supports; if a ceiling is not in the packet, say it is not quantified there)
 ## 5. Verification Provenance
@@ -383,16 +437,29 @@ design is certified or optimal. Write exactly these sections, in this order:
 _SHBT_RULE = """EPISTEMIC SCOPE: this run is CONDITIONAL_SHBT_MODEL. Section 1 must state that every result is conditional on the \
 sealed SHBT knowledge pack and is NOT experimental validation of Static Holographic Boundary Theory. Use the literal token \
 CONDITIONAL_SHBT_MODEL.
-Call a law a pack law only when the packet says so: if the verdict reason states that no SHBT pack law is in the minimal \
-core, say that the core holds classical and locked relations only.
+Call a law a pack law only when the packet says so.
+"""
+
+_NO_PACK_LAW_RULE = """The verdict reason states that no SHBT pack law is in the minimal core: say that the core holds \
+classical and locked relations only.
+"""
+
+
+_CONDITIONAL_RULE = """CONDITIONAL RESULT: the proof rests on infeasibility.assumed_premises, which the user never stated. It is \
+NOT an unconditional impossibility. Section 1 must say the specification is infeasible only if those AI-assumed premises \
+hold, and list every one of them; section 6 must include checking or replacing them.
 """
 
 
 def _system_prompt(packet: SpecEvidencePacket) -> str:
     tmpl = {"CERTIFIED": _SECTIONS_CERTIFIED, "INFEASIBLE": _SECTIONS_INFEASIBLE}.get(packet.verdict_class, _SECTIONS_PARTIAL)
     s = SYSTEM_PROMPT_BASE + "\n" + tmpl.format(verdict=packet.verdict or "IN_PROGRESS")
+    if _assumed_premises(packet):
+        s += "\n" + _CONDITIONAL_RULE
     if packet.is_conditional_shbt:
         s += "\n" + _SHBT_RULE
+        if re.search(r"(?i)no SHBT pack law", packet.termination_reason):
+            s += _NO_PACK_LAW_RULE
     return s
 
 
@@ -613,11 +680,17 @@ def render_fallback_body(p: SpecEvidencePacket) -> str:
         L += recs
     elif cls == "INFEASIBLE":
         inf = p.infeasibility or {}
+        assumed = _assumed_premises(p)
+        claim = ("The locked requirements are infeasible." if not assumed else
+                 "Conditional result: the locked requirements are infeasible only if the AI-assumed premises below hold.")
         L += ["## 1. Executive Summary: Why The Specification Is Infeasible", "",
-              f"The locked requirements are infeasible. Sealed verdict: `{p.verdict}` (method {inf.get('method', 'n/a')}). "
-              f"No feasible design exists inside the locked design-variable boxes.{scope}", "",
-              "## 2. Locked Requirements"] + _requirements_tables(p)
-        L += ["", "## 3. Certified Laws And The Conflicting Constraint Core", ""] + _architecture_lines(p)
+              f"{claim} Sealed verdict: `{p.verdict}` (method {inf.get('method', 'n/a')}). "
+              f"No feasible design exists inside the locked design-variable boxes{' under those premises' if assumed else ''}."
+              f"{scope}", ""]
+        if assumed:
+            L += ["AI-assumed premises (not stated by the user):"] + [f"- `{a}`" for a in assumed] + [""]
+        L += ["## 2. Locked Requirements"] + _requirements_tables(p)
+        L += ["", "## 3. Governing Relations And The Conflicting Constraint Core", ""] + _architecture_lines(p)
         L += ["", "Minimal unsatisfiable core (certificate 0x17):"]
         L += [f"- {lbl}: {expr}" for lbl, expr in zip(inf.get("mus") or (), inf.get("mus_expressions") or ())] or ["- not recorded"]
         L += ["", "## 4. Physical Ceiling Versus Requested Target", "",
@@ -654,7 +727,7 @@ def render_provenance_header(p: SpecEvidencePacket, *, model_id: str, source: st
     out = [f"# TECH_SPEC: {p.task_id}", "",
            "Technology Specification. This narrative is NOT part of the cryptographic seal; it is derived from sealed run "
            "state and may be regenerated at any time.", "",
-           f"- Verdict: `{p.verdict or 'IN_PROGRESS'}` ({'certified' if p.verdict_class == 'CERTIFIED' else 'certified infeasibility' if p.verdict_class == 'INFEASIBLE' else 'NOT a certified design'})",
+           f"- Verdict: `{p.verdict or 'IN_PROGRESS'}` ({'certified' if p.verdict_class == 'CERTIFIED' else ('conditional infeasibility' if _assumed_premises(p) else 'certified infeasibility') if p.verdict_class == 'INFEASIBLE' else 'NOT a certified design'})",
            f"- Physics Profile: `{p.physics_profile}`" + (" (CONDITIONAL_SHBT_MODEL)" if p.is_conditional_shbt else ""),
            f"- Sealed inputs: TaskSpec (0x10) `{(seals.get('task_lock_0x10') or 'none')[:16]}`, SystemModelIR (0x11) "
            f"`{(seals.get('system_model_ir_0x11') or 'none')[:16]}`, run_manifest (0x16) "
@@ -669,9 +742,17 @@ def render_provenance_header(p: SpecEvidencePacket, *, model_id: str, source: st
         else:
             out += [f"> **Physics profile notice:** this run used the `{p.physics_profile}` profile; its sealed epistemic scope "
                     "is `STANDARD_PHYSICS`. No SHBT conditionality applies unless the dossier states CONDITIONAL_SHBT_MODEL.", ""]
+    if p.ai_assumed:
+        out += ["> **AI-ASSUMED ITEMS:** the user did not state these; results hold only as far as they do: "
+                + "; ".join(f"`{a}`" for a in p.ai_assumed) + ".", ""]
+    if p.validity_notes:
+        out += ["> **EMPIRICAL VALIDITY:** " + "; ".join(p.validity_notes) + ".", ""]
     if p.verdict_class == "PARTIAL":
         out += ["> **PRELIMINARY / UNVERIFIED PARTIAL SPECIFICATION:** the run did not reach a certified verdict. Nothing "
                 "below is a certified design.", ""]
+    elif p.verdict_class == "INFEASIBLE" and _assumed_premises(p):
+        out += ["> **CONDITIONAL INFEASIBILITY:** the requested specification is impossible only if these AI-assumed "
+                "premises hold: " + "; ".join(f"`{a}`" for a in _assumed_premises(p)) + ". No feasible design is claimed.", ""]
     elif p.verdict_class == "INFEASIBLE":
         out += ["> **CERTIFIED INFEASIBILITY:** the requested specification was proven impossible; no feasible design is "
                 "claimed.", ""]

@@ -373,6 +373,7 @@ class ProjectDetailOut(ProjectOut):
     )
     lineage: LineageView | None = None
     assumed_in_core: list[str] = Field(default_factory=list)    # AI assumptions a certified infeasibility rests on
+    assumed_values: list[str] = Field(default_factory=list)     # constants, ranges and limits the user did not state
     assumed_laws: list[str] = Field(default_factory=list)       # AI-assumed laws a certified design is conditional on
 
 

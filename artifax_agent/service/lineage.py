@@ -9,6 +9,7 @@ from typing import Any
 import blake3
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
+from ..schemas.errors import INFEASIBILITY_VERDICTS
 from ..storage.sealing import canonical_json
 from . import ART
 from .readonly import active_ir, latest_run, open_db
@@ -157,7 +158,7 @@ def build_inherited_context(
             design_hints = {str(k): float(v) for k, v in sorted(best_point["design"].items())}
 
         infeasibility_mus: list[str] = []
-        if str(row["terminal_verdict"] or "") == "DEFINITIVE_INFEASIBILITY_CERTIFIED":
+        if str(row["terminal_verdict"] or "") in INFEASIBILITY_VERDICTS:
             try:
                 drows = db.query(
                     "SELECT payload_json FROM diagnostics WHERE run_id=? AND kind LIKE '%INFEAS%' ORDER BY id DESC LIMIT 3",

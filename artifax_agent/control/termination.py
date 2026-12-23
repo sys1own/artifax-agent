@@ -4,6 +4,7 @@ Evaluated at the end of every cycle, in this order (BUDGET_EXHAUSTED_CHECKPOINTE
 itself the moment any pre-flight reservation or cycle/wall-clock check is denied):
 
   DEFINITIVE_INFEASIBILITY_CERTIFIED  a sealed tag-0x17 certificate (Z3 MUS or interval branch-and-bound) exists
+  CONDITIONAL_INFEASIBILITY_CERTIFIED  the same, but it rests on premises the user did not state (they are listed)
   GOAL_ACHIEVED_CERTIFIED             full closure, every objective has a locked target met by a certified feasible
                                       design, and no unresolved L3 contradiction remains
   PARETO_CONVERGED_CERTIFIED          full closure, non-empty certified front, no dominating extrapolation alert, and
@@ -42,6 +43,7 @@ class TerminationState:
     certified_bounds: Mapping[str, float] = field(default_factory=dict)  # objective_id -> certified bound
     hv_history: Sequence[float] = ()  # hypervolume of each complete-closure cycle, oldest first
     infeasibility_certificate: str | None = None  # certificate digest
+    infeasibility_assumed: tuple[str, ...] = ()  # premises of that certificate the user did not state
     no_progress_streak: int = 0
     duplicate_cycles: Sequence[int] = ()  # cycle ids that produced a duplicate fingerprint
     current_cycle: int = 0
@@ -127,6 +129,12 @@ def _multiobjective_pareto_sound(s: TerminationState) -> bool:
 
 def evaluate_termination(s: TerminationState) -> tuple[str | None, str]:
     pol = s.task.stopping_policy
+    if s.infeasibility_certificate and s.infeasibility_assumed:
+        listed = "; ".join(s.infeasibility_assumed[:6])
+        more = len(s.infeasibility_assumed) - 6
+        return "CONDITIONAL_INFEASIBILITY_CERTIFIED", (
+            f"sealed infeasibility certificate {s.infeasibility_certificate[:16]} holds only if these AI-assumed premises do: "
+            f"{listed}" + (f"; and {more} more" if more > 0 else ""))
     if s.infeasibility_certificate:
         return "DEFINITIVE_INFEASIBILITY_CERTIFIED", f"sealed infeasibility certificate {s.infeasibility_certificate[:16]}"
     if s.closure_complete and s.front and s.unresolved_contradictions == 0:

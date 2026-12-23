@@ -15,7 +15,8 @@ from typing import Any, Callable
 from hypo_verify.llm.errors import redact_secrets
 
 from ..control.fsm import TERMINAL_STATES
-from ..schemas.errors import ArtifaxError, ConfigError
+from ..docs_writer.dossier import read_assumed_values
+from ..schemas.errors import DESIGN_CERTIFIED_VERDICTS, INFEASIBILITY_VERDICTS, ArtifaxError, ConfigError
 from ..service import ART, DB_NAME, LOCK_NAME
 from ..service.lineage import verify_lineage
 from ..service.locking import is_pid_alive, read_lock_pid
@@ -450,6 +451,7 @@ class ProjectStore:
             "PARETO_CONVERGED_CERTIFIED": "CERTIFIED_PARETO",
             "FRONTIER_EXHAUSTED_CERTIFIED": "CERTIFIED_PARETO",
             "DEFINITIVE_INFEASIBILITY_CERTIFIED": "CERTIFIED_INFEASIBLE",
+            "CONDITIONAL_INFEASIBILITY_CERTIFIED": "CERTIFIED_INFEASIBLE",
             "FATAL_INTEGRITY_HALT": "HALTED_INTEGRITY",
             "FATAL_TOOLCHAIN_HALT": "HALTED_TOOLCHAIN",
         }
@@ -660,7 +662,7 @@ class ProjectStore:
             sim_status = SimExportStatus(allowed=False, reason="Run is active")
         elif not has_model:
             sim_status = SimExportStatus(allowed=False, reason="No certified model yet")
-        elif not (verdict and str(verdict).endswith("_CERTIFIED")):
+        elif str(verdict or "") not in DESIGN_CERTIFIED_VERDICTS:
             sim_status = SimExportStatus(
                 allowed=False,
                 reason="Not certified — enable Include unverified in the Inspector",
@@ -692,9 +694,9 @@ class ProjectStore:
             export=ExportAvailability(bundle=bundle_ok, sim=sim_status),
             lineage=lineage_view,
             assumed_in_core=(assumptions_in_core(ws)
-                             if not running and verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED" else []),
-            assumed_laws=(assumed_law_texts(ws)[:24] if not running and str(verdict or "").endswith("_CERTIFIED")
-                          and verdict != "DEFINITIVE_INFEASIBILITY_CERTIFIED" else []),
+                             if not running and verdict in INFEASIBILITY_VERDICTS else []),
+            assumed_laws=(assumed_law_texts(ws)[:24] if not running and verdict in DESIGN_CERTIFIED_VERDICTS else []),
+            assumed_values=read_assumed_values(ws)[:40] if not running and verdict else [],
         )
 
     def patch_project(

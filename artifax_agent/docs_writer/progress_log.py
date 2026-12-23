@@ -26,7 +26,10 @@ def _fmt(v: Any) -> str:
 
 
 def _render_note(note: Any) -> str:
-    parts = re.split(r"(`[^`]*`)", clip_text(str(note)))
+    text = clip_text(str(note))
+    if text.count("`") % 2:          # an unpaired backtick (a verifier's `name') would open a code span that never closes
+        text = text.replace("`", "'")
+    parts = re.split(r"(`[^`]*`)", text)
     for index in range(0, len(parts), 2):
         def wrap(match: re.Match[str]) -> str:
             token = match.group()
@@ -47,6 +50,8 @@ def render_cycle(rec: Mapping[str, Any], *, spend: Mapping[str, float], remainin
     c = rec.get("consistency") or {}
     lines = [f"\n## Cycle {rec['cycle_id']} ({rec['started_utc']})", "",
              f"- Top bottleneck: {rec.get('top_bottleneck') or 'none'} (phase {rec.get('phase') or 'n/a'})"]
+    if p.get("bottleneck") and p.get("bottleneck") != rec.get("top_bottleneck"):
+        lines.append(f"- Bottleneck addressed this cycle: {p.get('bottleneck')}")
     if rec.get("epistemic_scope") == "CONDITIONAL_SHBT_MODEL":
         lines.append(f"- Epistemic scope: `CONDITIONAL_SHBT_MODEL` (SHBT pack 0x18 "
                      f"`{(rec.get('shbt_pack_blake3') or 'none')[:16]}`)")

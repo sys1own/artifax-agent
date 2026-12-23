@@ -342,6 +342,9 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         if exit_kind == "paused":
             text = f"Paused at cycle {cycle}"
             lvl = "info"
+        elif line_obj.get("locked") is False:
+            text = "Stopped before the task was locked — nothing to resume; Start runs it again"
+            lvl = "warn"
         elif exit_kind == "stopped" or "USER_STOP" in reason:
             text = "Stopped — checkpoint saved"
             lvl = "warn"
@@ -357,6 +360,9 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         elif verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED":
             text = "Directive proven infeasible ✓"
             lvl = "ok"
+        elif verdict == "CONDITIONAL_INFEASIBILITY_CERTIFIED":
+            text = "Infeasible only if the AI-assumed premises hold — see the listed assumptions"
+            lvl = "warn"
         elif verdict == "BUDGET_EXHAUSTED_CHECKPOINTED":
             text = "Budget reached — checkpoint saved, you can resume"
             lvl = "warn"
@@ -420,6 +426,7 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
                 "PARETO_CONVERGED_CERTIFIED": ("Pareto front converged and certified ✓", "ok"),
                 "FRONTIER_EXHAUSTED_CERTIFIED": ("Frontier exhausted: remaining targets proven unattainable ✓", "ok"),
                 "DEFINITIVE_INFEASIBILITY_CERTIFIED": ("Directive proven infeasible ✓", "ok"),
+                "CONDITIONAL_INFEASIBILITY_CERTIFIED": ("Infeasible under AI-assumed premises (see assumptions)", "warn"),
                 "BUDGET_EXHAUSTED_CHECKPOINTED": ("Budget reached — checkpoint saved, you can resume", "warn"),
                 "STALLED_CIRCUIT_BREAKER": ("No further progress — stopped", "warn"),
                 "FATAL_INTEGRITY_HALT": ("Integrity check failed — run halted", "error"),

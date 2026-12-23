@@ -121,6 +121,49 @@ def _definitions(task: Any) -> dict[str, tuple[str, str, str]]:
     return {s: v[chosen.get(s, 0)] for s, v in options.items()}
 
 
+def _locked_symbols(task: Any) -> set[str]:
+    """Every symbol the lock names as a quantity: metrics, design variables, constants and the symbols of its laws."""
+    metrics = [*(getattr(task, "objectives", ()) or ()), *(getattr(task, "constraints", ()) or ())]
+    used = {str(m.metric_port) for m in metrics}
+    used |= {d.name for d in getattr(task, "design_variables", ()) or ()}
+    constants = getattr(task, "global_constants", None) or {}
+    used |= set(constants) if isinstance(constants, Mapping) else {c.name for c in constants}
+    texts = [getattr(m, "definition_expr", None) for m in metrics]
+    for eq in getattr(task, "governing_equations", ()) or ():
+        texts += [eq.lhs_expr, eq.rhs_expr]
+    for text in texts:
+        used |= set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text or ""))
+    return used
+
+
+def _name_tokens(symbol: str) -> frozenset[str]:
+    return frozenset(t for t in symbol.lower().split("_") if t)
+
+
+def may_wire(task: Any, source: str, port: str) -> bool:
+    """Whether a source quantity named `source` may feed a port named `port` when only their units agree.
+
+    Two different names the lock itself uses are two different quantities. A quantity the lock computes or bounds (a law's
+    left-hand side or a metric) is also never a differently named one: pumping power is not a heat rate, although both are
+    in watts. A shorter or longer spelling of the same name (`Q` / `Q_dot`) stays an alias."""
+    if source == port:
+        return True
+    used = _locked_symbols(task)
+    if source in used and port in used:
+        return False
+    computed = set(_definitions(task))
+    computed |= {str(m.metric_port) for m in (*(getattr(task, "objectives", ()) or ()),
+                                              *(getattr(task, "constraints", ()) or ()))}
+    given = {d.name for d in getattr(task, "design_variables", ()) or ()}
+    constants = getattr(task, "global_constants", None) or {}
+    given |= set(constants) if isinstance(constants, Mapping) else {c.name for c in constants}
+    guarded = (source in computed and source not in given) or (port in computed and port not in given)
+    if not guarded:
+        return True
+    a, b = _name_tokens(source), _name_tokens(port)
+    return a <= b or b <= a
+
+
 def may_read_as_metric(task: Any, output: str, port: str) -> bool:
     """Whether an output named `output` may stand for the metric `port` on the strength of its unit alone.
 

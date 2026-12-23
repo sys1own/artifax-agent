@@ -27,11 +27,13 @@ from ..consistency.gate_l1_static import normalize_wire_units
 from ..consistency.gate_l2_domain import certified_output_ranges, output_expression, refined_reachable_interval
 from ..consistency.infeasibility import prove_infeasibility
 from ..consistency.pipeline import GateOutcome, as_gate, integrate, supersede
+from ..consistency.premises import analyse_premises
 from ..falsum_seam.client import FalsumSeamProtocol
 from ..falsum_seam.grounding import build_grounding
 from ..governance.budget_governor import BudgetGovernor
 from ..governance.refutation_ledger import RefutationLedger, claim_family, proposal_fingerprint
-from ..schemas.errors import ConsistencyGateError, IntegrityError, ToolchainError, VaultAdmissionError, clip_text
+from ..schemas.errors import (INFEASIBILITY_VERDICTS, ConsistencyGateError, IntegrityError, ToolchainError,
+                              VaultAdmissionError, clip_text)
 from ..schemas.falsum_envelope import BudgetExceededAbort, FalsumOutcomeEnvelope, FalsumVerdict
 from ..schemas.llm_io import (
     AssumptionReconciliation, FeasibilityAssessment, HypothesisProposal, WiringIntent, normalize_slug,
@@ -40,18 +42,19 @@ from ..schemas.system_ir import (
     CONSTRAINT, DESIGN_VAR, GLOBAL_CONST, OBJECTIVE, CertifiedComponent, FidelityTier, PortWire, SystemModelIR,
 )
 from ..schemas.task_spec import TaskSpec
+from ..schemas.engine_contract import CLAIM_SYMBOL_MAX
 from ..sim.cargo_driver import build_simulator, run_simulator
 from ..sim.coverage import compute_coverage
 from ..storage.sealing import canonical_json
 from ..storage.state_db import StateDB, utc_now
 from .loop_recovery import INFEASIBILITY_INTENT, LoopController, RecoveryPlan, uniqueness_guidance
 from .bottleneck import Bottleneck, certified_front, phase_for, rank_bottlenecks
-from .bound_claim import build_bound_form
+from .bound_claim import build_bound_form, operand_orders
 from .cycle_brief import build_brief
 from .diagnostics import prefix_code, truncate_words
 from .form_projection import binding_from_inventory, pinned_parameter_diagnostic, preflight_form
 from .dag_synthesis import ready_locked_laws, unbounded_locked_laws
-from .direct_definition import build_definition_sweep_form, definition_component_id, may_read_as_metric
+from .direct_definition import build_definition_sweep_form, definition_component_id, may_read_as_metric, may_wire
 from .sound_bounds import locked_thresholds, preflight_with_rewrite
 from .widened_recert import widen_form_to_child_box
 from .implicit_binding import build_implicit_balance_form, implicit_component_id
@@ -65,6 +68,7 @@ from .termination import TerminationState, evaluate_termination
 __all__ = ["ArtifaxFSM", "Reporter", "CycleRecord", "TERMINAL_STATES", "POST_FALSUM_STATES"]
 
 TERMINAL_STATES = ("GOAL_ACHIEVED_CERTIFIED", "PARETO_CONVERGED_CERTIFIED", "FRONTIER_EXHAUSTED_CERTIFIED", "DEFINITIVE_INFEASIBILITY_CERTIFIED",
+                   "CONDITIONAL_INFEASIBILITY_CERTIFIED",
                    "BUDGET_EXHAUSTED_CHECKPOINTED", "STALLED_CIRCUIT_BREAKER", "FATAL_INTEGRITY_HALT",
                    "FATAL_TOOLCHAIN_HALT")
 POST_FALSUM_STATES = ("UPDATE_REFUTATION_LEDGER", "PROPOSE_WIRING", "INTEGRATION_CONSISTENCY_GATE",
@@ -118,6 +122,8 @@ def wiring_dimension_error(src_ref: str, dst_ref: str, src_dim: Mapping[str, tup
 
 #: verifier-answered cycles an optional fidelity upgrade may spend without superseding its component
 UPGRADE_ATTEMPTS = 2
+#: cycles the loop may spend looking for another model of a quantity whose AI-written law alone makes the task infeasible
+DISPUTE_SEARCH_CYCLES = 2
 
 
 class ArtifaxFSM:
@@ -790,8 +796,15 @@ class ArtifaxFSM:
                     form, target_id="PARAM_SWEEP_UNIVERSAL", constructive=True, thresholds=locked_thresholds(self.task),
                     preflight=preflight_form)
                 if problem is not None:
+                    reason = str(problem)[:300]
+                    long = [str(x.get("name")) for x in (*form.get("searched", ()), *form.get("parameters", ()))
+                            if len(str(x.get("name"))) > CLAIM_SYMBOL_MAX]
+                    if long:     # a workspace sealed before the name limit: say why, and do not re-propose the form
+                        reason = (f"the verifier cannot read identifiers longer than {CLAIM_SYMBOL_MAX} characters "
+                                  f"({', '.join(long)}); start a new project or revision with shorter names. {reason}")[:400]
+                        self._remember("LOCKED_LAW_SYNTHESIS_REFUSED", reason, symbols=long)
                     self.diagnostic("LOCKED_LAW_SYNTHESIS_REFUSED", {"symbol": symbol, "source": source,
-                                                                     "reason": str(problem)[:300]})
+                                                                     "reason": reason})
                     continue
                 self.diagnostic("LOCKED_LAW_SYNTHESIS", {"symbol": symbol, "component_id": cid, "source": source,
                                                          "toward": metric, "repairs": notes[:4]})
@@ -819,7 +832,7 @@ class ArtifaxFSM:
             self.diagnostic("FEASIBILITY_ASSESSMENT", fa.model_dump(mode="json"))
         except TranslationFailed as exc:
             self.record.notes.append(f"feasibility assessment untranslatable: {exc.error}")
-        if not self._check_infeasibility(ir, force=True):
+        if not self._check_infeasibility(ir, force=True) and not self.ctx.get("disputed_infeasibility"):
             self.record.outcome = "INFEASIBILITY_NOT_PROVEN"
             self._remember("INFEASIBILITY_NOT_PROVEN", "the deterministic prover found no contradiction; model the open "
                            "bottleneck instead of asserting infeasibility")
@@ -845,6 +858,9 @@ class ArtifaxFSM:
             self.diagnostic("INFEASIBILITY_PROOF_WITHHELD", {"reason": n[:400]})
         if cert is None:
             return False
+        cert = self._disclose_premises(cert, ir)
+        if cert is None:
+            return False
         if (self.ctx.get("shbt_frontier_active")
                 and cert.certificate_blake3 == self.ctx.get("standard_infeasibility_cert")):
             self.diagnostic("ARCHIVED_STANDARD_INFEASIBILITY_RECURRENCE", {
@@ -852,6 +868,61 @@ class ArtifaxFSM:
                 "detail": "the archived classical 0x17 recurred before conditional supersession; it is not a new conditional-terminal certificate"})
             return False
         self._store_certificate(cert)
+        return True
+
+    def _lock_record(self) -> dict[str, Any] | None:
+        """The lock-time record of which sealed items the user stated (None: a structured specification was supplied)."""
+        try:
+            data = json.loads((self.art / "web" / "provenance.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _disclose_premises(self, cert, ir: SystemModelIR | None, *, final: bool = False):
+        """Seal the unstated premises into the certificate. A proof that rests on a law the model itself wrote during the
+        search is not yet a result: it is recorded, another model of that quantity is asked for, and only when a second
+        independent model agrees, the search budget is spent or the run would end anyway is it returned (conditional)."""
+        found = analyse_premises(cert, ir, self.task, self._lock_record(),
+                                 pack_components=frozenset(self.ctx.get("pack_components") or ()))
+        if found.assumed:
+            cert.disclose(found.assumed)
+        # AUTO_FRONTIER's own next step is already "another model of this physics": the escalation decides
+        escalating = self.task.physics_profile == "AUTO_FRONTIER" and not self.ctx.get("shbt_frontier_active")
+        if not found.invented or final or escalating:
+            return cert
+        constraints = sorted(label.split(":", 1)[1] for label in cert.mus if label.startswith("constraint:"))
+        prior = self.ctx.get("disputed_infeasibility")
+        if prior and prior["constraints"] == constraints:
+            if not set(found.invented) & set(prior["components"]):
+                return cert   # a second, independent model of the quantity reaches the same conflict
+            if self.cycle_id - int(prior["first_cycle"]) >= DISPUTE_SEARCH_CYCLES:
+                return cert
+            return None
+        self.ctx["disputed_infeasibility"] = {"constraints": constraints, "components": list(found.invented),
+                                              "first_cycle": self.cycle_id, "premises": list(found.assumed)[:8]}
+        self.diagnostic("CONDITIONAL_INFEASIBILITY_DISPUTED", {
+            "constraints": constraints, "components": list(found.invented), "assumed_premises": list(found.assumed)[:8],
+            "action": "model the quantity independently before any verdict"})
+        self._remember("INFEASIBILITY_RESTS_ON_UNSTATED_LAW",
+                       f"constraints {constraints} conflict only under the unverified modelling assumption "
+                       f"{'; '.join(found.assumed)[:200]}: derive that quantity independently",
+                       symbols=found.invented)
+        return None
+
+    def _settle_disputed(self, ir: SystemModelIR | None, *, final: bool) -> bool:
+        """Re-prove a disputed conflict once the search for another model is over. True when it became the verdict."""
+        disputed = self.ctx.get("disputed_infeasibility")
+        if not disputed or self.ctx.get("infeasibility_cert") or ir is None:
+            return False
+        if not final and self.cycle_id - int(disputed["first_cycle"]) < DISPUTE_SEARCH_CYCLES:
+            return False
+        if not set(disputed["components"]) & {c.component_id for c in ir.components}:
+            self.ctx.pop("disputed_infeasibility")   # the law it rested on is gone
+            return False
+        cert = prove_infeasibility(ir, self.task)
+        if cert is None:
+            return False
+        self._store_certificate(self._disclose_premises(cert, ir, final=True))
         return True
 
     _CODE_RE = re.compile(r"\b((?:E|L\d|CLAIM|ORACLE|DERIVED|PLANNING|VAULT|FALSUM|TASK)_[A-Z0-9_]{3,}|"
@@ -1262,6 +1333,13 @@ class ArtifaxFSM:
         sl = self._shbt_slice(bns)
         self.agent.shbt_laws = {l.law_id: l for l in sl.laws} if sl is not None else {}
         priority: list[str] = []
+        disputed = self.ctx.get("disputed_infeasibility")
+        if disputed:
+            priority.append(f"UNVERIFIED CONFLICT: constraint(s) {disputed['constraints']} conflict only under your own "
+                            f"modelling assumption(s) {'; '.join(disputed['premises'][:3])} in component(s) "
+                            f"{disputed['components']}, which the user never stated. Derive that quantity from an independent "
+                            "physical principle: set supersedes_component_id to that component and replace it, and never "
+                            "restate the same formula.")
         if self.agent.shbt_laws:
             priority.append("SHBT PACK: the brief lists pre-verified shbt_pack.v1 laws with their exact searched symbols, "
                             "units, boxes, parameters, formulas and condition templates. When one of them models the open "
@@ -1421,6 +1499,11 @@ class ArtifaxFSM:
         if form is None:
             return None
         problem = preflight_form(form, target_id="PARAM_SWEEP_UNIVERSAL", deep=True)  # zero-token dry run of the real path
+        if problem and "ALGEBRAIC_EXECUTABLE_MISMATCH" in str(problem):
+            for variant in operand_orders(form):     # the same claim spelled another way, decided locally
+                if preflight_form(variant, target_id="PARAM_SWEEP_UNIVERSAL", deep=True) is None:
+                    form, problem = variant, None
+                    break
         if problem:
             self.record.outcome = "BOUND_FORM_PREFLIGHT_REJECTED"
             self._remember(self.record.outcome, str(problem))
@@ -1755,6 +1838,8 @@ class ArtifaxFSM:
                             for c in (ir.components if ir else ()) for q in c.ports})
             dst_dim = {f"{cand.component_id}.{q.name}": tuple(q.si_dim_q7) for q in cand.ports}
 
+            refused: list[str] = []
+
             def check(w: WiringIntent) -> str | None:
                 for m in w.wires:
                     if m.src_ref not in valid or not m.dst_ref.startswith(cand.component_id + "."):
@@ -1762,12 +1847,24 @@ class ArtifaxFSM:
                     err = wiring_dimension_error(m.src_ref, m.dst_ref, src_dim, dst_dim)
                     if err:
                         return err
+                    source, port = m.src_ref.rsplit(".", 1)[-1], m.dst_ref.rsplit(".", 1)[-1]
+                    if not may_wire(self.task, source, port):
+                        refused.append(f"{m.src_ref} -> {m.dst_ref}")
+                        self.diagnostic("WIRING_REFUSED", {"source": m.src_ref, "port": m.dst_ref,
+                                                           "reason": "distinct quantities with the same unit"})
+                        return (f"{m.src_ref} -> {m.dst_ref} joins two different quantities: {source!r} is not {port!r} "
+                                "although the units agree; omit this wire when no listed source is that quantity")
                 return None
             try:
                 intent = self.agent.propose_wiring(desc, inv, cycle_id=self.cycle_id, validate=check)
             except TranslationFailed as exc:
                 self.record.outcome = "WIRING_UNRESOLVED"
                 self.record.notes.append(clip_text(exc.error))
+                if refused:
+                    self._remember("WIRING_REFUSED",
+                                   f"no source is the quantity of the port: refused {sorted(set(refused))}; compute that "
+                                   "quantity in the component itself from design variables and constants",
+                                   symbols=unresolved)
                 return "EVALUATE_TERMINATION"
             wires = tuple(wires) + tuple(self._wires_from_intent(intent, ir, cand))
         comps = list(ir.components if ir else ()) + [cand]
@@ -1862,6 +1959,8 @@ class ArtifaxFSM:
         self.record.committed_digest = digest
         self.record.outcome = "COMMITTED"
         self.ctx["committed_component_id"] = cand.component_id
+        if (self.ctx.get("proposal") or {}).get("shbt_law_id"):
+            self.ctx.setdefault("pack_components", []).append(cand.component_id)
         coverage = self.ctx.setdefault("l2_classes", {})
         superseded = out.report.supersedes_component_id
         self.ctx["coverage_upgraded"] = bool(superseded and coverage.get(superseded) == "PARTIAL_OVERLAP"
@@ -1922,6 +2021,7 @@ class ArtifaxFSM:
                                              canonical_json(cert.payload())))
         self.ctx["infeasibility_cert"] = cert.certificate_blake3
         self.ctx["infeasibility_scope"] = cert.scope
+        self.ctx["infeasibility_assumed"] = list(cert.assumed_premises)
         mus = list(cert.mus or ())
         law_ids: list[str] = []
         for label in mus:
@@ -2023,6 +2123,7 @@ class ArtifaxFSM:
                               certified_bounds=self.ctx["certified_bounds"],
                               hv_history=[h for h in self.ctx["hv_history"] if h is not None],
                               infeasibility_certificate=self.ctx.get("infeasibility_cert"),
+                              infeasibility_assumed=tuple(self.ctx.get("infeasibility_assumed") or ()),
                               no_progress_streak=self.ctx["no_progress"], duplicate_cycles=self.ctx["duplicate_cycles"],
                               stall_causes=dict(self.ctx.get("stall_causes") or {}),
                               current_cycle=self.cycle_id, coverage_ok=True if cov is None or cov.get("error") else bool(cov["ok"]),
@@ -2045,28 +2146,37 @@ class ArtifaxFSM:
             # rung 4: every recovery rung and every open bottleneck is spent; the reason says whether this was physics
             # stagnation or schema/projection exhaustion (the circuit breaker's own 5-cycle cap is unchanged)
             verdict, reason = "STALLED_CIRCUIT_BREAKER", str(self.loop.halt)
+        if verdict in (None, "STALLED_CIRCUIT_BREAKER") and self._settle_disputed(ir, final=verdict is not None):
+            st.infeasibility_certificate = self.ctx["infeasibility_cert"]
+            st.infeasibility_assumed = tuple(self.ctx.get("infeasibility_assumed") or ())
+            verdict, reason = evaluate_termination(st)
         if verdict == "PARETO_CONVERGED_CERTIFIED" and cov is not None and not cov.get("error"):
             reason += (f"; certified region covers {cov['box_fraction']:.1%} of the declared design box and "
                        f"{cov['feasible_fraction']:.1%} of its constraint-feasible designs "
                        f"({cov['feasible_certified']}/{cov['feasible']} probes)")
-        if verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED" and self._shbt_active() and not self._proof_uses_pack():
+        if verdict in INFEASIBILITY_VERDICTS and self._shbt_active() and not self._proof_uses_pack():
             reason += ("; no SHBT pack law or pack constant appears in the minimal core (classical and locked relations "
                        "only), so the CONDITIONAL_SHBT_MODEL tag reflects the run's physics profile")
         if (
-            verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED"
+            verdict in INFEASIBILITY_VERDICTS
             and self.task.physics_profile == "AUTO_FRONTIER"
             and not self.ctx.get("shbt_frontier_active")
             and self.ctx.get("infeasibility_scope", "CERTIFIED_LAWS") != "CERTIFIED_LAWS"
         ):
             # P1-4: a TASKSPEC_ONLY certificate is a contradiction inside the locked specification itself; no SHBT law
             # can resolve it, so a "continuation" would only re-prove the identical MUS under a different label.
+            assumed = list(self.ctx.get("infeasibility_assumed") or ())
+            code = "LOCKED_ASSUMED_PREMISE" if assumed else "TASKSPEC_LOCK_CONTRADICTION"
             self.diagnostic("AUTO_FRONTIER_ESCALATION_SKIPPED", {
-                "reason_code": "TASKSPEC_LOCK_CONTRADICTION", "scope": self.ctx.get("infeasibility_scope"),
+                "reason_code": code, "scope": self.ctx.get("infeasibility_scope"), "assumed_premises": assumed[:8],
                 "standard_infeasibility_cert": self.ctx.get("infeasibility_cert")})
-            reason = (f"TASKSPEC_LOCK_CONTRADICTION: the locked constraints contradict each other without any certified "
-                      f"law; AUTO_FRONTIER escalation skipped (no SHBT law can resolve it). {reason}")
+            why = ("the conflict is sealed into the specification and rests on premises the AI chose at lock time "
+                   f"({'; '.join(assumed[:4])}), not on your statements alone; no SHBT law can replace a locked premise, "
+                   "so state the governing relation you want and rerun" if assumed else
+                   "the locked constraints contradict each other without any certified law (no SHBT law can resolve it)")
+            reason = f"{code}: AUTO_FRONTIER escalation skipped: {why}. {reason}"
         elif (
-            verdict == "DEFINITIVE_INFEASIBILITY_CERTIFIED"
+            verdict in INFEASIBILITY_VERDICTS
             and self.task.physics_profile == "AUTO_FRONTIER"
             and not self.ctx.get("shbt_frontier_active")
         ):
@@ -2079,6 +2189,8 @@ class ArtifaxFSM:
             self.ctx["standard_infeasibility_conflicting_constraint_ids"] = list(
                 self.ctx.get("infeasibility_conflicting_constraint_ids") or [])
             self.ctx["infeasibility_cert"] = None
+            self.ctx["infeasibility_assumed"] = []
+            self.ctx.pop("disputed_infeasibility", None)
             self.ctx["shbt_frontier_active"] = True
             self.ctx["empty_streak"] = 0
             self.ctx["no_progress"] = 0

@@ -12,11 +12,13 @@ from ..schemas.budget import BudgetLimits, ModelPricingRate
 from ..schemas.errors import TERMINAL_VERDICT_EXIT, ConfigError, ExitCode, IntegrityError
 from . import ART, DB_NAME, LEDGER_NAME
 from .assemble import assemble_fsm
+from .assumptions import assumed_of, lock_provenance, project_record, unspecified_named_parts, write_lock_provenance
 from .engine_preflight import run_engine_preflight
-from .lock import draft_to_task_spec, drop_redundant_definitions
+from .lock import draft_to_task_spec, drop_redundant_definitions, sealed_names
 from .lock_domain import check_domain_wellposedness, rename_reserved_symbols, repair_auxiliary_bounds
 from .locking import RunLock
 from .readonly import latest_run, open_db
+from .validity import write_validity_notes
 
 __all__ = [
     "RunOutcome",
@@ -176,7 +178,7 @@ def _revise_lock(ws: Path, db: Any, run_id: str, agent: Any, goal: str, parent_s
     from ..schemas.llm_io import TaskSpecDelta
     from ..schemas.task_spec import TaskSpec
     from .lineage import _HEADER_RE
-    from .revision import apply_delta, changes_vs_parent, keep_parent_wording, task_to_draft
+    from .revision import apply_delta, changes_vs_parent, keep_parent_wording, refresh_revision, task_to_draft
 
     parent = task_to_draft(TaskSpec.model_validate(dict(parent_spec)))
     directive = _HEADER_RE.sub("", goal).strip() or goal
@@ -207,6 +209,7 @@ def _revise_lock(ws: Path, db: Any, run_id: str, agent: Any, goal: str, parent_s
                                               "constraints": [c.constraint_id for c in parent.constraints]}},
                               validate=_check)
     child, reverted = _child(delta)
+    child = refresh_revision(parent, child)
     changes = changes_vs_parent(parent, child)
     if reverted:
         init_diag(ws, db, run_id, "REVISION_UNREQUESTED_CHANGES_REVERTED", {"reverted": reverted[:20]})
@@ -277,6 +280,7 @@ def start_run(
         db = open_db(ws, read_only=False)
         try:
             run_id = existing_provisional_run_id or ("run_" + uuid.uuid4().hex[:16])
+            record = None
             if task_spec_raw is not None:
                 raw = dict(task_spec_raw)
                 if "task_lock_blake3" in raw:
@@ -287,7 +291,7 @@ def start_run(
                         raise IntegrityError("TASK_LOCK_SEAL_MISMATCH", "the supplied TaskSpec seal does not verify")
                 else:
                     from .lineage import _HEADER_RE
-                    from .revision import changes_vs_parent, keep_parent_wording, task_to_draft
+                    from .revision import changes_vs_parent, keep_parent_wording, refresh_revision, task_to_draft
 
                     raw_goal = str(raw.pop("raw_goal_text", "") or "")
                     seed = TaskSpecDraft.model_validate(raw)
@@ -304,7 +308,7 @@ def start_run(
                     if parent_spec:
                         try:
                             parent_draft = task_to_draft(TaskSpec.model_validate(dict(parent_spec)))
-                            seed = keep_parent_wording(parent_draft, seed)
+                            seed = refresh_revision(parent_draft, keep_parent_wording(parent_draft, seed))
                             changes = changes_vs_parent(parent_draft, seed)
                             web = ws / ART / "web"
                             web.mkdir(parents=True, exist_ok=True)
@@ -319,6 +323,7 @@ def start_run(
                         physics_profile=profile,
                         epistemic_scope=epistemic_scope,
                         shbt_pack_blake3=shbt_pack_digest,
+                        inherited_names=sealed_names(getattr(inherited, "parent_task_spec", None)),
                     )
             else:
                 if not goal or not goal.strip():
@@ -417,7 +422,19 @@ def start_run(
                     physics_profile=profile,
                     epistemic_scope=epistemic_scope,
                     shbt_pack_blake3=shbt_pack_digest,
+                    inherited_names=sealed_names(parent_spec),
                 )
+                # who vouches for each sealed number and law, decided before anything can certify them (CLI and Web alike)
+                pack = epistemic_scope != "STANDARD_PHYSICS" or profile == "SHBT_EXTENDED"
+                record = lock_provenance(ws, task, goal, pack=pack)
+                if not parent_spec:
+                    named, invented = unspecified_named_parts(record, goal, pack=pack)
+                    if named:
+                        raise ConfigError(
+                            "NAMED_PART_PROPERTIES_UNKNOWN",
+                            f"the request names {', '.join(named[:3])}, whose properties are neither in the request nor in "
+                            f"the sealed pack; the model would have had to invent {'; '.join(invented[:6])}. State the "
+                            "properties, or say that representative (assumed) values are acceptable.")
 
             with db.begin_immediate() as cur:
                 cur.execute(
@@ -436,6 +453,8 @@ def start_run(
                         utc_now(),
                     ),
                 )
+            write_lock_provenance(ws, record)
+            write_validity_notes(ws, task, assumed_of(record or project_record(ws))["laws"])
             if emit_web_phases:
                 _emit_web_event(
                     ws,

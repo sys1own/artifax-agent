@@ -26,11 +26,20 @@
   var RESUMABLE_STATUSES = { PAUSED: true, BUDGET_CAPPED: true, FAILED: true };
   var INTERROGATIVE_RE = /^(what|why|how|when|where|which|who|is|are|was|were|did|does|do|can|could|show|explain|list)\b/i;
 
+  // talk about the run's budget is not a design change ("resume with the cap raised to $0.20")
+  var BUDGET_TALK_RE = /(?:\b(?:rais(?:e|ed|ing)|increas(?:e|ed|ing)|sett?(?:ing)?|add(?:ing)?|us(?:e|ing)|with)\s+)?(?:\b(?:the|a|an)\s+)?(?:\b(?:new|updated|raised|higher|increased|larger|bigger|more|extra)\s+)?\b(?:budget|cost|spend(?:ing)?|token)(?:\s+(?:cap|limit|ceiling))?(?:\s*(?:of|to|at|=)\s*\$?\s*\d+(?:\.\d+)?)?|\$\s*\d+(?:\.\d+)?|\b\d+\s+(?:more\s+|extra\s+)?cycles?\b/gi;
+  var DESIGN_CHANGE_RE = /\d|[<>=\u2264\u2265]|\b(?:increas|decreas|reduc|rais|lower|widen|narrow|relax|tighten|add|remov|drop|delet|replac|switch|chang|set\b|use\b|instead|make|double|halve|maximi[sz]|minimi[sz]|optimi[sz]|includ|introduc|impos|enforc|requir|limit|constrain|objective|material|bound|range|thick|thinn|long|short|light|heav|small|larg|stronger|stiffer|cheaper)\w*/i;
+
+  function hasDesignChange(text) {
+    return DESIGN_CHANGE_RE.test(String(text || '').replace(BUDGET_TALK_RE, ' '));
+  }
+
   function resolveAutoIntent(text, status) {
     var t = stripProjectTag(text);
     if (!t && RESUMABLE_STATUSES[status]) return 'resume';
     if (t.startsWith('/') || t.endsWith('?') || INTERROGATIVE_RE.test(t)) return 'ask';
     if (status === 'RUNNING') return 'ask';
+    if (RESUMABLE_STATUSES[status] && !hasDesignChange(t)) return 'choose';   // resume or revision: the user says
     return 'iterate';
   }
 
@@ -356,6 +365,7 @@
       isRunnablePrompt: isRunnablePrompt,
       stripProjectTag: stripProjectTag,
       resolveAutoIntent: resolveAutoIntent,
+      hasDesignChange: hasDesignChange,
       sanitizeHtml: sanitizeHtml,
       diagnosticHeadline: diagnosticHeadline,
       texFallback: texFallback,
@@ -406,7 +416,7 @@
     skipped: [],
     taggedId: sessionStorage.getItem('artifax.tag') || null,
     intentChoice: 'auto',
-    budgetPreset: 'standard',
+    budgetPreset: localStorage.getItem('artifax.budget') || 'standard',   // a tight cap survives a reload
     physicsProfile: 'standard',
     plannerOn: localStorage.getItem('artifax.planner') === '1',
     plannerMessages: [],
@@ -651,6 +661,10 @@
     setRailExpanded(saved === 'expanded');
   }
 
+  // Verdicts that certify a design (exit 0). An infeasibility certificate, definitive or conditional, is not one.
+  var DESIGN_CERTIFIED = ['GOAL_ACHIEVED_CERTIFIED', 'PARETO_CONVERGED_CERTIFIED', 'FRONTIER_EXHAUSTED_CERTIFIED'];
+  function isDesignCertified(verdict) { return DESIGN_CERTIFIED.indexOf(String(verdict || '')) >= 0; }
+
   function statusBadgeClass(st) {
     if (!st) return '';
     if (st.indexOf('CERTIFIED') === 0) return 'ok';
@@ -849,6 +863,9 @@
     if (!state.taggedId) return 'start';
     var p = findProject(state.taggedId);
     var st = p ? p.status : 'DRAFT';
+    if (st === 'DRAFT' || st === 'INIT_INTERRUPTED') {   // nothing sealed: run in this project (a question never runs)
+      return resolveAutoIntent($('directive').value, st) === 'ask' ? 'ask' : 'start';
+    }
     if (state.intentChoice === 'auto') {
       return resolveAutoIntent($('directive').value, st);
     }
@@ -887,7 +904,7 @@
       b.classList.toggle('active', active);
       b.setAttribute('aria-pressed', active ? 'true' : 'false');
       if (val === 'auto') {
-        b.textContent = 'Auto → ' + eff.charAt(0).toUpperCase() + eff.slice(1);
+        b.textContent = 'Auto → ' + (eff === 'choose' ? 'Resume?' : eff.charAt(0).toUpperCase() + eff.slice(1));
       }
       if (val === 'resume') {
         b.disabled = !(st === 'PAUSED' || st === 'BUDGET_CAPPED' || st === 'FAILED');
@@ -905,7 +922,9 @@
     } else if (eff === 'iterate') {
       $('intent-hint').textContent = 'Creates a Linked Revision child project (parent untouched).';
     } else if (eff === 'resume') {
-      $('intent-hint').textContent = 'Continues in place with current or raised budget cap.';
+      $('intent-hint').textContent = 'Continues in place; the run cap becomes ' + selectedCapText() + ' (Budget selector).';
+    } else if (eff === 'choose') {
+      $('intent-hint').textContent = 'No design change found: you will be asked to resume or revise. Nothing is spent first.';
     } else {
       $('intent-hint').textContent = '';
     }
@@ -930,11 +949,14 @@
     } else if (state.plannerOn) {
       sendBtn.textContent = 'Plan';
       sendBtn.disabled = !state.online || hasRunBlocker;
-    } else if (!state.taggedId) {
+    } else if (!state.taggedId || eff === 'start') {
       sendBtn.textContent = 'Start';
       sendBtn.disabled = !state.online || hasRunBlocker;
     } else if (eff === 'resume') {
       sendBtn.textContent = 'Resume';
+      sendBtn.disabled = !state.online || hasRunBlocker;
+    } else if (eff === 'choose') {
+      sendBtn.textContent = 'Resume or revise';
       sendBtn.disabled = !state.online || hasRunBlocker;
     } else if (eff === 'iterate') {
       sendBtn.textContent = 'Create revision';
@@ -1068,12 +1090,33 @@
     if (detail.verdict) updateStepper(rec, 'finalize', false);
     renderAssumedCore(rec, projectId, detail.assumed_in_core);
     renderAssumedLaws(rec, detail.assumed_laws);
+    renderAssumedValues(rec, detail.assumed_values);
+    rec.logEl.hidden = !!detail.verdict && !rec.logEl.children.length;   // no empty strip on a finished run
+  }
+
+  // Constants, ranges and limits the AI chose at lock time, folded so a long list never buries the log.
+  function renderAssumedValues(rec, items) {
+    if (!items || !items.length || rec.card.querySelector('.assumed-values')) return;
+    var box = document.createElement('details');
+    box.className = 'assumed-values';
+    var head = document.createElement('summary');
+    head.textContent = 'AI-assumed values (' + items.length + '): you did not state these';
+    box.appendChild(head);
+    var ul = document.createElement('ul');
+    items.forEach(function (item) {
+      var li = document.createElement('li');
+      li.textContent = item;
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+    rec.card.insertBefore(box, rec.logEl);
   }
 
   // A run whose design rests on laws the AI chose says so on its own card, certified or not.
   function renderAssumedLaws(rec, laws) {
     if (!laws || !laws.length || rec.card.querySelector('.assumed-laws-notice')) return;
-    var symbols = laws.map(function (law) { return String(law).split(' = ')[0]; });
+    var symbols = laws.map(function (law) { return String(law).split(' = ')[0]; })
+      .filter(function (s, i, all) { return all.indexOf(s) === i; });
     var box = document.createElement('div');
     box.className = 'assumed-core assumed-laws-notice';
     box.textContent = 'Any formal certification here holds only conditional on ' + symbols.length + ' AI-assumed governing law' +
@@ -1144,6 +1187,7 @@
     mspan.textContent = text;
     line.appendChild(tspan);
     line.appendChild(mspan);
+    rec.logEl.hidden = false;
     rec.logEl.appendChild(line);
     while (rec.logEl.children.length > 400) {
       rec.logEl.removeChild(rec.logEl.firstChild);
@@ -1226,6 +1270,7 @@
         api('/api/v1/projects/' + encodeURIComponent(projectId)).then(function (detail) {
           renderAssumedCore(rec, projectId, detail.assumed_in_core);
           renderAssumedLaws(rec, detail.assumed_laws);
+          renderAssumedValues(rec, detail.assumed_values);
         }).catch(function () {});
       }
       refreshProjects();
@@ -1663,7 +1708,7 @@
       }
       var toReview = ready && (resp.proposal.review_laws || []).length;
       if (toReview || (ready && resp.proposal.needs_confirmation)) {
-        if (autoBtn) autoBtn.textContent = 'Auto-fill & Run';
+        if (autoBtn) autoBtn.textContent = toReview ? 'Auto-fill & Review' : 'Auto-fill & Run';
         setClarifyStatus(card, toReview ? 'Review the AI-assumed laws below before launching'
           : 'Review the changes below before launching');
         renderPlannerResponse(resp, clarificationState, cardSession);
@@ -1796,7 +1841,8 @@
       autoBtn.type = 'button';
       autoBtn.className = 'auto-fill-btn';
       autoBtn.textContent = 'Auto-fill & Run';
-      var autoLabel = 'Let AI decide all remaining unspecified details and start execution immediately';
+      var autoLabel = 'Let AI decide all remaining unspecified details and start execution immediately '
+        + '(you are asked to review first if the AI has to assume a governing law)';
       autoBtn.title = autoLabel;
       autoBtn.setAttribute('aria-label', autoLabel);
       var preflightReason = runPreflightBlockerText();
@@ -2119,6 +2165,35 @@
   }
 
   // ========================================================================= Send Directive
+  // A message with no design change on a resumable project: nothing is sent until the user picks one.
+  function offerResumeOrRevision(projectId) {
+    var note = addMessage('system', 'This message asks for no design change. Resume ' + projectId
+      + ' in place, or create a revision of it?');
+    var row = document.createElement('div');
+    row.className = 'choice-row';
+    [['resume', 'Resume'], ['iterate', 'Create revision']].forEach(function (choice) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'small';
+      btn.textContent = choice[1];
+      btn.addEventListener('click', async function () {
+        if (state.taggedId !== projectId) return;
+        Array.from(row.querySelectorAll('button')).forEach(function (b) { b.disabled = true; });
+        var before = state.intentChoice;
+        state.intentChoice = choice[0];
+        try {
+          await sendDirective();
+        } finally {
+          state.intentChoice = before;
+          updateComposerState();
+        }
+      });
+      row.appendChild(btn);
+    });
+    note.appendChild(row);
+    scrollFeed();
+  }
+
   async function sendDirective(ev) {
     if (ev) ev.preventDefault();
     var rawText = $('directive').value;
@@ -2162,6 +2237,11 @@
       } catch (err) {
         addMessage('error', err.message);
       }
+      return;
+    }
+
+    if (state.taggedId && eff === 'choose') {
+      offerResumeOrRevision(state.taggedId);
       return;
     }
 
@@ -2275,6 +2355,11 @@
         setTag(rev.child_project_id);
         ensureRunCard(rev.child_project_id);
         startStream(rev.child_project_id);
+      } else if (state.taggedId && eff === 'start') {
+        await api('/api/v1/projects/' + encodeURIComponent(state.taggedId) + '/run', { method: 'POST', body: body });
+        reviveRunCard(ensureRunCard(state.taggedId));
+        startStream(state.taggedId);
+        await refreshProjects();
       } else {
         var displayName = text.slice(0, 60);
         var proj = await startNewProject(displayName, state.physicsProfile, body);
@@ -2654,7 +2739,7 @@
       downloadBlob('/api/v1/projects/' + encodeURIComponent(p.project_id) + '/export/bundle.zip', p.project_id + '-bundle.zip');
     });
     row.appendChild(bun);
-    var certified = p.verdict && p.verdict.endsWith('_CERTIFIED');
+    var certified = isDesignCertified(p.verdict);
     ['rust', 'python', 'cpp20'].forEach(function (lang) {
       var b = document.createElement('button');
       b.type = 'button';
@@ -2859,6 +2944,7 @@
         : (pr.label + ' ($' + Number(pr.max_cost_usd).toFixed(2) + ' · ' + pr.max_cycles + ' cycles)');
       b.addEventListener('click', function () {
         state.budgetPreset = pr.id;
+        localStorage.setItem('artifax.budget', pr.id);
         $('budget-custom-fields').hidden = pr.id !== 'custom';
         updateBudgetLabel();
         renderPopovers();
@@ -2889,6 +2975,13 @@
       });
       pList.appendChild(b);
     });
+  }
+
+  function selectedCapText() {
+    if (state.budgetPreset === 'custom') return '$' + Number($('custom-usd').value || 1).toFixed(2);
+    var presets = (state.config && state.config.presets) || [];
+    var chosen = presets.filter(function (p) { return p.id === state.budgetPreset; })[0];
+    return chosen ? '$' + Number(chosen.max_cost_usd).toFixed(2) : 'the selected preset';
   }
 
   function updateBudgetLabel() {
@@ -2960,8 +3053,14 @@
       $('physics-btn').setAttribute('aria-expanded', p.hidden ? 'false' : 'true');
     });
     ['custom-usd', 'custom-cycles', 'custom-wall'].forEach(function (id) {
-      $(id).addEventListener('input', updateBudgetLabel);
+      var saved = localStorage.getItem('artifax.' + id);
+      if (saved) $(id).value = saved;
+      $(id).addEventListener('input', function () {
+        localStorage.setItem('artifax.' + id, $(id).value);
+        updateBudgetLabel();
+      });
     });
+    $('budget-custom-fields').hidden = state.budgetPreset !== 'custom';
 
     $('directive').addEventListener('input', function () {
       state.pendingDraft = null;

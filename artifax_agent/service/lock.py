@@ -7,7 +7,7 @@ import re
 from typing import Any, Iterable, Mapping
 
 from ..control.input_normalizer import normalize_thousands
-from ..schemas.engine_contract import MAX_SYMBOL_LENGTH
+from ..schemas.engine_contract import CLAIM_SYMBOL_MAX, MAX_SYMBOL_LENGTH, swept_long_symbols
 from ..schemas.errors import ConfigError
 
 __all__ = ["placeholder_constants", "q7", "draft_to_task_spec", "validate_symbolic_constraints", "case_collisions", "check_numeric_fidelity",
@@ -133,18 +133,31 @@ def case_collisions(names: Iterable[str]) -> list[tuple[str, str]]:
     return out
 
 
-_FALSUM_SYMBOL_MAX = MAX_SYMBOL_LENGTH  # `LockedConstantAnnotation.symbol` pattern `^[A-Za-z][A-Za-z0-9_]{0,31}$` (schemas/falsum_envelope.py)
+def sealed_names(spec: Any) -> frozenset[str]:
+    """Identifiers already sealed in a parent specification (a TaskSpec, a draft, their JSON form, or None)."""
+    if spec is None:
+        return frozenset()
+    data = spec if isinstance(spec, Mapping) else spec.model_dump(mode="json")
+    names: set[str] = set(data.get("global_constants") or ()) if isinstance(data.get("global_constants"), Mapping) \
+        else {str(c.get("name")) for c in data.get("global_constants") or ()}
+    names |= {str(d.get("name")) for d in data.get("design_variables") or ()}
+    names |= {str(x.get("metric_port")).rsplit(".", 1)[-1] for key in ("objectives", "constraints")
+              for x in data.get(key) or ()}
+    names |= {str(e.get("lhs_expr")).strip() for e in data.get("governing_equations") or ()}
+    return frozenset(names)
 
 
-def _check_symbol_length(draft: Any) -> None:
-    """Reject a constant / design-variable name the verifier envelope cannot carry (> 32 characters) at INIT_LOCK, where Call 2
-    can still shorten it, instead of letting every later cycle die with `FALSUM_INPUT_REJECTED`."""
-    names = [d.name for d in draft.design_variables] + [c.name for c in draft.global_constants]
-    long = sorted({n for n in names if len(n) > _FALSUM_SYMBOL_MAX})
+def _check_symbol_length(draft: Any, inherited: frozenset[str] = frozenset()) -> None:
+    """Reject a name the verifier cannot read at INIT_LOCK, where Call 2 can still shorten it, instead of letting every
+    later cycle that sweeps it be refused. `inherited` names are already sealed in a parent project."""
+    carried = [x.name for x in (*draft.design_variables, *draft.global_constants)
+               if len(x.name) > MAX_SYMBOL_LENGTH]                              # the envelope's own pattern
+    long = sorted({*carried, *swept_long_symbols(draft, CLAIM_SYMBOL_MAX)} - inherited)
     if long:
+        limit = MAX_SYMBOL_LENGTH if set(long) <= set(carried) else CLAIM_SYMBOL_MAX
         raise ConfigError("TASK_SYMBOL_TOO_LONG",
-                          f"identifiers longer than {_FALSUM_SYMBOL_MAX} characters cannot be passed to the verifier "
-                          f"({', '.join(long[:4])}); rename them to at most {_FALSUM_SYMBOL_MAX} characters "
+                          f"identifiers longer than {limit} characters cannot be read by the verifier "
+                          f"({', '.join(long[:4])}); rename them to at most {limit} characters "
                           "(for example beta_R instead of resistance_temperature_coefficient)")
 
 
@@ -530,6 +543,36 @@ def _check_constraint_direction_language(draft: Any) -> None:
                               f"{k.constraint_id}: floor/lower-bound language conflicts with comparator {k.comparator}")
 
 
+def pair_user_equalities(draft: Any, goal_text: str) -> Any:
+    """`metric = value` in the user's words is two limits. A drafted one-sided `>=` or `<=` would silently weaken it, so the
+    missing side is added (the schema has no equality comparator)."""
+    text = normalize_thousands(goal_text or "")
+    constraints = list(draft.constraints)
+    added = []
+    for k in constraints:
+        if k.threshold is None:
+            continue
+        metric = str(k.metric_port).rsplit(".", 1)[-1]
+        stated = re.finditer(rf"(?<![\w.]){re.escape(metric)}\s*={{1,2}}\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", text)
+        if not any(math.isclose(float(m.group(1)), float(k.threshold), rel_tol=1e-9, abs_tol=0.0) for m in stated):
+            continue
+        upper = k.comparator.startswith("<")
+        opposite = ">=" if upper else "<="
+        if any(str(o.metric_port).rsplit(".", 1)[-1] == metric and o.comparator == opposite
+               and o.threshold == k.threshold for o in (*constraints, *added)):
+            continue
+        added.append(k.model_copy(update={
+            "constraint_id": f"{k.constraint_id[:44]}_eq", "comparator": opposite,
+            "description": f"other side of the stated equality {metric} = {k.threshold:g}"}))
+    if not added:
+        return draft
+    strict = {"<": "<=", ">": ">="}
+    paired = {str(a.metric_port).rsplit(".", 1)[-1] for a in added}
+    constraints = [k.model_copy(update={"comparator": strict[k.comparator]})
+                   if k.comparator in strict and str(k.metric_port).rsplit(".", 1)[-1] in paired else k for k in constraints]
+    return draft.model_copy(update={"constraints": (*constraints, *added)})
+
+
 def draft_to_task_spec(
     draft: Any,
     goal_text: str,
@@ -537,15 +580,17 @@ def draft_to_task_spec(
     physics_profile: str = "STANDARD",
     epistemic_scope: str = "STANDARD_PHYSICS",
     shbt_pack_blake3: str | None = None,
+    inherited_names: frozenset[str] = frozenset(),
 ) -> Any:
     """Deterministically lock a TaskSpecDraft: exact SI signatures via unit algebra, sealed under 0x10."""
     from ..composition.system_ir import lock_task_spec
     from ..schemas.task_spec import DesignVariableSpec, GoverningEquationSpec, ObjectiveSpec, SystemConstraintSpec
 
     _check_case_uniqueness(draft)
-    _check_symbol_length(draft)
+    _check_symbol_length(draft, inherited_names)
     _check_constraint_direction_language(draft)
     _check_metric_definition_consistency(draft)
+    draft = pair_user_equalities(draft, goal_text)
     for dv in draft.design_variables:
         if not (math.isfinite(dv.lo) and math.isfinite(dv.hi) and dv.lo < dv.hi):
             raise ConfigError("TASK_DESIGN_BOX_INVALID", f"{dv.name}: [{dv.lo:g}, {dv.hi:g}] is not a range with finite "

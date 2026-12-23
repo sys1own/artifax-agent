@@ -1,6 +1,7 @@
 """Artifax-native Flash Prompt Planner with own daily BudgetGovernor ledger (§5)."""
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -44,6 +45,7 @@ from ..service.expression_preflight import (
 )
 from ..service.lineage import build_inherited_context
 from ..service.lock import check_variable_bound_fidelity
+from ..service.lock_domain import rename_identifiers
 from ..service.readonly import latest_run, open_db
 from ..storage.billing_ledger import BillingLedger
 from ..storage.state_db import StateDB, utc_now
@@ -148,7 +150,8 @@ WHAT ARTIFAX NEEDS (all of it, in SI units):
   right-hand side rhs_expr written over design-variable names, locked-constant names and component output names (it must
   have exactly the constraint's own unit), and optionally definition_expr when explicitly defined. Never give both threshold and rhs_expr.
 - governing_equations: optional list of explicit user-stated physical equalities (lhs_expr = rhs_expr with unit_expr)
-  that must hold identically (for example radiative-convective wall equilibrium).
+  that must hold identically (for example radiative-convective wall equilibrium). For an empirical correlation, end
+  its description with the range it holds over, as "valid for Re >= 1e4" over a quantity the laws define.
 - constants: fixed physical or requirement values (name, value, unit_expr). Every dimensional literal used inside an
   rhs_expr, definition_expr, or governing equation (for example the 0.005 m in 0.005 m + 0.002 m*x) must be declared
   here and referenced by name; bare numbers are dimensionless. Copy every number of the user's text exactly. Identifiers
@@ -861,6 +864,91 @@ def _calibrate_to_anchor(cand: PlannerDirectiveLLM, analysis: BoxAnalysis) -> Pl
     return moved.model_copy(update={"directive_text": text[:3300], "assumptions": (kept[:8 - len(notes)] + notes)[:8]})
 
 
+_RESTORED_RE = re.compile(r"^(?:constant )?([A-Za-z_]\w*)(?: (lower|upper) bound)?: (-?[\d.eE+-]+) -> (-?[\d.eE+-]+)")
+_PROSE_NUMBER_RE = re.compile(r"(?<![A-Za-z_0-9.])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+
+
+def _claims_refused(text: str, restored: Sequence[str]) -> str | None:
+    """The restoration `text` contradicts: it names that item with the proposed value the parent's value replaced."""
+    stated = []
+    for match in _PROSE_NUMBER_RE.finditer(text):
+        stated.append(float(match.group(0)))
+    for entry in restored:
+        m = _RESTORED_RE.match(entry)
+        if not m or not re.search(rf"(?<![A-Za-z0-9_]){re.escape(m.group(1))}(?![A-Za-z0-9_])", text):
+            continue
+        kept, refused = float(m.group(3)), float(m.group(4))
+        if any(math.isclose(x, refused, rel_tol=1e-9) for x in stated) \
+                and not any(math.isclose(x, kept, rel_tol=1e-9) for x in stated):
+            return entry
+    return None
+
+
+def _kept_wording(entry: str) -> str:
+    """`x: 0.03 -> 0.02` reads as a change that happened; say which value holds."""
+    m = re.match(r"^(.*?): (.*?) -> (.*)$", entry)
+    return f"{m.group(1)}: kept {m.group(2)}; ignored proposed {m.group(3)}" if m else entry
+
+
+def _without_refused_claims(message: str, restored: Sequence[str]) -> str:
+    sentences = re.split(r"(?<=[.!?;])\s+", message)
+    kept = [x for x in sentences if _claims_refused(x, restored) is None]
+    return " ".join(kept) if kept else "The parent's values were kept where you did not ask for a change."
+
+
+def _coefficient_assumptions(draft: Any, laws: Sequence[str], user_text: str) -> list[str]:
+    """One line per number an AI-authored law contains that nobody stated: it is a modelling choice like any other."""
+    stated = {q.raw for q in user_quantities(user_text)}
+    out: list[str] = []
+    for text in laws:
+        symbol, _, rhs = text.partition(" = ")
+        for literal in dict.fromkeys(_PROSE_NUMBER_RE.findall(re.sub(r"\^\s*\(?-?[\d./]+\)?", "", rhs))):
+            value = float(literal)
+            if abs(value) not in _STRUCTURAL_LITERALS and value not in stated:
+                out.append(f"coefficient {literal} in {symbol} = {rhs} (assumed, no source)")
+    return out
+
+
+def _without_dead_laws(cand: Any, prov: Provenance, user_text: str) -> Any:
+    """AI-authored explicit laws that feed no objective, constraint or balance are dropped: nothing would check them."""
+    def names(text: str | None) -> set[str]:
+        return set(re.findall(r"[A-Za-z_]\w*", text or ""))
+
+    direct = {v.name for v in cand.design_variables} | {c.name for c in cand.constants}
+
+    def removable(e: Any) -> bool:
+        """An explicit definition the AI wrote; a balance (on a locked symbol or implicit) or the user's own law never is."""
+        lhs = e.lhs_expr.strip()
+        return (lhs.isidentifier() and lhs not in direct and lhs not in names(e.rhs_expr)
+                and not user_stated_equation(e.lhs_expr, e.rhs_expr, user_text))
+
+    explicit = {e.lhs_expr.strip(): names(e.rhs_expr) for e in cand.governing_equations if removable(e)}
+    pending = [n for x in (*cand.objectives, *cand.constraints)
+               for n in (str(x.metric_port).rsplit(".", 1)[-1], *names(x.definition_expr), *names(getattr(x, "rhs_expr", None)))]
+    pending += [n for e in cand.governing_equations if not removable(e) for n in (*names(e.lhs_expr), *names(e.rhs_expr))]
+    pending += list(prov.laws)
+    live: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name not in live:
+            live.add(name)
+            pending.extend(explicit.get(name, ()))
+    keep = [e for e in cand.governing_equations if not removable(e) or e.lhs_expr.strip() in live]
+    return cand if len(keep) == len(cand.governing_equations) else cand.model_copy(update={"governing_equations": keep})
+
+
+def _card_assumptions(assumptions: list[str], coefficients: list[str], restored: Sequence[str]) -> list[str]:
+    """At most 8 lines: no claim the parent restoration refused, and every unsourced coefficient listed (or counted)."""
+    out = []
+    for text in assumptions:
+        entry = _claims_refused(text, restored)
+        out.append(_kept_wording(entry) + " (parent's value, you did not ask to change it)" if entry else text)
+    out = list(dict.fromkeys(out))
+    if len(coefficients) > 4:
+        coefficients = [*coefficients[:3], f"{len(coefficients) - 3} more unsourced coefficients in the assumed laws"]
+    return [*out[:8 - len(coefficients)], *coefficients]
+
+
 def _sync_assumptions(assumptions: list[str], draft: Any) -> list[str]:
     """A repaired or trimmed draft must not ship an `name = old value` or `name in [old, old]` assumption."""
     constants = getattr(draft, "global_constants", None) or getattr(draft, "constants", ())
@@ -909,6 +997,7 @@ def _trace(stage: str, codes: Sequence[str] = ()) -> None:
 
 
 _FAILURE_REASONS = (      # (code fragments, why in plain words); the first match wins
+    (("PLANNER_BAD_OUTPUT",), "the planner's reply could not be read"),
     (("PHYSICALLY_INVALID_LAW",), "an AI review rejected a law it had assumed"),
     (("PHYSICS_AUDIT_UNAVAILABLE",), "the laws the AI assumed could not be reviewed"),
     (("REPAIR_FAILED",), "the planner's repair call failed"),
@@ -925,6 +1014,40 @@ _FAILURE_REASONS = (      # (code fragments, why in plain words); the first matc
 )
 
 
+_FAILING_ITEM = re.compile(r"\b(governing equation|objective|constraint) ([A-Za-z_][A-Za-z0-9_]{0,47})")
+_UNIT_DEFECT = re.compile(r"[A-Z0-9_]*(?:DIMENSION|UNIT_SCALE|UNIT_UNVERIFIABLE)")
+
+
+def _rests_on(cand: Any, analysis: Any, unit_errors: list[str]) -> bool:
+    """Whether a box-search failure is computed from an item named by one of `unit_errors` (unknown: assume it is)."""
+    items = {("governing equation", e.equation_id): e.lhs_expr.strip() for e in cand.governing_equations}
+    items |= {("objective", o.objective_id): str(o.metric_port) for o in cand.objectives}
+    items |= {("constraint", c.constraint_id): str(c.metric_port) for c in cand.constraints}
+    faulty = {items.get((m.group(1), m.group(2))) for e in unit_errors for m in [_FAILING_ITEM.search(e)] if m}
+    faulty.discard(None)
+    violated = set(getattr(analysis, "violated", ()) or ())
+    if not faulty or not violated:
+        return True
+
+    def names(text: str | None) -> set[str]:
+        return set(re.findall(r"[A-Za-z_]\w*", text or ""))
+
+    laws: dict[str, set[str]] = {}
+    for e in cand.governing_equations:
+        laws.setdefault(e.lhs_expr.strip(), set()).update(names(e.rhs_expr))
+    for x in (*cand.objectives, *cand.constraints):
+        laws.setdefault(str(x.metric_port), set()).update(names(x.definition_expr))
+    pending = [n for c in cand.constraints if c.constraint_id in violated
+               for n in (str(c.metric_port), *names(c.rhs_expr))]
+    seen: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name not in seen:
+            seen.add(name)
+            pending.extend(laws.get(name, ()))
+    return bool(seen & faulty)
+
+
 def failure_guidance(code: str, detail: str = "", subject: str = "") -> str:
     """One short, actionable message for a failed Auto-fill: why nothing launched and what to do. No validator output."""
     first = detail.split("\n", 1)[0].upper()
@@ -936,8 +1059,11 @@ def failure_guidance(code: str, detail: str = "", subject: str = "") -> str:
             break
     if subject and reason.startswith("an AI review"):
         reason += f" for {subject}"
+    where = _FAILING_ITEM.search(detail.split("\n", 1)[0])
+    if where and "units" in reason:
+        reason += f" ({where.group(1)} {where.group(2)})"
     advice = ("Retry, or state the governing equations yourself."
-              if "UNAVAILABLE" in code or "REPAIR_FAILED" in code else
+              if "UNAVAILABLE" in code or "REPAIR_FAILED" in code or "BAD_OUTPUT" in code else
               "State the governing equations yourself, or narrow the physical scope.")
     return f"Auto-fill launched nothing: {reason}. {advice}"
 
@@ -1033,6 +1159,33 @@ class PlannerLLMOut(BaseModel):
     message_md: str = Field(..., max_length=2400)
     questions: list[ClarifyingQuestion] = Field(default_factory=list, max_length=4)
     directive: PlannerDirectiveLLM | None = None
+
+
+def _validate_dropping_extra_keys(data: Any) -> tuple[PlannerLLMOut, list[str]]:
+    """The planner reply with keys no schema field takes removed, and their paths. Required fields and types stay strict:
+    any other validation error is raised unchanged."""
+    dropped: list[str] = []
+    while True:
+        try:
+            return PlannerLLMOut.model_validate(data), dropped
+        except ValidationError as exc:
+            extra = [e["loc"] for e in exc.errors() if e["type"] == "extra_forbidden"]
+            if not extra:
+                raise
+            data = copy.deepcopy(data)
+            removed = 0
+            for loc in extra:
+                node: Any = data
+                try:
+                    for part in loc[:-1]:
+                        node = node[part]
+                    node.pop(loc[-1])
+                except (KeyError, IndexError, TypeError, AttributeError):
+                    continue
+                removed += 1
+                dropped.append(".".join(str(part) for part in loc))
+            if not removed:
+                raise
 
 
 class _SchemaRepair(Exception):
@@ -1962,6 +2115,7 @@ class PlannerService:
                                      "open:\n" + "\n".join(lines)})
 
             auto_repairs_used = 0
+            dropped_keys: list[str] = []
 
             def _call(msgs: list[dict[str, str]]) -> PlannerLLMOut:
                 nonlocal total_in, total_out
@@ -1992,7 +2146,9 @@ class PlannerService:
                         raise _SchemaRepair(detail, reason="JSON parsing")
                     raise ConfigError("PLANNER_BAD_OUTPUT", detail)
                 try:
-                    return PlannerLLMOut.model_validate(res.parsed)
+                    reply, extra = _validate_dropping_extra_keys(res.parsed)
+                    dropped_keys.extend(extra)
+                    return reply
                 except ValidationError as exc:
                     raise _SchemaRepair(_validation_summary(exc)) from exc
                 except Exception as exc:
@@ -2012,10 +2168,23 @@ class PlannerService:
                                           + bad2.summary[:160]) from bad2
 
             # Stage 1 first when the AI has to invent the governing equations: derive in prose, then project to JSON
+
+            def _applied(repaired: Sequence[str]) -> list[str]:
+                ignored = [f"ignored unknown planner field {key}" for key in dict.fromkeys(dropped_keys)][:4]
+                return [*ignored, *repaired][:12]
+
             derive_first = bool(auto_active and parent_draft is None and not states_equations(_user_statement_text(req)))
             if derive_first and _derive():
                 messages.append({"role": "user", "content": projection_message(model_text)})
-            out = _call_repairing(messages)
+            try:
+                out = _call_repairing(messages)
+            except ConfigError as exc:
+                if not auto_active or exc.code != "PLANNER_BAD_OUTPUT":
+                    raise
+                guidance = failure_guidance(exc.code)
+                return _finish("refusal", guidance, [], _auto_diagnostic_failure_proposal(
+                    ["PLANNER_BAD_OUTPUT: the planner's reply could not be read after one repair"], guidance),
+                    assumed_defaults=[], auto_completed=False)
             if auto_active:
                 auto_errors = _auto_structural_errors(out)
                 _trace("projection", [e.split(":", 1)[0] for e in auto_errors])
@@ -2209,6 +2378,7 @@ class PlannerService:
                                passthrough: bool) -> tuple[Any, str, list[Finding]]:
                     """Engine preflight S0-S10 of one candidate. Runs for EVERY directive (not only delegated / draft requests)."""
                     text = _text_for(cand)
+                    cand = _without_dead_laws(cand, _provenance(cand), statement_text)
                     early = (_open_ended_errors(cand, strict_compact=auto_active, is_revision=is_revision, parent=sealed,
                                                 user_specified=_specified_by_user(cand, statement_text, parent_lock))
                              if delegated else [])
@@ -2234,7 +2404,15 @@ class PlannerService:
                         return None, text, _as_findings(early)
                     impossible = _nonphysical_errors(cand, _provenance(cand), statement_text)
                     if auto_active and (box := _box_errors(cand, passthrough)):
-                        return None, text, _as_findings(box + impossible + _static_errors(cand, text))
+                        static = _static_errors(cand, text)
+                        units = [e for e in static if _UNIT_DEFECT.match(e)]
+                        if units and _rests_on(cand, analyses.get(_draft_signature(cand)), units):
+                            # numbers computed from a law with wrong units mean nothing: repair the law, and give no
+                            # range or limit advice derived from it
+                            analyses.pop(_draft_signature(cand), None)
+                            return None, text, _as_findings(units)
+                        return None, text, _as_findings(units + box + impossible
+                                                        + [e for e in static if e not in units])
                     if impossible:
                         return None, text, _as_findings(impossible)
                     try:
@@ -2258,7 +2436,7 @@ class PlannerService:
                     new_text = text
                     if run.draft is not tsd:
                         new_text = (_structured_auto_text(source, run.draft) if render_from_draft
-                                    else _sync_text_with_draft(text, tsd, run.draft))
+                                    else rename_identifiers(_sync_text_with_draft(text, tsd, run.draft), run.shortened))
                         if new_text != text:   # S9 must hold for the text that is actually shipped
                             repaired_first = run.report.repaired
                             run = run_engine_preflight(
@@ -2661,7 +2839,9 @@ class PlannerService:
                     additions = unrequested_additions(sealed, tsd_final, said, _answered_pairs(req)) if sealed else []
                     if unapplied:
                         warnings.append("Kept the parent's values (you did not ask to change them): "
-                                        + "; ".join(unapplied[:4]))
+                                        + "; ".join(_kept_wording(x) for x in unapplied[:4]))
+                    if sealed is not None and any(x.startswith("added constraint") for x in diff):
+                        warnings.append("A new limit can only keep or worsen the parent's best objective values.")
                     if additions:
                         warnings.append("Added without being asked, confirm before running: " + "; ".join(additions[:4]))
                     warnings.extend(f.message for f in run.findings if f.severity == "WARN")
@@ -2697,8 +2877,10 @@ class PlannerService:
                         directive_text=cleaned_text[:3300], summary=summary,
                         task_spec_draft=draft_dict if (req.want_task_spec_draft or auto_active) else None,
                         recommended_physics_profile=rec_profile, profile_rationale=d.profile_rationale[:300],
-                        assumptions=(_sync_assumptions(list(d.assumptions), tsd_final) if auto_active
-                                     else list(d.assumptions))[:8],
+                        assumptions=_card_assumptions(
+                            _sync_assumptions(list(d.assumptions), tsd_final) if auto_active else list(d.assumptions),
+                            _coefficient_assumptions(tsd_final, assumed_laws(tsd_final, final_prov, statement_text),
+                                                     statement_text), unapplied),
                         warnings=warnings[:8], draft_errors=[],
                         refines_project_id=req.tagged_project_id,
                         changes_vs_parent=(diff if sealed is not None else list(d.changes_vs_parent))[:12],
@@ -2707,14 +2889,14 @@ class PlannerService:
                         physics_audit="passed" if review_laws else "not_required",
                         model_notes=notes[:4], unapplied_changes=[_clip_words(x, 200) for x in unapplied][:8],
                         needs_confirmation=bool(additions), budget_fit=bfit, ready=True, preflight_digest=digest, contract_digest=contract.contract_digest,
-                        repairs_applied=list(run.report.repaired)[:12],
+                        repairs_applied=_applied(run.report.repaired),
                         preflight_findings=[PreflightFindingView(
                             code=f.code, severity=f.severity, stage=f.stage, message=f.message, offenders=list(f.offenders),
                             auto_fix=f.auto_fix) for f in run.findings[:8]],
                         handoff=StructuredHandoff(
                             directive_text=cleaned_text[:3300], task_spec_draft=draft_dict, physics_profile=engine_profile,
                             contract_digest=contract.contract_digest, preflight_digest=digest,
-                            repairs_applied=list(run.report.repaired)[:12]) if (req.want_task_spec_draft or auto_active) else None)
+                            repairs_applied=_applied(run.report.repaired)) if (req.want_task_spec_draft or auto_active) else None)
                     write_record(planner_record_path(self.store.web_private, draft_key(draft_dict)),
                                  provenance_record(tsd_final, final_prov, statement_text))
 
@@ -2722,7 +2904,8 @@ class PlannerService:
             assumed = list(proposal.assumptions)[:8] if auto_done and proposal is not None else []
             return _finish(
                 "clarify" if clarify is not None else out.kind,
-                clarify[0] if clarify is not None else out.message_md,
+                clarify[0] if clarify is not None else _without_refused_claims(
+                    out.message_md, restorations.get(_draft_signature(out.directive), ()) if out.directive else ()),
                 clarify[1] if clarify is not None else list(out.questions)[:4],
                 proposal,
                 assumed_defaults=assumed,

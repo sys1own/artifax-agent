@@ -15,7 +15,9 @@ constraints with different physical units combine without any unit coercion. Bot
 """
 from __future__ import annotations
 
-from typing import Any
+import itertools
+from functools import reduce
+from typing import Any, Iterator
 
 from hypo_verify.ir.expr_ast import render_expr
 
@@ -62,6 +64,20 @@ def _max_chain(parts: list[str]) -> str:
     for p in reversed(parts[:-1]):
         out = f"max({p}, {out})"
     return out
+
+
+def operand_orders(form: dict[str, Any], limit: int = 12) -> Iterator[dict[str, Any]]:
+    """The same bound claim with the operands of its closing `max()` chain reordered and regrouped. `max` is commutative
+    and associative, so every variant states exactly the same claim; the verifier's symbolic audit accepts some spellings
+    of it and not others, which a local dry run can tell before anything is submitted."""
+    closing = form["formulas"][-1]
+    names = [f["name"] for f in form["formulas"][1:-1]]
+    if len(names) < 3 or closing["expr"] != _max_chain(names):
+        return
+    spellings = (_max_chain(list(order)) if right else reduce(lambda a, b: f"max({a}, {b})", order)
+                 for order in itertools.permutations(names) for right in (True, False))
+    for expr in itertools.islice((e for e in spellings if e != closing["expr"]), limit - 1):
+        yield {**form, "formulas": [*form["formulas"][:-1], {**closing, "expr": expr}]}
 
 
 def build_bound_form(task: TaskSpec, ir: SystemModelIR, obj: ObjectiveSpec, bound: float,

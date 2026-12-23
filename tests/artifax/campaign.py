@@ -44,6 +44,9 @@ class ScriptedLLM:
             ids = inv["bottleneck_ids"]
             p["addresses_bottleneck_id"] = next((i for i in ids if i.startswith(prefer)), ids[0])
             return json.dumps(p)
+        if schema == "FeasibilityAssessment":
+            return json.dumps({"suspected_infeasible": True, "conflicting_constraint_ids": [],
+                               "proposed_infeasibility_target_form": None, "rationale": "scripted"})
         if schema == "AssumptionReconciliation":
             return json.dumps({"action": "SUPERSEDE_OLD", "conflicting_old_component_id":
                                inv["conflicting_old_component_ids"][0],

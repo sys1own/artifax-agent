@@ -19,7 +19,7 @@ from ..service.lifecycle import resume_run, start_run
 from ..service.lineage import InheritedContext
 from ..service.locking import CancelFlag
 from ..service.pricing import load_pricing
-from ..service.readonly import audit_workspace, status_doc
+from ..service.readonly import audit_workspace, never_locked, status_doc
 from ..storage.state_db import utc_now
 from .assumptions import record_sealed_run
 from .project_store import ALLOWED_INTENTS
@@ -69,6 +69,7 @@ def _next_intents_for(verdict: str | None, *, paused: bool) -> list[str]:
         "PARETO_CONVERGED_CERTIFIED": "CERTIFIED_PARETO",
         "FRONTIER_EXHAUSTED_CERTIFIED": "CERTIFIED_PARETO",
         "DEFINITIVE_INFEASIBILITY_CERTIFIED": "CERTIFIED_INFEASIBLE",
+        "CONDITIONAL_INFEASIBILITY_CERTIFIED": "CERTIFIED_INFEASIBLE",
         "BUDGET_EXHAUSTED_CHECKPOINTED": "BUDGET_CAPPED",
         "STALLED_CIRCUIT_BREAKER": "STALLED",
         "FATAL_INTEGRITY_HALT": "HALTED_INTEGRITY",
@@ -196,17 +197,19 @@ def run_job(
         return 0 if outcome.paused else int(outcome.exit_code)
     except BudgetExceededAbort as exc:
         reason = "stopped by user (USER_STOP)" if exc.axis == "user_stop" else f"budget cap reached on axis {exc.axis}"
+        unlocked = never_locked(ws)     # stopped during INIT_LOCK: no verdict and nothing to resume
         _append_journal(
             ws,
             "WEB_RUN_ENDED",
             {
                 "exit": "stopped" if exc.axis == "user_stop" else "finished",
-                "verdict": "BUDGET_EXHAUSTED_CHECKPOINTED",
+                "verdict": None if unlocked else "BUDGET_EXHAUSTED_CHECKPOINTED",
+                "locked": not unlocked,
                 "reason": reason,
                 "cycles": 0,
                 "spent_usd": _spent_usd(ws),
                 "audit": _safe_audit(ws),
-                "next": list(ALLOWED_INTENTS["BUDGET_CAPPED"]),
+                "next": list(ALLOWED_INTENTS["INIT_INTERRUPTED" if unlocked else "BUDGET_CAPPED"]),
             },
         )
         return int(ExitCode.EXIT_BUDGET_EXHAUSTED)
@@ -224,7 +227,7 @@ def run_job(
                 "cycles": 0,
                 "spent_usd": _spent_usd(ws),
                 "audit": _safe_audit(ws),
-                "next": ["resume", "iterate", "ask"],
+                "next": ["start"] if never_locked(ws) else ["resume", "iterate", "ask"],
             },
         )
         return int(exc.exit_code)
@@ -242,7 +245,7 @@ def run_job(
                 "cycles": 0,
                 "spent_usd": _spent_usd(ws),
                 "audit": _safe_audit(ws),
-                "next": ["resume", "iterate", "ask"],
+                "next": ["start"] if never_locked(ws) else ["resume", "iterate", "ask"],
             },
         )
         return int(ExitCode.EXIT_CLI_OR_CONFIG_ERROR)

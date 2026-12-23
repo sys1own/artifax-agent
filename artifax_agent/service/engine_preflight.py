@@ -21,11 +21,12 @@ from pydantic import BaseModel, ConfigDict
 
 from ..composition.engine_contract_build import build_engine_contract
 from ..control.capability_preflight import blocking_findings, divisor_floor_findings, ranked_hints
-from ..schemas.engine_contract import EngineContract
+from ..schemas.engine_contract import EngineContract, CLAIM_SYMBOL_MAX
 from ..schemas.errors import ConfigError
 from .design_dependence import describe_constraint, independent_constraints
 from .lock import check_numeric_fidelity, draft_to_task_spec, placeholder_constants
-from .lock_domain import check_domain_wellposedness, constraint_evidence, domain_diagnostic, rename_reserved_symbols, \
+from .lock_domain import check_domain_wellposedness, constraint_evidence, domain_diagnostic, rename_identifiers, \
+    rename_reserved_symbols, shorten_long_symbols, \
     repair_auxiliary_bounds
 
 __all__ = ["get_engine_contract", "Finding", "PreflightReport", "PreflightRun", "run_engine_preflight", "engine_preflight",
@@ -70,6 +71,7 @@ class PreflightRun:
     draft: Any
     task: Any = None
     findings: list[Finding] = field(default_factory=list)
+    shortened: dict[str, str] = field(default_factory=dict)     # identifiers abbreviated, old -> new
 
     @property
     def blocks(self) -> list[Finding]:
@@ -191,6 +193,7 @@ def run_engine_preflight(draft: Any, directive_text: str, contract: EngineContra
     contract = contract or get_engine_contract()
     findings: list[Finding] = []
     repaired: list[str] = []
+    shortened: dict[str, str] = {}
 
     def add(code: str, severity: str, stage: str, message: str, *, offenders: tuple[str, ...] = (), fix: AutoFix = "NONE",
             question: str | None = None, detail: str = "") -> None:
@@ -204,6 +207,11 @@ def run_engine_preflight(draft: Any, directive_text: str, contract: EngineContra
             repaired.append("renamed reserved identifiers " + ", ".join(f"{a} -> {b}" for a, b in sorted(renamed.items())))
         draft, unit_notes = _normalise_units(draft)
         repaired.extend(unit_notes)
+        draft, shortened = shorten_long_symbols(draft, CLAIM_SYMBOL_MAX, stated=user_goal or "")
+        if shortened:
+            directive_text = rename_identifiers(directive_text, shortened)
+            repaired.append("shortened identifiers the verifier cannot read: "
+                            + ", ".join(f"{a} -> {b}" for a, b in sorted(shortened.items())))
 
     # S0-S2
     task: Any = None
@@ -351,7 +359,7 @@ def run_engine_preflight(draft: Any, directive_text: str, contract: EngineContra
     report = PreflightReport(ok=not blocking, findings=tuple(findings), repaired=tuple(repaired),
                              task_spec_digest=getattr(task, "task_lock_blake3", None) if not blocking else None,
                              contract_digest=contract.contract_digest)
-    return PreflightRun(report=report, draft=draft, task=task, findings=findings)
+    return PreflightRun(report=report, draft=draft, task=task, findings=findings, shortened=shortened)
 
 
 def engine_preflight(draft: Any, directive_text: str, contract: EngineContract | None = None, **kw: Any) -> PreflightReport:

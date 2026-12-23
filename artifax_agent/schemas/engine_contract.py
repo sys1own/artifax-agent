@@ -8,17 +8,21 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Literal
+import re
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-__all__ = ["RESERVED_SYMBOLS", "MAX_SYMBOL_LENGTH", "DIVISOR_FLOOR", "MAX_PROBES", "TOO_MANY_SLOTS", "COMPARATORS",
-           "UnsupportedClass", "ContractLimits", "EngineContract", "contract_digest_of"]
+__all__ = ["RESERVED_SYMBOLS", "MAX_SYMBOL_LENGTH", "CLAIM_SYMBOL_MAX", "DIVISOR_FLOOR", "MAX_PROBES", "TOO_MANY_SLOTS", "COMPARATORS",
+           "UnsupportedClass", "ContractLimits", "EngineContract", "contract_digest_of", "swept_long_symbols"]
 
 #: identifiers the verifier reserves (independent time axis, circle constant); the one definition for lock + projection
 RESERVED_SYMBOLS: frozenset[str] = frozenset({"t", "pi"})
 #: `LockedConstantAnnotation.symbol` pattern `^[A-Za-z][A-Za-z0-9_]{0,31}$`
 MAX_SYMBOL_LENGTH = 32
+# The longest identifier the frozen verifier reads in a claim (hypo_verify/research/claim_ledger.py). Its envelope accepts
+# MAX_SYMBOL_LENGTH characters, but a longer swept name is later refused as SIGNIFICANCE_UNCERTIFIED on any law.
+CLAIM_SYMBOL_MAX = 25
 #: the verifier's totalized-division floor (hypo_verify.research.meaningfulness._native_equation_domain_valid)
 DIVISOR_FLOOR = 1e-12
 #: zero-LLM domain probe size shared by the lock and the planner preflight
@@ -65,3 +69,17 @@ def contract_digest_of(payload: dict) -> str:
     body = {k: v for k, v in payload.items() if k != "contract_digest"}
     return hashlib.blake2b(json.dumps(body, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8"),
                            digest_size=16).hexdigest()
+
+
+def swept_long_symbols(draft: Any, limit: int) -> set[str]:
+    """Names longer than `limit` that a verifier claim has to sweep: design variables, and derived quantities another
+    expression takes as an input. Constants and terminal outputs are never swept, so they keep the envelope's own limit."""
+    expressions = [(e.lhs_expr.strip(), e.rhs_expr) for e in draft.governing_equations]
+    expressions += [(str(x.metric_port).rsplit(".", 1)[-1], x.definition_expr)
+                    for x in (*draft.objectives, *draft.constraints) if x.definition_expr]
+    expressions += [(None, k.rhs_expr) for k in draft.constraints if k.rhs_expr]
+    used: set[str] = set()
+    for defined, text in expressions:
+        used |= set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text or "")) - {defined}
+    derived = {name for name, _ in expressions if name and name.isidentifier()}
+    return {n for n in {d.name for d in draft.design_variables} | (derived & used) if len(n) > limit}

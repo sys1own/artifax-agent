@@ -122,7 +122,10 @@ def halt_reason(history: Sequence[Mapping[str, Any]], rung_log: Sequence[Mapping
         return (f"schema/projection exhaustion: {n_proj} of the last {len(classes)} non-progress cycles never produced a "
                 f"verifier-compilable form ({', '.join(sorted(set(classes)))}); not a physics dead end; {ladder}")
     non_physics = set(_PROJECTION_CLASSES) | {"FALSUM_CYCLE_TOKEN_CAP", "CYCLE_TOKEN_CAP"}
-    if classes and all(is_projection_failure(cls) or cls in non_physics for cls in classes):
+    # a form the verifier refused as written never reached a physics verdict, however the cycle was labelled
+    refused = [str(h.get("outcome") or "").startswith("FALSUM_INCONCLUSIVE")
+               and "SIGNIFICANCE_UNCERTIFIED" in str(h.get("fp") or "") for h in recent]
+    if classes and all(is_projection_failure(cls) or cls in non_physics or form for cls, form in zip(classes, refused)):
         return (f"verification/projection stall: none of the last {len(classes)} non-progress cycles reached a physics "
                 f"verdict ({', '.join(sorted(set(classes)))}); not a physics dead end; {ladder}")
     return (f"physics stagnation: no certified progress across the open bottlenecks after {ladder} "

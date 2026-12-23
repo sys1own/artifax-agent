@@ -1202,8 +1202,9 @@ def _unbounded_diagnostic(form: Any, combined: str, detail: str, *, code: str = 
             point = ", ".join(f"{key}={value:.4g}" for key, value in sorted((worst.pole_point or {}).items()))
             hint = (f"DENOMINATOR_POLE: the denominator `{denominator}` reaches {worst.pole_value:.4g} at {{{point}}} "
                     f"(sampled min {minimum}, max {maximum}): a genuine zero/sign change lies inside the searched box. "
-                    "Restrict the box to a strictly non-singular interior subdomain (a strictly positive floor for the "
-                    "quantity that collapses) or separate the physical regimes; factoring cannot remove a true pole.")
+                    "The design box is locked, so do not narrow it: factoring cannot remove a true pole, and a difference in "
+                    "a denominator must go. State an equivalent closed form whose denominators are sums of strictly "
+                    "positive terms (for a removable singularity, a formulation that never divides by the difference).")
     else:
         hint = ("keep every denominator strictly positive on the searched box and spell it as a SUM of strictly positive "
                 "terms: interval arithmetic treats repeated variables independently, so a correlated difference A(x) - B(x) "

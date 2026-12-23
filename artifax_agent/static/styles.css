@@ -91,6 +91,7 @@ button.primary {
 }
 button.danger { color: var(--red); border-color: var(--red); }
 button.small { padding: 3px 8px; font-size: 12px; }
+.choice-row { display: flex; gap: 8px; margin-top: 6px; }
 
 /* Topbar */
 #topbar {
@@ -1020,6 +1021,10 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
   font-size: 13px;
 }
 .assumed-core ul { margin: 6px 0; padding-left: 18px; }
+
+.assumed-values { margin: 8px 0; padding: 6px 10px; border: 1px solid var(--muted); border-radius: 6px; font-size: 13px; }
+.assumed-values ul { margin: 6px 0; padding-left: 18px; }
+.assumed-values li { overflow-wrap: anywhere; }
 
 .law-review {
   margin: 8px 0;

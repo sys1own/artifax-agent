@@ -14,7 +14,8 @@ from typing import Any, Mapping, Sequence
 from ..schemas.system_ir import SlotRole, SystemModelIR
 from ..schemas.task_spec import TaskSpec
 
-__all__ = ["DossierData", "read_assumed_laws", "render_dossier", "write_dossier"]
+__all__ = ["DossierData", "read_assumed_laws", "read_assumed_values", "read_validity_notes", "render_dossier",
+           "write_dossier"]
 
 
 @dataclass
@@ -40,22 +41,22 @@ class DossierData:
     optimizer: Mapping[str, Any] | None = None  # compiled-simulator optimize response for the ACTIVE snapshot, else None
     assumed_laws: Sequence[str] = ()  # left-hand symbols of governing laws the AI assumed (web provenance)
     assumed_approved: bool = False    # the user launched the run from a card that listed them
+    assumed_values: Sequence[str] = ()  # constants, ranges and limits the user did not state
+    validity_notes: Sequence[str] = ()  # empirical ranges the design box leaves, or that are undeclared
 
 
-def read_assumed_laws(workspace: Path) -> tuple[list[str], bool]:
-    """(symbols of the AI-assumed governing laws, whether the user approved them at launch) recorded for a workspace by the
-    web planner; a revision without a record of its own inherits its nearest ancestor's. Presentation metadata only."""
+def _provenance_of(workspace: Path) -> dict[str, Any] | None:
+    """The lock-time record of a workspace; a revision without one of its own inherits its nearest ancestor's."""
     ws = Path(workspace)
     for _ in range(16):
         web = ws / ".artifax" / "web"
         try:
             record = json.loads((web / "provenance.json").read_text(encoding="utf-8"))
-            return ([str(x["symbol"]) for x in record.get("laws", ()) if x.get("source") == "assumed"],
-                    bool(record.get("approved")))
+            return record if isinstance(record, dict) else None
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return [], False
+        except (OSError, ValueError):
+            return None
         try:
             name = str(json.loads((web / "parent_link.json").read_text(encoding="utf-8")).get("project_id") or "")
         except (OSError, ValueError, AttributeError):
@@ -63,7 +64,48 @@ def read_assumed_laws(workspace: Path) -> tuple[list[str], bool]:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
             break
         ws = ws.parent / name
-    return [], False
+    return None
+
+
+def read_validity_notes(workspace: Path) -> list[str]:
+    try:
+        notes = json.loads((Path(workspace) / ".artifax" / "validity.json").read_text(encoding="utf-8"))
+        return [str(x)[:300] for x in notes][:12] if isinstance(notes, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def read_assumed_laws(workspace: Path) -> tuple[list[str], bool]:
+    """(symbols of the AI-assumed governing laws, whether the user approved them at launch) recorded for a workspace.
+    Presentation metadata only."""
+    record = _provenance_of(workspace) or {}
+    try:
+        return ([str(x["symbol"]) for x in record.get("laws", ()) if x.get("source") == "assumed"],
+                bool(record.get("approved")))
+    except (KeyError, TypeError, AttributeError):
+        return [], False
+
+
+def read_assumed_values(workspace: Path) -> list[str]:
+    """The constants, variable ranges and limits of the sealed task that the user did not state, in readable form."""
+    record = _provenance_of(workspace) or {}
+    out: list[str] = []
+    try:
+        unit = lambda u: "" if u in (None, "", "1") else f" {u}"  # noqa: E731
+        for c in record.get("constants", ()):
+            if c.get("source") == "assumed":
+                out.append(f"constant {c['name']} = {float(c['value']):g}{unit(c.get('unit'))}")
+        for b in record.get("bounds", ()):
+            ends = [e for e in ("lo", "hi") if b.get(f"{e}_source") == "assumed"]
+            if ends:
+                which = "range" if len(ends) == 2 else {"lo": "lower bound of", "hi": "upper bound of"}[ends[0]]
+                out.append(f"{which} {b['name']} in [{float(b['lo']):g}, {float(b['hi']):g}]{unit(b.get('unit'))}")
+        for k in record.get("constraints", ()):
+            if k.get("source") == "assumed":
+                out.append(f"limit {k['metric']} {k['cmp']} {k['rhs']}{unit(k.get('unit'))}")
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return []
+    return out
 
 
 def _f(v: Any) -> str:
@@ -73,11 +115,18 @@ def _f(v: Any) -> str:
         return "n/a" if v is None else str(v)
 
 
+#: ASCII spellings of Greek letters as identifier heads (`sigma_max`, `rho`, `Delta_T`)
+_GREEK = {name: "\\" + name for name in (
+    "alpha beta gamma delta epsilon zeta eta theta kappa lambda mu nu xi pi rho sigma tau phi chi psi omega "
+    "Gamma Delta Theta Lambda Xi Sigma Phi Psi Omega").split()} | {"eps": "\\varepsilon", "varepsilon": "\\varepsilon"}
+
+
 def _ident_to_latex(name: str) -> str:
     """Format an ASCII identifier for KaTeX: `T_base` -> `T_{\\mathrm{base}}`, `q_aero` -> `q_{\\mathrm{aero}}`."""
     if "_" not in name:
-        return name
+        return _GREEK.get(name, name)
     head, tail = name.split("_", 1)
+    head = _GREEK.get(head, head)
     safe_tail = tail.replace("_", r"\_")
     return f"{head}_{{\\mathrm{{{safe_tail}}}}}"
 
@@ -86,7 +135,7 @@ def _expr_to_latex(expr: str) -> str:
     """Deterministic ASCII-infix -> valid KaTeX LaTeX (zero eval, safe against pipe/dollar injection)."""
     s = str(expr or "").strip().replace("$", "").replace("|", r"\vert ").replace("**", "^")
     # Convert identifiers containing underscores into clean KaTeX subscripts
-    s = re.sub(r"\b([A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)\b", lambda m: _ident_to_latex(m.group(1)), s)
+    s = re.sub(r"(?<![\\A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]*)\b", lambda m: _ident_to_latex(m.group(1)), s)
     s = re.sub(r"\bsqrt\s*\(", r"\\sqrt(", s)
     s = s.replace("<=", r"\le ").replace(">=", r"\ge ").replace("*", r" \cdot ")
     # Convert \sqrt(...) with balanced parens to \sqrt{...} when simple
@@ -180,8 +229,10 @@ def _coverage_section(cov: Mapping[str, Any] | None, has_front: bool) -> list[st
 
 def render_dossier(d: DossierData) -> str:
     t = d.task
-    certified = bool(d.verdict and d.verdict.endswith("_CERTIFIED"))
-    banner = (f"CERTIFIED: {d.verdict}" if certified else f"NOT CERTIFIED: {d.verdict or 'IN_PROGRESS'}")
+    conditional = d.verdict == "CONDITIONAL_INFEASIBILITY_CERTIFIED"
+    certified = bool(d.verdict and d.verdict.endswith("_CERTIFIED")) and not conditional
+    banner = (f"CONDITIONAL (NOT DEFINITIVE): {d.verdict}" if conditional else
+              f"CERTIFIED: {d.verdict}" if certified else f"NOT CERTIFIED: {d.verdict or 'IN_PROGRESS'}")
     scope = d.epistemic_scope or t.epistemic_scope
     pack_digest = d.shbt_pack_blake3 or t.shbt_pack_blake3 or (d.ir.shbt_pack_blake3 if d.ir else None)
     out = [f"# DESIGN_DOSSIER: {t.task_id}", "",
@@ -193,12 +244,21 @@ def render_dossier(d: DossierData) -> str:
            f"- TaskSpec lock (0x10): `{t.task_lock_blake3}`",
            f"- Active SystemModelIR (0x11): `{d.ir.model_blake3 if d.ir else 'none'}`",
            f"- Engine spend, excluding technology specification: ${d.spend_usd:.6f}"]
+    if conditional:
+        premises = [str(x) for x in (d.infeasibility or {}).get("assumed_premises") or ()]
+        out += ["", "> **CONDITIONAL INFEASIBILITY NOTICE:** the proof holds only if these AI-assumed premises do. The user did "
+                "not state them.", ">", *[f"> - `{x}`" for x in premises]]
     if d.assumed_laws:
         n = len(d.assumed_laws)
         who = "user-approved AI-assumed" if d.assumed_approved else "AI-assumed"
         out += ["", f"> **AI-ASSUMED LAWS NOTICE:** any formal certification of this result holds only conditional on {n} {who} governing "
                 f"law{'' if n == 1 else 's'} ({', '.join(f'`{s}`' for s in d.assumed_laws)}). The user did not state "
                 "them; they are modelling assumptions, not physical axioms supplied with the request."]
+    if d.assumed_values:
+        out += ["", "> **AI-ASSUMED VALUES NOTICE:** the user did not state these; the AI chose them when locking the task.",
+                ">", *[f"> - `{x}`" for x in d.assumed_values[:40]]]
+    if d.validity_notes:
+        out += ["", "> **EMPIRICAL VALIDITY NOTICE:**", ">", *[f"> - {x}" for x in d.validity_notes]]
     if scope == "CONDITIONAL_SHBT_MODEL":
         out += [
             f"- SHBT Knowledge Pack (0x18): `{pack_digest or 'none'}`",

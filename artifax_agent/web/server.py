@@ -35,6 +35,7 @@ from .exporter import build_bundle, build_sim_archive, sweep_old_tmp
 from .assumptions import attach_planner_record
 from .planner import PlannerService, estimate_budget_fit
 from .preflight import Preflight
+from .revision_scope import asks_for_no_change
 from .project_store import ALLOWED_INTENTS, PROJECT_ID_PATTERN, ProjectStore
 from .run_manager import RunManager
 from . import spec_service
@@ -378,6 +379,7 @@ def create_app(
             "BUDGET_LIMITS_INVALID": 422,
             "BUDGET_ABOVE_CEILING": 422,
             "TASK_SPEC_INVALID": 422,
+            "REVISION_NO_CHANGE": 409,
             "PLANNER_BAD_OUTPUT": 422,
             "POINT_OUT_OF_BOUNDS": 422,
             "UNKNOWN_DESIGN_VARIABLE": 422,
@@ -853,6 +855,10 @@ def create_app(
         hdr = lineage_header(inherited_ctx.parent_header, inherited_b3)
         clipped_dir = body.directive.strip()[:3300]
         combined_goal = f"{hdr}\n\n{clipped_dir}"
+
+        if body.task_spec_draft is None and asks_for_no_change(body.directive, inherited_ctx.parent_task_spec):
+            raise ArtifaxError("REVISION_NO_CHANGE", "this message asks for no design change: it names no locked item, "
+                                                     "value or limit. Use Resume to continue the run, or say what to change.")
 
         # Step 5: Dry-run TaskSpecDraft if provided
         task_spec_raw = None

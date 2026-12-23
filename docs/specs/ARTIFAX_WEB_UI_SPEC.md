@@ -425,6 +425,7 @@ Inputs: latest `runs` row (read-only StateDB), `RunLock` liveness, `RunManager` 
 | `GOAL_ACHIEVED_CERTIFIED` | `CERTIFIED_GOAL` | "Goal certified" | `iterate`, `ask` |
 | `PARETO_CONVERGED_CERTIFIED` | `CERTIFIED_PARETO` | "Pareto certified" | `iterate`, `ask` |
 | `DEFINITIVE_INFEASIBILITY_CERTIFIED` | `CERTIFIED_INFEASIBLE` | "Infeasible (certified)" | `iterate`, `ask` |
+| `CONDITIONAL_INFEASIBILITY_CERTIFIED` (rests on premises the user did not state; they are listed) | `CERTIFIED_INFEASIBLE` | "Infeasible (certified)" plus the assumption list | `iterate`, `ask` |
 | `FATAL_INTEGRITY_HALT` | `HALTED_INTEGRITY` | "Integrity halt" | `ask`, `iterate` is **refused** (`PARENT_AUDIT_FAILED` would follow) |
 | `FATAL_TOOLCHAIN_HALT` | `HALTED_TOOLCHAIN` | "Toolchain halt" | `ask`, `iterate` (a new revision may run after the toolchain is fixed) |
 | Any DB/schema error | `UNREADABLE` | "Cannot open" | none (export of raw files still allowed, §8.1) |
@@ -755,7 +756,7 @@ data: {"event_version":"2.0","type":"budget_update","project_id":"uav-wing-spar-
 | `INFEASIBILITY_CERTIFICATE` | `digest` (first 12 hex) | "Infeasibility certified ✓ · certificate {digest12}" (ok) | certificate payload |
 | `AUTO_FRONTIER_ESCALATION` | `reason` if enum | "Escalating to the frontier physics profile" (warn) | payload |
 | `STATE` `FINALIZE_DOSSIER` | — | "Writing the design dossier…" (info) | rendering internals |
-| terminal `STATE` / `WEB_RUN_ENDED` | verdict state, exit | `GOAL_ACHIEVED_CERTIFIED`→"Goal achieved and certified ✓"; `PARETO_CONVERGED_CERTIFIED`→"Pareto front converged and certified ✓"; `DEFINITIVE_INFEASIBILITY_CERTIFIED`→"Directive proven infeasible ✓"; `BUDGET_EXHAUSTED_CHECKPOINTED`→"Budget reached — checkpoint saved, you can resume" (or "Stopped — checkpoint saved" when reason is `USER_STOP`); `STALLED_CIRCUIT_BREAKER`→"No further progress — stopped"; `FATAL_INTEGRITY_HALT`→"Integrity check failed — run halted (error)"; `FATAL_TOOLCHAIN_HALT`→"Toolchain problem — run halted (error)"; paused→"Paused at cycle {c}" | `terminal_reason` raw text beyond a ≤ 120-char sanitized excerpt for the two fatal cases |
+| terminal `STATE` / `WEB_RUN_ENDED` | verdict state, exit | `GOAL_ACHIEVED_CERTIFIED`→"Goal achieved and certified ✓"; `PARETO_CONVERGED_CERTIFIED`→"Pareto front converged and certified ✓"; `DEFINITIVE_INFEASIBILITY_CERTIFIED`→"Directive proven infeasible ✓"; `CONDITIONAL_INFEASIBILITY_CERTIFIED`→"Infeasible only if the AI-assumed premises hold — see the listed assumptions" (warn); `BUDGET_EXHAUSTED_CHECKPOINTED`→"Budget reached — checkpoint saved, you can resume" (or "Stopped — checkpoint saved" when reason is `USER_STOP`); `STALLED_CIRCUIT_BREAKER`→"No further progress — stopped"; `FATAL_INTEGRITY_HALT`→"Integrity check failed — run halted (error)"; `FATAL_TOOLCHAIN_HALT`→"Toolchain problem — run halted (error)"; paused→"Paused at cycle {c}" | `terminal_reason` raw text beyond a ≤ 120-char sanitized excerpt for the two fatal cases |
 | Worker `stderr` (`[artifax] cycle …`, cargo noise) | — | **never streamed** (stays in `worker.log`; only shown in the Inspector *Diagnostics* line "worker log: last 20 lines (redacted)" on explicit click for `crashed` runs) | all of it |
 | Budget recovery on resume | `promoted` count (from ledger) | "Recovered {n} interrupted request(s) (charged at worst case)" (warn) | reservation rows |
 
@@ -1143,7 +1144,7 @@ All errors: HTTP status + `{"detail": {"code": "UPPER_SNAKE", "message": "…red
 | `NOT_RUNNING` | 409 | cancel on an idle project |
 | `SIM_NOT_BUILT_YET` / `SIM_NOT_AVAILABLE` | 409 | probe without a compiled simulator |
 | `EXPORT_BLOCKED` | 409 | `findings:[{member, kind, count}]` — kinds only, never matched text |
-| `EXPORT_UNVERIFIED` | 409 | sim export refused because verdict not `*_CERTIFIED` or audit failed (§8.2) |
+| `EXPORT_UNVERIFIED` | 409 | sim export refused because the verdict does not certify a design (exit code 0) or audit failed (§8.2) |
 | `RUN_MANIFEST_SEAL_MISMATCH` / `DOSSIER_EDITED_OUT_OF_BAND` | 409 | surfaced from the existing integrity gate |
 | `PLANNER_BUDGET_EXHAUSTED` | 402 | |
 | `PLANNER_BAD_OUTPUT` / `PLANNER_UPSTREAM` | 422 / 502 | |
@@ -1379,7 +1380,7 @@ A project exported this way is **round-trippable**: unzip into `<projects_dir>/<
 
 `SIM_EXPORT_MANIFEST.json` (`artifax.web.sim_export.v1`): `{project_id, task_id, lang, model_blake3, task_lock_blake3, verdict, epistemic_scope, certified: bool, unverified: bool, audit_ok: bool, generated_utc, app_version, files:[{path, bytes, blake3}], notes:["…"]}`. For `CONDITIONAL_SHBT_MODEL` projects the README's first line states "This model is conditional on an extended-physics pack"; for unverified exports the first line of `README.md` and the manifest field `unverified:true` say "NOT CERTIFIED — exploratory use only".
 
-**Gate (decision D5, new — the CLI has none):** the export is refused (`409 EXPORT_UNVERIFIED`) unless the latest verdict ends in `_CERTIFIED` **and** `audit_workspace` is `ok` **and** the project is not `RUNNING`. `allow_unverified=true` bypasses the verdict part only — never a failed audit (`audit` failure ⇒ `409 AUDIT_FAILED`) and never the leak scan. No IR yet ⇒ `409 SIM_NOT_AVAILABLE`.
+**Gate (decision D5, new — the CLI has none):** the export is refused (`409 EXPORT_UNVERIFIED`) unless the latest verdict certifies a design (`GOAL_ACHIEVED_CERTIFIED`, `PARETO_CONVERGED_CERTIFIED` or `FRONTIER_EXHAUSTED_CERTIFIED`; an infeasibility certificate, definitive or conditional, does not) **and** `audit_workspace` is `ok` **and** the project is not `RUNNING`. `allow_unverified=true` bypasses the verdict part only — never a failed audit (`audit` failure ⇒ `409 AUDIT_FAILED`) and never the leak scan. No IR yet ⇒ `409 SIM_NOT_AVAILABLE`.
 
 ### 8.3 Security model
 
@@ -1559,7 +1560,7 @@ Defaults in **bold** are what the build will do if you simply reply "approved".
 | **D2** | A free-text directive on a **tagged** project creates a **linked child revision** (new sealed project; parent untouched), and *in-place continuation* is limited to budget-only **Resume**? | **Yes** | Only way to change constraints/objectives without breaking the parent's `0x10` lock and `artifax audit`; costs one more project folder per refinement |
 | **D3** | A planner proposal's **Run Directive** locks the planner's validated `TaskSpecDraft` directly (skips the INIT_LOCK LLM call) when the dry-run is clean? | **Yes** | What you approve is exactly what is locked, and saves one Pro call; alternative = always re-interpret the prose |
 | **D4** | Intent chip default **Auto** (empty text on a resumable project → Resume; question → Ask; otherwise → Iterate), always shown before sending and always overridable? | **Yes** | Fewer clicks; the server still requires an explicit intent |
-| **D5** | `sim.zip` is **refused unless the verdict is `*_CERTIFIED` and `audit` passes** (override `allow_unverified=true` for the verdict only)? The CLI `export-sim` has no such gate today. | **Yes** | Prevents silently shipping an unverified simulator from the web |
+| **D5** | `sim.zip` is **refused unless the verdict certifies a design (exit code 0) and `audit` passes** (override `allow_unverified=true` for the verdict only)? The CLI `export-sim` has no such gate today. | **Yes** | Prevents silently shipping an unverified simulator from the web |
 | **D6** | Run each project in a **subprocess worker** (survives server restarts; Z3 isolation) rather than in-process threads? | **Yes (process)** | Robustness vs. slightly more moving parts; thread runner exists for tests only |
 | **D7** | May machine-written engine text inside rendered dossiers/progress logs keep the words "Falsum"/"Vault" (they are sealed provenance), while all UI chrome and server messages are purged of them? | **Yes (chrome purged, sealed text verbatim)** | Alternative: render-time aliasing (e.g. "Verification engine"), which alters displayed sealed text |
 | **D8** | Require `ARTIFAX_API_TOKEN` to gate **all** `/api/v1/*` reads and SSE when set, and ship **no** in-browser API-key entry (keys only via the launching environment)? | **Yes** | Safer than Falsum's key form; slightly less convenient first run (banner explains) |

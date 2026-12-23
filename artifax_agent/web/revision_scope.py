@@ -527,6 +527,35 @@ def wants_change(statements: Sequence[str]) -> bool:
     return any(_CHANGE_RE.search(c) and not _PINNED_RE.search(c) for c in _clauses(statements))
 
 
+_OBJECTIVE_ASK_RE = re.compile(r"\b(?:minimi[sz]\w*|maximi[sz]\w*|optimi[sz]\w*|objective\w*|trade[- ]?off|pareto|as \w+ as possible)\b", re.I)
+
+
+_BUDGET_TALK_RE = re.compile(
+    r"(?:\b(?:rais(?:e|ed|ing)|increas(?:e|ed|ing)|sett?(?:ing)?|add(?:ing)?|us(?:e|ing)|with)\s+)?(?:\b(?:the|a|an)\s+)?"
+    r"(?:\b(?:new|updated|raised|higher|increased|larger|bigger|more|extra)\s+)?\b(?:budget|cost|spend(?:ing)?|token)"
+    r"(?:\s+(?:cap|limit|ceiling))?(?:\s*(?:of|to|at|=)\s*\$?\s*\d+(?:\.\d+)?)?|\$\s*\d+(?:\.\d+)?"
+    r"|\b\d+\s+(?:more\s+|extra\s+)?cycles?\b", re.I)
+_DESIGN_WORD_RE = re.compile(
+    r"\d|[<>=\u2264\u2265]|\b(?:improv\w+|better|objective|material|long(?:er)?|short(?:er)?|light(?:er)?|heav\w+|"
+    r"strong\w*|stiff\w*|cheap\w*|compact\w*)\b", re.I)
+
+
+def asks_for_no_change(directive: str, parent_task_spec: Mapping[str, Any] | None) -> bool:
+    """True when a follow-up names no locked item, no number and no change ("resume this run"): nothing to revise."""
+    text = _BUDGET_TALK_RE.sub(" ", directive or "").strip()
+    if not parent_task_spec or not (directive or "").strip():
+        return False
+    if _DESIGN_WORD_RE.search(text) or any(r.search(text) for r in (_CHANGE_RE, _ADD_RE, _REPURPOSE_RE)):
+        return False
+    constants = parent_task_spec.get("global_constants") or ()        # sealed: {name: [value, ...]}; draft: a list
+    names = set(constants) if isinstance(constants, Mapping) else {str(x.get("name", "")) for x in constants}
+    names |= {str(x.get(key, "")).rsplit(".", 1)[-1]
+              for group, key in (("design_variables", "name"), ("constraints", "metric_port"),
+                                 ("objectives", "metric_port"))
+              for x in parent_task_spec.get(group) or ()}
+    return not any(n and re.search(rf"(?<![A-Za-z0-9_]){re.escape(n)}(?![A-Za-z0-9_])", text) for n in names)
+
+
 def unrequested_additions(parent: Any, child: Any, statements: Sequence[str],
                           answered: Iterable[tuple[str, str]] = ()) -> list[str]:
     """New limits, objectives, variables, constants or laws although neither the follow-up nor an answer asked for
@@ -534,7 +563,10 @@ def unrequested_additions(parent: Any, child: Any, statements: Sequence[str],
     asked = [c for c in _clauses(statements) if not _PINNED_RE.search(c)]
     asked += [f"{q} {a}" for q, a in answered]
     if any(_ADD_RE.search(c) or _REPURPOSE_RE.search(c) for c in asked):
-        return []
+        if any(_OBJECTIVE_ASK_RE.search(c) for c in asked):
+            return []
+        # "add a limit" does not ask for a new objective: that changes what is being optimised
+        return [line for line in parent_diff(parent, child) if line.startswith("added objective")]
     return [line for line in parent_diff(parent, child)
             if line.startswith(("added constraint", "added objective", "added design variable", "added constant",
                                 "added law"))]

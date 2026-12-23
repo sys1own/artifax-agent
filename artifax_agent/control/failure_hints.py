@@ -45,7 +45,7 @@ TABLE: dict[str, Row] = {
     "CALL2_PARSE_FAILED": Row(K.SCHEMA_OR_AST_ERROR, MECH, "The translator could not parse the conclusion: state the law as one explicit equation per line.", stage=Stage.SCHEMA),
     "PROPOSAL_CONTRACT": Row(K.SCHEMA_OR_AST_ERROR, MECH, "{d}", stage=Stage.SCHEMA),
     "INTERVAL_DEPENDENCY_OVERAPPROXIMATION": Row(K.INTERVAL_DEPENDENCY, MECH, "{d}", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
-    "DENOMINATOR_POLE": Row(K.DOMAIN_POLE, MECH, "Denominator {o} reaches a pole inside the box: restrict the searched box to a strictly non-singular subdomain or split regimes; factoring cannot remove a true pole.", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
+    "DENOMINATOR_POLE": Row(K.DOMAIN_POLE, MECH, "Denominator {o} reaches a pole inside the box. The design box is locked: use an equivalent pole-free form (a positive-sum denominator), not a narrower box.", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
     "DERIVED_DOMAIN_UNBOUNDED": Row(K.INTERVAL_DEPENDENCY, MECH, "A derived denominator {o} is not provably bounded away from zero: rewrite it as a sum of strictly positive terms (factor a^n-b^n) and keep box, units and physics.", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
     "NATIVE_HEALING_DOMAIN_MISMATCH": Row(K.SOLVER_OR_BUDGET_LIMIT, MECH, "A swept divisor {o} falls below the verifier's 1e-12 floor: restate the law in scaled units so every swept term is O(1); keep the physics.", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),
     "E_DIVISOR_BELOW_FLOOR": Row(K.SOLVER_OR_BUDGET_LIMIT, MECH, "A swept divisor {o} falls below the verifier's 1e-12 floor: restate the law in scaled units so every swept term is O(1); keep the physics.", "TO_BLOCKED_FORMULATION", Stage.PROJECTION),

@@ -51,6 +51,8 @@ class InfeasibilityCertificate:
     # v1.1 provenance of the proof (omitted from the sealed payload at their legacy defaults, so v1 certificates verify)
     scope: str = "CERTIFIED_LAWS"  # CERTIFIED_LAWS: the MUS uses a Falsum-certified law | TASKSPEC_ONLY: locked specification alone
     partial_closure: bool = False  # proven before every objective/constraint was wired to a certified component
+    # premises the user did not state: non-empty makes the verdict conditional (consistency.premises)
+    assumed_premises: tuple[str, ...] = ()
     certificate_blake3: str = ""
 
     def payload(self) -> dict[str, Any]:
@@ -62,7 +64,14 @@ class InfeasibilityCertificate:
             out["scope"] = self.scope
         if self.partial_closure:
             out["partial_closure"] = True
+        if self.assumed_premises:
+            out["assumed_premises"] = list(self.assumed_premises)
         return out
+
+    def disclose(self, assumed: tuple[str, ...]) -> None:
+        """Seal the premises the user did not state into the certificate itself."""
+        self.assumed_premises = tuple(assumed)
+        self.certificate_blake3 = seal(TAG_INFEASIBILITY_CERT, self.payload())
 
 
 def verify_certificate(cert: InfeasibilityCertificate) -> bool:

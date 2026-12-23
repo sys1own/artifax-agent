@@ -137,6 +137,47 @@ def _vault_view(seam_root: Path, run_ids: list[str]) -> Iterator[Path]:
     yield seam_root
 
 
+def _locked_nothing(ws: Path, db: Any, row: Any) -> bool:
+    """A run stopped before INIT_LOCK sealed anything: no TaskSpec, and no other trace that one ever existed. A sealed
+    workspace with its TaskSpec blanked still has a manifest, dossier, cycle, verdict or snapshot and is audited in full."""
+    from ..docs_writer.reporter import DOSSIER, MANIFEST
+
+    if row["task_lock_digest"] != "0" * 64 or (row["task_spec_json"] or "") != "{}" or row["terminal_verdict"] \
+            or int(row["current_cycle"] or 0) or row["active_model_digest"]:
+        return False
+    if (ws / ART / MANIFEST).exists() or (ws / DOSSIER).exists() or (ws / ART / _SEAM_DIR_NAME).is_dir() \
+            and any((ws / ART / _SEAM_DIR_NAME).iterdir()):
+        return False
+    return not any(db.query(f"SELECT 1 FROM {table} WHERE run_id=? LIMIT 1", (row["run_id"],))
+                   for table in ("diagnostics", "terminal_certificates")) and not _snapshots(db, row["run_id"])
+
+
+def _snapshots(db: Any, run_id: str) -> list[str]:
+    from ..composition.tx_store import TxStore
+
+    return list(TxStore(db, run_id).history())
+
+
+def _sqlite_spend(db: Any) -> float:
+    return float(db.query_one(
+        "SELECT COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') THEN reserved_cost_usd ELSE actual_cost_usd "
+        "END),0) AS u FROM budget_reservations WHERE status != 'CANCELLED'")["u"])
+
+
+def never_locked(ws: Path) -> bool:
+    """True for a workspace whose latest run stopped before its task was locked: there is nothing to resume."""
+    try:
+        db = open_db(Path(ws), read_only=True)
+    except (ArtifaxError, OSError):
+        return False
+    try:
+        return _locked_nothing(Path(ws), db, latest_run(db))
+    except (ArtifaxError, OSError, KeyError):
+        return False
+    finally:
+        db.close()
+
+
 def audit_workspace(ws: Path) -> dict[str, Any]:
     """Recompute every seal and hash chain in the workspace; zero network, zero LLM."""
     from ..composition.system_ir import verify_system_ir_seal, verify_task_lock
@@ -165,6 +206,18 @@ def audit_workspace(ws: Path) -> dict[str, Any]:
         rid = row["run_id"]
         checks: dict[str, Any] = {}
         task = None
+        if _locked_nothing(ws, db, row):
+            ledger = BillingLedger(ws / ART / LEDGER_NAME)
+            chain_ok, why = ledger.verify_chain()
+            led = ledger_spend(ws / ART / LEDGER_NAME)
+            sql_usd = _sqlite_spend(db)
+            checks["billing_ledger_chain"] = chain_ok
+            checks["billing_ledger_matches_sqlite"] = abs(led["usd"] - sql_usd) <= 1e-9 + 1e-9 * abs(sql_usd)
+            return {"run_id": rid, "verdict": None, "sealed": False, "state": "INTERRUPTED_BEFORE_LOCK",
+                    "passed": all(checks.values()), "checks": checks, "vault_runs": 0, "snapshots": 0,
+                    "consistency_audits": 0, "ledger_spend_usd": round(led["usd"], 6),
+                    "sqlite_spend_usd": round(sql_usd, 6), "detail": {"ledger": why if not chain_ok else "", "vault": ""},
+                    "task_lock_blake3": row["task_lock_digest"], "manifest_blake3": None, "epistemic_scope": None}
         try:
             task = TaskSpec.model_validate_json(row["task_spec_json"])
             checks["task_lock_0x10"] = verify_task_lock(task) and task.task_lock_blake3 == row["task_lock_digest"]
@@ -188,7 +241,8 @@ def audit_workspace(ws: Path) -> dict[str, Any]:
             p.pop("schema_version", None)
             cert_ok &= verify_certificate(
                 InfeasibilityCertificate(
-                    **{**p, "mus": tuple(p["mus"]), "mus_expressions": tuple(p["mus_expressions"])},
+                    **{**p, "mus": tuple(p["mus"]), "mus_expressions": tuple(p["mus_expressions"]),
+                       "assumed_premises": tuple(p.get("assumed_premises") or ())},
                     certificate_blake3=c["certificate_blake3"],
                 )
             )
@@ -196,12 +250,7 @@ def audit_workspace(ws: Path) -> dict[str, Any]:
         ledger = BillingLedger(ws / ART / LEDGER_NAME)
         chain_ok, why = ledger.verify_chain()
         checks["billing_ledger_chain"] = chain_ok
-        sql_usd = float(
-            db.query_one(
-                "SELECT COALESCE(SUM(CASE WHEN status IN ('PENDING','CRASH_CHARGED') THEN reserved_cost_usd ELSE actual_cost_usd "
-                "END),0) AS u FROM budget_reservations WHERE status != 'CANCELLED'"
-            )["u"]
-        )
+        sql_usd = _sqlite_spend(db)
         led = ledger_spend(ws / ART / LEDGER_NAME)
         checks["billing_ledger_matches_sqlite"] = abs(led["usd"] - sql_usd) <= 1e-9 + 1e-9 * abs(sql_usd)
         man = read_manifest(ws / ART / MANIFEST)

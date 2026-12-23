@@ -30,7 +30,7 @@ from ..composition.rhs_expr import RhsError, eval_rhs_ast, rhs_ast, rhs_symbols
 from ..control.direct_definition import _definitions
 from ..control.input_normalizer import normalize_thousands
 from ..control.implicit_binding import _inline
-from ..schemas.engine_contract import MAX_PROBES, RESERVED_SYMBOLS
+from ..schemas.engine_contract import MAX_PROBES, RESERVED_SYMBOLS, swept_long_symbols
 
 __all__ = ["RESERVED_SYMBOLS", "rename_reserved_symbols", "DomainIssue", "DomainReport", "stated_endpoints", "check_domain_wellposedness", "domain_diagnostic",
            "repair_auxiliary_bounds", "MAX_PROBES", "TRIM_STEP", "MAX_TRIM_STEPS"]
@@ -533,6 +533,61 @@ def rename_reserved_symbols(draft: Any) -> tuple[Any, dict[str, str]]:
         return node
 
     return type(draft).model_validate(walk(data)), {**dropped, **mapping}
+
+
+def shorten_long_symbols(draft: Any, limit: int, stated: str = "") -> tuple[Any, dict[str, str]]:
+    """Deterministic, semantics-preserving abbreviation of AI-chosen identifiers longer than `limit`, everywhere an
+    identifier can occur. A name the user wrote (in `stated`) is left for the lock to report."""
+    data = draft.model_dump(mode="json")
+    names: set[str] = set()
+
+    def collect(node: Any) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k in ("name", "metric_port") and isinstance(v, str):
+                    names.add(v.rsplit(".", 1)[-1])
+                elif k == "lhs_expr" and isinstance(v, str) and v.strip().isidentifier():
+                    names.add(v.strip())
+                else:
+                    collect(v)
+        elif isinstance(node, list):
+            for v in node:
+                collect(v)
+
+    collect(data)
+    long = sorted(n for n in swept_long_symbols(draft, limit)
+                  if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(n)}(?![A-Za-z0-9_])", stated))
+    if not long:
+        return draft, {}
+    taken = {n.lower() for n in names}
+    mapping: dict[str, str] = {}
+    for name in long:
+        parts = [p for p in name.split("_") if p]
+        short = "_".join(p[:4] for p in parts)[:limit].rstrip("_") or name[:limit]
+        new, i = short, 1
+        while new.lower() in taken:
+            i += 1
+            new = f"{short[:limit - len(str(i)) - 1]}_{i}"
+        taken.add(new.lower())
+        mapping[name] = new
+
+    def sub(text: str) -> str:
+        return rename_identifiers(text, mapping)
+
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {k: (sub(v) if k in _RENAME_KEYS and isinstance(v, str) else walk(v)) for k, v in node.items()}
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        return node
+
+    return type(draft).model_validate(walk(data)), mapping
+
+
+def rename_identifiers(text: str, mapping: Mapping[str, str]) -> str:
+    for old, new in mapping.items():
+        text = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(old)}(?![A-Za-z0-9_])", new, text)
+    return text
 
 
 def constraint_evidence(task: Any, *, limit: int = 4) -> list[str]:

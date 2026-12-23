@@ -47,18 +47,20 @@ def _p(sub, cid, form):
             "addresses_bottleneck_id": "", "engineering_rationale": f"scripted {cid}"}
 
 
-def test_jointly_unsatisfiable_constraints_yield_sealed_certificate_and_exit_2(tmp_path, monkeypatch, capsys,
-                                                                               sim_target_dir):
+def test_a_conflict_resting_on_model_written_laws_is_sealed_as_conditional_and_exit_2(tmp_path, monkeypatch, capsys,
+                                                                                     sim_target_dir):
+    """The user locked limits and ranges, not the two laws: the model wrote them during the search, so the proof is
+    conditional on them, and it is returned only after another model of the quantity was asked for."""
     ws, llm, _ = setup_campaign(tmp_path, monkeypatch, [_p("combustor", "combustor", COMBUSTOR),
-                                                        _p("liner", "liner", LINER)], DRAFT)
+                                                        *[_p("liner", "liner", LINER)] * 3], DRAFT)
     spec = tmp_path / "draft.json"
     spec.write_text(json.dumps(DRAFT), encoding="utf-8")
     code = cli.main(["run", "-w", str(ws), "--task-spec", str(spec), "--max-cycles", "6",
                      "--cargo-target-dir", str(sim_target_dir)])
     out = json.loads(capsys.readouterr().out)
     assert code == 2, out
-    assert out["verdict"] == "DEFINITIVE_INFEASIBILITY_CERTIFIED" and out["cycles"] == 2
-    assert not llm.script  # both laws were proposed and certified
+    assert out["verdict"] == "CONDITIONAL_INFEASIBILITY_CERTIFIED"
+    assert len(llm.script) < 2  # both laws were certified, then an independent model was asked for
 
     db = StateDB(ws / ".artifax" / "workspace_state.sqlite", read_only=True)
     rows = db.query("SELECT certificate_blake3, kind, payload_json FROM terminal_certificates")
@@ -71,12 +73,13 @@ def test_jointly_unsatisfiable_constraints_yield_sealed_certificate_and_exit_2(t
     assert cert.method == "Z3_QF_NRA_MUS"
     assert "constraint:wall_limit" in cert.mus and any(m.startswith("law:") for m in cert.mus)
     assert "constraint:t4_floor" not in cert.mus  # minimal: the thrust floor is not part of the conflict
+    assert any("T4" in x for x in cert.assumed_premises) and any("T_w" in x for x in cert.assumed_premises)
     assert set(cert.law_vault_runs) == {"law:combustor.T4", "law:liner.T_w"}  # every law bound to its Vault receipt
     assert all(v.startswith("nl_") for v in cert.law_vault_runs.values())
     db.close()
 
     dossier = (ws / "DESIGN_DOSSIER.md").read_text(encoding="utf-8")
-    assert "**CERTIFIED: DEFINITIVE_INFEASIBILITY_CERTIFIED**" in dossier
+    assert "CONDITIONAL (NOT DEFINITIVE)" in dossier and "CONDITIONAL INFEASIBILITY NOTICE" in dossier
     assert f"Definitive infeasibility certificate (0x17) `{cert.certificate_blake3}`" in dossier
     assert cli.main(["audit", "-w", str(ws)]) == 0
     assert json.loads(capsys.readouterr().out)["checks"]["infeasibility_certificates_0x17"] is True
