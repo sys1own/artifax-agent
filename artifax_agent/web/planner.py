@@ -66,7 +66,7 @@ from .config import WebConfig, resolve_budget_limits
 from .physics_stage import (AUDIT_MAX_TOKENS, DERIVE_MAX_TOKENS, MAX_AUDIT_REPAIRS, MAX_DERIVATIONS,
                             PhysicsAuditFinding, PhysicsAuditOut, audit_messages, derivation_messages,
                             extraction_messages, findings_text, is_physics_failure, projection_message,
-                            rejected_findings, states_equations)
+                            rejected_findings, states_equations, disputes_units)
 from .preflight import Preflight
 from .project_store import ProjectStore
 from .provenance import (
@@ -2523,7 +2523,8 @@ class PlannerService:
                     return [x for x in assumed_laws(spec, found, statement_text)
                             if x.replace(" ", "") not in known], found
 
-                def _audit(spec: Any, review: list[str], found: Provenance) -> list[PhysicsAuditFinding] | None:
+                def _audit(spec: Any, review: list[str], found: Provenance,
+                           units_checked: bool = False) -> list[PhysicsAuditFinding] | None:
                     """Independent physics review of the assumed laws; None when it could not be completed."""
                     nonlocal total_in, total_out
                     box = build_box_model(spec)
@@ -2542,7 +2543,7 @@ class PlannerService:
                         variables=[f"{v.name} in [{v.lo:g}, {v.hi:g}] {v.unit_expr}" for v in spec.design_variables],
                         limits=[f"{o.direction} {o.metric_port} [{o.unit_expr}]" for o in spec.objectives]
                         + [_plain_limit(c) for c in spec.constraints],
-                        points=operating_points(spec)), AUDIT_MAX_TOKENS)
+                        points=operating_points(spec), units_checked=units_checked), AUDIT_MAX_TOKENS)
                     if not prose:
                         _trace("law_review", ["UNAVAILABLE"])
                         return None
@@ -2562,6 +2563,9 @@ class PlannerService:
                                 continue
                             mine = {s for s, text in laws.items() if text not in review} | set(found.constants)
                             refused = rejected_findings(verdict, mine)
+                            if not units_checked and disputes_units(refused):    # this draft passed the exact unit check
+                                _trace("law_review", ["UNIT_CLAIM_REVIEWED_AGAIN"])
+                                return _audit(spec, review, found, units_checked=True)
                             _trace("law_review", ["PHYSICALLY_INVALID_LAW"] if refused else ())
                             return refused
                     _trace("law_review", ["UNAVAILABLE"])

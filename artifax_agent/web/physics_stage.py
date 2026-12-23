@@ -11,7 +11,7 @@ from typing import Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
-__all__ = ["DERIVE_MAX_TOKENS", "AUDIT_MAX_TOKENS", "MAX_DERIVATIONS", "MAX_AUDIT_REPAIRS", "AUDIT_EXTRACT_SYSTEM",
+__all__ = ["disputes_units", "DERIVE_MAX_TOKENS", "AUDIT_MAX_TOKENS", "MAX_DERIVATIONS", "MAX_AUDIT_REPAIRS", "AUDIT_EXTRACT_SYSTEM",
            "PhysicsAuditFinding", "PhysicsAuditOut", "states_equations", "is_physics_failure", "derivation_messages",
            "projection_message", "audit_messages", "extraction_messages", "rejected_findings", "findings_text"]
 
@@ -123,7 +123,7 @@ invalid, say clearly: no physically invalid law found."""
 
 def audit_messages(*, goal: str, assumed: Sequence[str], user_laws: Sequence[str], constants: Sequence[str],
                    variables: Sequence[str], limits: Sequence[str],
-                   points: Sequence[Mapping[str, float]]) -> list[dict[str, str]]:
+                   points: Sequence[Mapping[str, float]], units_checked: bool = False) -> list[dict[str, str]]:
     def block(title: str, rows: Sequence[str]) -> str:
         return title + "\n" + ("\n".join("- " + r for r in rows) if rows else "- none")
 
@@ -137,6 +137,9 @@ def audit_messages(*, goal: str, assumed: Sequence[str], user_laws: Sequence[str
         block("OBJECTIVES AND LIMITS:", limits),
         block("EVALUATED OPERATING POINTS (SI):", samples),
     ])
+    if units_checked:
+        body += ("\n\nVERIFIED: the units of every law above were checked exactly by the engine and are consistent. "
+                 "Do not reject a law on units or dimensions; reject it only for a physical error.")
     return [{"role": "system", "content": _AUDIT_SYSTEM}, {"role": "user", "content": body}]
 
 
@@ -172,6 +175,15 @@ def rejected_findings(out: PhysicsAuditOut, user_symbols: set[str]) -> list[Phys
     if not found and not out.passed and not out.findings:
         found = [PhysicsAuditFinding(reason="the independent review did not accept the assumed laws")]
     return found
+
+
+_UNIT_CLAIM_RE = re.compile(r"\bdimension(?:al|ally|s)?\b(?! ?less)|\bunits?\b", re.I)
+
+
+def disputes_units(findings: Sequence[PhysicsAuditFinding]) -> bool:
+    """Does a rejection rest on units? The engine proves those exactly before any review, so such a claim is worth
+    putting back to the reviewer with the proof."""
+    return any(_UNIT_CLAIM_RE.search(f"{f.reason} {f.fix_guidance}") for f in findings)
 
 
 def findings_text(findings: Sequence[PhysicsAuditFinding]) -> str:

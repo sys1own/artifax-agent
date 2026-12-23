@@ -16,6 +16,7 @@ from artifax_agent.schemas.llm_io import (ConstantDraft, ConstraintDraft, Design
 from artifax_agent.service.engine_preflight import run_engine_preflight
 from artifax_agent.service.lock import draft_to_task_spec, drop_redundant_definitions
 from artifax_agent.control.sound_bounds import drop_unused_inputs
+from artifax_agent.web.physics_stage import PhysicsAuditFinding, audit_messages, disputes_units
 from artifax_agent.service.lock_domain import shorten_long_symbols
 from artifax_agent.schemas.errors import ConfigError
 from artifax_agent.web.planner import (PlannerDirectiveLLM, _card_assumptions, _coefficient_assumptions, _kept_wording, _revision_message,
@@ -239,3 +240,12 @@ def test_an_input_no_formula_uses_is_not_declared_to_the_verifier():
     assert [x["name"] for x in out["searched"]] == ["L", "D"] and [x["name"] for x in out["parameters"]] == ["k"]
     assert "N_t" not in out["source_quote"] and len(notes) == 2
     assert drop_unused_inputs(out) == (out, [])
+
+
+def test_a_rejection_that_rests_on_units_is_recognised_and_the_proof_is_put_to_the_reviewer():
+    wrong = PhysicsAuditFinding(law_symbol="dT", reason="the expression is dimensionally inconsistent (units 1/K)")
+    physical = PhysicsAuditFinding(law_symbol="Q", reason="the sign of the loss term is wrong for a dimensionless ratio")
+    assert disputes_units([wrong]) and not disputes_units([physical])
+    args = dict(goal="g", assumed=[], user_laws=[], constants=[], variables=[], limits=[], points=[])
+    assert "VERIFIED" not in audit_messages(**args)[1]["content"]
+    assert "Do not reject a law on units" in audit_messages(**args, units_checked=True)[1]["content"]
