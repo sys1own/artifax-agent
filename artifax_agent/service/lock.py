@@ -258,7 +258,7 @@ def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
     text = _normalize_text_units(_normalize_scientific_notation(text))
 
     def preserved(g: float, unit: str | None) -> bool:
-        if g == 0.0:
+        if g == 0.0 or (unit is None and abs(abs(g) - math.pi) <= 5e-5):   # pi is built in: it needs no declaration
             return True
         # a bare figure must survive EXACTLY (live L-A3d: the old any-decade rule let 0.005 be "kept" by a variable bound 5
         # and 20 by 0.002, so R_0, k_w, R_ref and M_ref all drifted unnoticed); a figure written with a unit may also appear

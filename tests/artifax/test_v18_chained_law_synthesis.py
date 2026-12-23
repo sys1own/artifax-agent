@@ -268,3 +268,25 @@ def test_fidelity_errors_are_not_reported_as_schema_errors(error, expected) -> N
     line = {"kind": "TARGET_FORM_PREFLIGHT_REJECTED", "cycle": 3, "ts": "2026-12-19T10:00:00Z", "error": error,
             "code": "E_SCHEMA", "attempt": 1, "max_attempts": 4}
     assert expected in json.dumps([f.data for f in project_event(line, ctx)])
+
+
+def test_a_declared_pi_constant_is_dropped_at_the_lock_in_favour_of_the_builtin() -> None:
+    from artifax_agent.service.lock_domain import rename_reserved_symbols
+
+    draft = TaskSpecDraft(
+        task_id="fin_rod", physical_regime="fin", required_subsystems=("fin",),
+        design_variables=(DesignVariableDraft(name="D", unit_expr="m", lo=0.01, hi=0.04),),
+        objectives=(ObjectiveDraft(objective_id="mass", metric_port="m", direction="MINIMIZE", unit_expr="kg",
+                                   hypervolume_ref=1, definition_expr="rho*pi*D^2/4*H"),),
+        global_constants=(ConstantDraft(name="pi", value=3.14159, unit_expr="1"),
+                          ConstantDraft(name="rho", value=2700, unit_expr="kg/m^3"),
+                          ConstantDraft(name="H", value=0.1, unit_expr="m")))
+    fixed, mapping = rename_reserved_symbols(draft)
+    assert [c.name for c in fixed.global_constants] == ["rho", "H"] and "pi" in mapping
+    assert fixed.objectives[0].definition_expr == "rho*pi*D^2/4*H"
+    assert "pi" not in draft_to_task_spec(fixed, "fin").global_constants
+    assert rename_reserved_symbols(fixed) == (fixed, {})
+    rough = draft.model_copy(update={"global_constants": (ConstantDraft(name="pi", value=3.0, unit_expr="1"),
+                                                         *draft.global_constants[1:])})
+    kept, renamed = rename_reserved_symbols(rough)          # a user quantity that merely shares the name is renamed
+    assert renamed == {"pi": "pi_var"} and kept.global_constants[0].name == "pi_var"

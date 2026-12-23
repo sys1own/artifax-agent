@@ -490,8 +490,15 @@ def rename_reserved_symbols(draft: Any) -> tuple[Any, dict[str, str]]:
     """Deterministic, zero-token, semantics-preserving rename of a locked identifier the verifier reserves (`t`, `pi`).
 
     The name is replaced everywhere an identifier can occur (design variables, constants, metric ports, definition / rhs /
-    governing-equation expressions); prose fields are left alone. Returns the (possibly unchanged) draft and `{old: new}`."""
+    governing-equation expressions); prose fields are left alone. Returns the (possibly unchanged) draft and `{old: new}`.
+    A declared dimensionless constant `pi` that IS pi is dropped instead: every law then uses the exact built-in, not a
+    truncated copy of it."""
     data = draft.model_dump(mode="json")
+    declared = data.get("global_constants") or []
+    builtin = [c for c in declared if c.get("name") == "pi" and str(c.get("unit_expr")) in ("1", "", "dimensionless")
+               and abs(float(c.get("value")) - math.pi) <= 5e-5]
+    if builtin:
+        data["global_constants"] = [c for c in declared if c not in builtin]
     names: set[str] = set()
 
     def collect(node: Any) -> None:
@@ -507,8 +514,9 @@ def rename_reserved_symbols(draft: Any) -> tuple[Any, dict[str, str]]:
 
     collect(data)
     hit = sorted(n for n in names if n in RESERVED_SYMBOLS)
+    dropped = {"pi": "the built-in pi"} if builtin else {}
     if not hit:
-        return draft, {}
+        return (type(draft).model_validate(data), dropped) if builtin else (draft, {})
     taken = set(names)
     mapping = {n: _fresh(n, taken) for n in hit}
 
@@ -524,7 +532,7 @@ def rename_reserved_symbols(draft: Any) -> tuple[Any, dict[str, str]]:
             return [walk(v) for v in node]
         return node
 
-    return type(draft).model_validate(walk(data)), mapping
+    return type(draft).model_validate(walk(data)), {**dropped, **mapping}
 
 
 def constraint_evidence(task: Any, *, limit: int = 4) -> list[str]:
