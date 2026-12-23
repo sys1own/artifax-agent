@@ -865,6 +865,9 @@ def _calibrate_to_anchor(cand: PlannerDirectiveLLM, analysis: BoxAnalysis) -> Pl
 
 
 _RESTORED_RE = re.compile(r"^(?:constant )?([A-Za-z_]\w*)(?: (lower|upper) bound)?: (-?[\d.eE+-]+) -> (-?[\d.eE+-]+)")
+_WIDENED_RE = re.compile(r"\b(?:relax|widen|enlarg|expand|extend)\w*\s+(?:\w+\s+){0,2}?(?:box|bounds?|ranges?|envelope)\b|"
+                         r"\b(?:box|bounds?|ranges?|envelope)\s+(?:is\s+|was\s+)?(?:relax|widen|enlarg|expand|extend)\w*", re.I)
+_SAYS_KEPT_RE = re.compile(r"\b(?:kept|ignored|unchanged|not applied)\b", re.I)
 _PROSE_NUMBER_RE = re.compile(r"(?<![A-Za-z_0-9.])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 
 
@@ -873,14 +876,17 @@ def _claims_refused(text: str, restored: Sequence[str]) -> str | None:
     stated = []
     for match in _PROSE_NUMBER_RE.finditer(text):
         stated.append(float(match.group(0)))
+    bound = next((e for e in restored if " bound: " in e), None)
+    if bound and _WIDENED_RE.search(text) and not _SAYS_KEPT_RE.search(text):
+        return bound        # a range the card says was widened was not
     for entry in restored:
         m = _RESTORED_RE.match(entry)
         if not m or not re.search(rf"(?<![A-Za-z0-9_]){re.escape(m.group(1))}(?![A-Za-z0-9_])", text):
             continue
         kept, refused = float(m.group(3)), float(m.group(4))
-        if any(math.isclose(x, refused, rel_tol=1e-9) for x in stated) \
-                and not any(math.isclose(x, kept, rel_tol=1e-9) for x in stated):
-            return entry
+        if not math.isclose(kept, refused, rel_tol=1e-9) and not _SAYS_KEPT_RE.search(text) \
+                and any(math.isclose(x, refused, rel_tol=1e-9) for x in stated):
+            return entry    # quoting the kept value as well ("the optimum at 0.03 stays inside") does not make it true
     return None
 
 
@@ -890,10 +896,14 @@ def _kept_wording(entry: str) -> str:
     return f"{m.group(1)}: kept {m.group(2)}; ignored proposed {m.group(3)}" if m else entry
 
 
-def _without_refused_claims(message: str, restored: Sequence[str]) -> str:
-    sentences = re.split(r"(?<=[.!?;])\s+", message)
-    kept = [x for x in sentences if _claims_refused(x, restored) is None]
-    return " ".join(kept) if kept else "The parent's values were kept where you did not ask for a change."
+def _revision_message(message: str, restored: Sequence[str], changes: Sequence[str]) -> str:
+    """The model describes the draft it wrote, not the one left after unrequested changes were refused; prose such as
+    "a wider envelope" can not be checked, so say what the card will actually launch."""
+    if not restored:
+        return message
+    listed = ": " + "; ".join(changes[:6]) if changes else ""
+    return (f"Linked revision of the parent design{listed}. Changes you did not ask for were not applied and the "
+            "parent's values stand (see Warnings).")
 
 
 def _coefficient_assumptions(draft: Any, laws: Sequence[str], user_text: str) -> list[str]:
@@ -2904,8 +2914,9 @@ class PlannerService:
             assumed = list(proposal.assumptions)[:8] if auto_done and proposal is not None else []
             return _finish(
                 "clarify" if clarify is not None else out.kind,
-                clarify[0] if clarify is not None else _without_refused_claims(
-                    out.message_md, restorations.get(_draft_signature(out.directive), ()) if out.directive else ()),
+                clarify[0] if clarify is not None else _revision_message(
+                    out.message_md, restorations.get(_draft_signature(out.directive), ()) if out.directive else (),
+                    proposal.changes_vs_parent if proposal is not None else ()),
                 clarify[1] if clarify is not None else list(out.questions)[:4],
                 proposal,
                 assumed_defaults=assumed,

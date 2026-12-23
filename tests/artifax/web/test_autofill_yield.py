@@ -18,7 +18,7 @@ from artifax_agent.service.lock import draft_to_task_spec, drop_redundant_defini
 from artifax_agent.control.sound_bounds import drop_unused_inputs
 from artifax_agent.service.lock_domain import shorten_long_symbols
 from artifax_agent.schemas.errors import ConfigError
-from artifax_agent.web.planner import (PlannerDirectiveLLM, _card_assumptions, _coefficient_assumptions, _kept_wording,
+from artifax_agent.web.planner import (PlannerDirectiveLLM, _card_assumptions, _coefficient_assumptions, _kept_wording, _revision_message,
                                        _rests_on, _without_dead_laws)
 from artifax_agent.web.provenance import classify_provenance
 from artifax_agent.web.revision_scope import unrequested_additions
@@ -166,6 +166,14 @@ def test_an_assumption_never_claims_a_value_the_parent_restoration_refused():
     card = _card_assumptions(["b lower bound 0.02 m allows lighter beams", "titanium density"], [], restored)
     assert "kept 0.03" in card[0] and "0.02 m allows" not in card[0] and card[1] == "titanium density"
     assert _kept_wording(restored[0]) == "b lower bound: kept 0.03; ignored proposed 0.02 m"
+    both = "b lower bound relaxed to 0.020 m while keeping the parent optimum at b = 0.03 m inside the box"
+    assert "relaxed" not in _card_assumptions([both], [], restored)[0]
+    for claim in ("mass floor kept for comparison; relaxed box permits further reduction", "widened the b range"):
+        line = claim.replace("kept", "retained")
+        assert "parent's value" in _card_assumptions([line], [], restored)[0], line
+    said = _revision_message("An expanded lower-width envelope is added.", restored, ["added constraint x <= 1"])
+    assert "envelope" not in said and "added constraint x <= 1" in said
+    assert _revision_message("plain", [], []) == "plain"
 
 
 def _child_with_new_objective():
