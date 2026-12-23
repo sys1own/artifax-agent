@@ -45,7 +45,7 @@ BLOCK_FLOORS = {"P": 300, "D": 250, "B": 500, "C": 400, "E": 900}
 #: the most a locked spine may take, however much the flexible blocks could still give
 BLOCK_A_HARD_CAP = 2800
 #: the reasoning system prompt, message framing and the compact-retry suffix, all sent on top of the brief
-PROMPT_OVERHEAD_TOKENS = 360
+PROMPT_OVERHEAD_TOKENS = 460
 REJECTION_CAP = 400
 MAX_BRIEF_TOKENS = 6000
 RECOVERY_CAP = 350

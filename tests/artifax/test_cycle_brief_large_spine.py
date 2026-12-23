@@ -230,6 +230,18 @@ def test_a_ready_law_without_a_finite_enclosure_is_named() -> None:
     assert unbounded_locked_laws(task, ["Q_dot"], {"v_tube": (0.5, 1.0, "m/s", "def_v")}) == []
 
 
+def test_an_undefined_symbol_is_to_be_defined_before_its_equation_is_dropped() -> None:
+    draft = _draft(tuple(e for e in CHAIN if e[0] != "Nu"))       # U still needs Nu
+    with pytest.raises(ConfigError) as err:
+        draft_to_task_spec(draft, GOAL)
+    assert err.value.code == "TASK_UNDEFINED_SYMBOL"
+    assert err.value.message.index("Prefer defining it") < err.value.message.index("delete the equation")
+
+
+def test_the_reasoning_tier_is_told_a_law_predicts_and_never_bounds() -> None:
+    assert "PREDICT its value: never substitute a one-sided bound" in REASONING_SYSTEM
+
+
 # ------------------------------------------------------------------------------------------ control-plane failure
 def test_a_control_plane_error_mid_run_settles_reservations_and_stays_auditable(tmp_path, monkeypatch, capsys) -> None:
     ws, llm, mock = setup_campaign(tmp_path, monkeypatch, [], DRAFT)

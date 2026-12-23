@@ -113,9 +113,10 @@ def check_symbol_completeness(task: Any) -> None:
         "TASK_UNDEFINED_SYMBOL",
         f"symbols with no definition in the lock ({detail}). Declare each of {', '.join(names[:8])} as a design variable, a "
         "global constant (with its value and unit), or define it by its own governing equation `symbol = expression` over "
-        "declared symbols; never leave a physical property or geometry symbol undefined. When the goal states neither a "
-        "value nor a law for a symbol, delete the equation that uses it instead of inventing one: a metric without a locked "
-        "equation is derived and certified later")
+        "declared symbols; never leave a physical property or geometry symbol undefined. Prefer defining it, keeping the "
+        "equation: an outlet or intermediate state from its balance, a coefficient from its standard correlation over "
+        "declared symbols. Only when no such relation exists and the goal states no value, delete the equation that uses "
+        "it rather than inventing a value")
 
 
 def case_collisions(names: Iterable[str]) -> list[tuple[str, str]]:

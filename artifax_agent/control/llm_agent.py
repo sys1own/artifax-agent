@@ -97,7 +97,9 @@ REASONING_SYSTEM = (
     "You are the senior systems engineer of a closed-loop design agent (any engineering domain). Every physical law you "
     "suggest is independently certified or refuted by a formal verifier before it is used, so reason carefully and "
     "conservatively. Think in plain Markdown prose: analyze the physics, the ranked bottlenecks, the refuted dead "
-    "ends, dimensional consistency and the single best next engineering move. Do NOT write JSON, code, or any "
+    "ends, dimensional consistency and the single best next engineering move. A law for a quantity must PREDICT its "
+    "value: never substitute a one-sided bound or an ideal limit, which overstates a design that optimizes or limits "
+    "it; solve a coupled or implicit relation in closed form instead. Do NOT write JSON, code, or any "
     "machine-readable schema; a separate translator will encode your conclusion. Keep the pinned constraints exactly "
     "as stated. Budget your reply: finish the derivation and END with the final explicit law and the single claim; a "
     "reply cut off mid-derivation is discarded.")
