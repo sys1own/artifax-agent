@@ -290,3 +290,25 @@ def test_a_declared_pi_constant_is_dropped_at_the_lock_in_favour_of_the_builtin(
                                                          *draft.global_constants[1:])})
     kept, renamed = rename_reserved_symbols(rough)          # a user quantity that merely shares the name is renamed
     assert renamed == {"pi": "pi_var"} and kept.global_constants[0].name == "pi_var"
+
+
+def test_an_optional_upgrade_is_retired_after_two_attempts_so_it_cannot_halt_a_closed_model() -> None:
+    from types import SimpleNamespace
+
+    from artifax_agent.control.fsm import ArtifaxFSM
+
+    fsm = SimpleNamespace(ctx={"examined_upgrades": []}, record=SimpleNamespace(notes=[]),
+                          _current_bottleneck=lambda: "B4:mass_law")
+    ArtifaxFSM._retire_spent_upgrade(fsm, False)                      # an open metric: nothing is retired
+    assert fsm.ctx == {"examined_upgrades": []}
+    ArtifaxFSM._retire_spent_upgrade(fsm, True)
+    assert fsm.ctx["examined_upgrades"] == []                        # one retry is still allowed
+    ArtifaxFSM._retire_spent_upgrade(fsm, True)
+    assert fsm.ctx["examined_upgrades"] == ["mass_law"] and "retired" in fsm.record.notes[0]
+
+
+def test_halt_reason_names_unhelpful_commits_rather_than_projection_exhaustion() -> None:
+    history = [{"outcome": "UNIQUENESS_FAILED:EXACT_ALGEBRAIC_DUPLICATE", "progress": False},
+               {"outcome": "COMMITTED", "progress": False}, {"outcome": "COMMITTED", "progress": False}]
+    reason = halt_reason(history, [{}])
+    assert reason.startswith("no open metric closed: 2 certified") and "projection exhaustion" not in reason

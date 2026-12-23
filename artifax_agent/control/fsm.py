@@ -115,6 +115,10 @@ def wiring_dimension_error(src_ref: str, dst_ref: str, src_dim: Mapping[str, tup
             f"{fit or 'none (this port has no matching variable, constant or output)'}")
 
 
+#: cycles an optional fidelity upgrade may spend without superseding its component
+UPGRADE_ATTEMPTS = 2
+
+
 class ArtifaxFSM:
     def __init__(self, workspace: Path, *, db: StateDB, governor: BudgetGovernor, task: TaskSpec, run_id: str,
                  agent: Any, falsum: FalsumSeamProtocol, reporter: Reporter | None = None,
@@ -1958,6 +1962,7 @@ class ArtifaxFSM:
             # after every committed snapshot (any closure level); forced whenever a closed model has no feasible design
             self._check_infeasibility(ir, force=closure and opt is not None and not front)
         converging = closure and bool(front) and self.record.outcome == "NO_BOTTLENECK"
+        ArtifaxFSM._retire_spent_upgrade(self, closure)
         bns = self._bottlenecks(ir)
         self._track_loop(ir, bns, self._progress_snapshot(ir))
         # one gain measure feeds the stall breaker AND the loop controller (a refuted region, a removed formulation fault or a
@@ -2128,6 +2133,23 @@ class ArtifaxFSM:
             needed.update(new)
             pending.extend(new)
         return needed
+
+    def _retire_spent_upgrade(self, closure: bool) -> None:
+        """A fidelity upgrade (B4) is optional. Once every metric is closed, one that has had two cycles without
+        superseding its component is marked examined, so it can neither stall nor halt an already certified model."""
+        bid = self._current_bottleneck()
+        if not closure or not bid.startswith("B4:"):
+            return
+        component_id = bid[3:]
+        examined = self.ctx["examined_upgrades"]
+        if component_id in examined:
+            return
+        attempts = self.ctx.setdefault("upgrade_attempts", {})
+        attempts[component_id] = int(attempts.get(component_id, 0)) + 1
+        if attempts[component_id] >= UPGRADE_ATTEMPTS:
+            examined.append(component_id)
+            self.record.notes.append(f"optional fidelity upgrade of {component_id} retired after "
+                                     f"{UPGRADE_ATTEMPTS} attempts that did not supersede it")
 
     def _track_loop(self, ir: SystemModelIR | None, bns: Sequence[Bottleneck],
                     current: Mapping[str, Any] | None = None) -> None:

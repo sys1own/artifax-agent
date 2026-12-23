@@ -113,9 +113,11 @@ def halt_reason(history: Sequence[Mapping[str, Any]], rung_log: Sequence[Mapping
     classes = [str(h.get("outcome") or "") for h in recent]
     n_proj = sum(1 for c in classes if is_projection_failure(c))
     ladder = f"{len(rung_log)} recovery step(s) applied"
-    if not classes and stalled:
-        return (f"no open metric closed: the last {min(len(stalled), WINDOW)} certified component(s) did not advance an open "
-                f"bottleneck; {ladder}")
+    committed = sum(1 for h in stalled if h.get("outcome") == "COMMITTED")
+    if stalled and committed > len(classes):
+        other = f" ({', '.join(sorted(set(classes)))} also seen)" if classes else ""
+        return (f"no open metric closed: {min(committed, WINDOW)} certified component(s) did not advance an open "
+                f"bottleneck{other}; {ladder}")
     if classes and n_proj * 2 > len(classes):
         return (f"schema/projection exhaustion: {n_proj} of the last {len(classes)} non-progress cycles never produced a "
                 f"verifier-compilable form ({', '.join(sorted(set(classes)))}); not a physics dead end; {ladder}")
