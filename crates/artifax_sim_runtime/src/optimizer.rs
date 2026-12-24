@@ -1396,6 +1396,41 @@ pub fn nsga2_polished_with_report<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
             }
             tried.extend(todo.into_iter().map(|e| e.f));
         }
+        // An objective's extreme stays on the front whatever its neighbours offer, so it is tightened in its own right:
+        // hold that objective where it is, within rounding, and lower the others in order.
+        archiving.set(false);
+        let ends: Vec<Option<Evaluated>> = {
+            let all = pareto_front(&archive.borrow());
+            (0..m).map(|k| extreme_of(&all, k).cloned()).collect()
+        };
+        for (k, end) in ends.into_iter().enumerate() {
+            let Some(end) = end else { continue };
+            let mut caps = vec![f64::INFINITY; m];
+            caps[k] = end.f[k] + 0.5 * EXTREME_BAND * end.f[k].abs().max(1e-12);
+            let mut x = end.x;
+            for j in (0..m).filter(|j| *j != k) {
+                x = descend_holding(&mut rec, j, &caps, &x, lo, hi);
+                let mut bounded = |x: &[f64]| {
+                    let (f, mut cv) = rec(x);
+                    for i in (0..m).filter(|i| *i != j) {
+                        if f[i] > caps[i] {
+                            cv += (f[i] - caps[i]) / caps[i].abs().max(1e-12);
+                        }
+                    }
+                    (f, cv)
+                };
+                let scale = end.f[j].abs().max(1e-12);
+                let scalar = |f: &[f64]| f[j] / scale;
+                if let Some((better, _)) = feasible_pattern_search(&mut bounded, &scalar, &x, lo, hi, POLISH_EVALS) {
+                    x = better.x;
+                }
+                caps[j] = rec(&x).0[j];
+            }
+            archiving.set(true);
+            seen.push(rec(&x).0);
+            archiving.set(false);
+        }
+        archiving.set(true);
     }
     // a single optimum can lie far along curved constraints: walk down them until a pass stops gaining
     if m == 1 && generations > 0 {
@@ -2185,9 +2220,9 @@ mod tests {
         }
     }
 
-    /// The widened enclosure: coolest design at a box face, on the stiffness floor and the mass limit at once, where the
-    /// temperature is far flatter than the mass.
-    fn enclosure(x: &[f64]) -> (Vec<f64>, f64) {
+    /// An enclosure: coolest design at a box face, on the stiffness floor, where the temperature is far flatter than the
+    /// mass and does not depend on the wall thickness at all.
+    fn enclosure(x: &[f64], limit: f64) -> (Vec<f64>, f64) {
         let (r, h, t) = (x[0], x[1], x[2]);
         let area = 2.0 * std::f64::consts::PI * r * h + std::f64::consts::PI * r * r;
         let (mut lo, mut hi) = (300.0f64, 2000.0f64);
@@ -2198,44 +2233,47 @@ mod tests {
         }
         let temperature = 0.5 * (lo + hi);
         let mass = 2700.0 * t * (2.0 * std::f64::consts::PI * r * h + 2.0 * std::f64::consts::PI * r * r);
-        let cv = (temperature - 365.0).max(0.0) / 365.0 + (mass - 6.0).max(0.0) / 6.0 + (0.025 - t / r).max(0.0);
+        let cv = (temperature - limit).max(0.0) / limit + (mass - 6.0).max(0.0) / 6.0 + (0.025 - t / r).max(0.0);
         (vec![mass, temperature], cv)
     }
 
     #[test]
     fn a_front_keeps_its_extreme_where_one_objective_is_flat() {
         let pi = std::f64::consts::PI;
-        let stiff = |r: f64, h: f64| 2700.0 * 0.025 * r * (2.0 * pi * r * h + 2.0 * pi * r * r);
-        let (mut lo, mut hi) = (0.04f64, 0.15f64);
-        for _ in 0..80 {
-            let r = 0.5 * (lo + hi);
-            if stiff(r, 0.6) > 6.0 { hi = r } else { lo = r }
-        }
-        let coolest = enclosure(&[lo, 0.6, 0.025 * lo]).0[1];
-        // least mass for a given area: scan the radius, H follows from the area, t sits on its floor
-        let least = |a: f64| {
-            (0..=20000)
-                .filter_map(|i| {
-                    let r = 0.04 + 0.11 * i as f64 / 20000.0;
-                    let h = (a - pi * r * r) / (2.0 * pi * r);
-                    let t = (0.025 * r).max(0.002);
-                    (0.10..=0.60).contains(&h).then(|| 2700.0 * t * (2.0 * pi * r * h + 2.0 * pi * r * r))
-                })
-                .fold(f64::INFINITY, f64::min)
-        };
-        for seed in [20260101, 7, 99] {
-            let mut f = |x: &[f64]| enclosure(x);
-            let out = nsga2_polished_with_report(&mut f, &[0.04, 0.10, 0.002], &[0.15, 0.60, 0.008], 32, 25, seed);
-            let front = pareto_front(&out.population);
-            let end = front.iter().map(|e| e.f[1]).fold(f64::INFINITY, f64::min);
-            assert!(end - coolest < 2e-4 * coolest, "seed {seed}: front ends at {end}, {coolest} is attainable");
-            assert_eq!(out.polish.anchor_values[1], end, "seed {seed}");
-            let excess = front
-                .iter()
-                .map(|e| e.f[0] / least(2.0 * pi * e.x[0] * e.x[1] + pi * e.x[0] * e.x[0]) - 1.0)
-                .fold(0.0, f64::max);
-            println!("seed {seed}: end {end} of {coolest}, worst excess {excess}");
-            assert!(excess < 1e-4, "seed {seed}: worst excess mass {excess}");
+        // (tallest cylinder, temperature limit): the mass limit ends the tall one, the box corner the short one
+        for (tall, limit) in [(0.6, 365.0), (0.4, 380.0)] {
+            let stiff = |r: f64| 2700.0 * 0.025 * r * (2.0 * pi * r * tall + 2.0 * pi * r * r);
+            let (mut lo, mut hi) = (0.04f64, 0.15f64);
+            for _ in 0..80 {
+                let r = 0.5 * (lo + hi);
+                if stiff(r) > 6.0 { hi = r } else { lo = r }
+            }
+            let coolest = enclosure(&[lo, tall, 0.025 * lo], limit).0[1];
+            // least mass for a given area: scan the radius, H follows from the area, t sits on its floor
+            let least = |a: f64| {
+                (0..=20000)
+                    .filter_map(|i| {
+                        let r = 0.04 + 0.11 * i as f64 / 20000.0;
+                        let h = (a - pi * r * r) / (2.0 * pi * r);
+                        let t = (0.025 * r).max(0.002);
+                        (0.10 - 1e-9..=tall + 1e-9).contains(&h).then(|| 2700.0 * t * (2.0 * pi * r * h + 2.0 * pi * r * r))
+                    })
+                    .fold(f64::INFINITY, f64::min)
+            };
+            for seed in [20260101, 7, 99] {
+                let mut f = |x: &[f64]| enclosure(x, limit);
+                let out = nsga2_polished_with_report(&mut f, &[0.04, 0.10, 0.002], &[0.15, tall, 0.008], 32, 25, seed);
+                let front = pareto_front(&out.population);
+                let end = front.iter().map(|e| e.f[1]).fold(f64::INFINITY, f64::min);
+                assert!(end - coolest < 2e-4 * coolest, "{tall} seed {seed}: ends at {end}, {coolest} is attainable");
+                assert_eq!(out.polish.anchor_values[1], end, "{tall} seed {seed}");
+                let excess = front
+                    .iter()
+                    .map(|e| e.f[0] / least(2.0 * pi * e.x[0] * e.x[1] + pi * e.x[0] * e.x[0]) - 1.0)
+                    .fold(0.0, f64::max);
+                println!("{tall} seed {seed}: end {end} of {coolest}, worst excess {excess}");
+                assert!(excess.is_finite() && excess < 1e-4, "{tall} seed {seed}: worst excess mass {excess}");
+            }
         }
     }
 }
