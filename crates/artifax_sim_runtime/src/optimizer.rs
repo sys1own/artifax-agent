@@ -711,7 +711,7 @@ where
                 continue;
             }
             let improvement = objective_improvement(anchor.f[objective_index], f[objective_index]);
-            if improvement > 1e-3 {
+            if improvement > ENDPOINT_TOL {
                 if cv == 0.0 {
                     let e = Evaluated {
                         x: x.clone(),
@@ -743,7 +743,7 @@ where
                 if let Some(rep) = repair_feasible(eval, &x, lo, hi, 100) {
                     if let Some((e, sc)) = eval_exact(&rep.x, eval) {
                         let improvement = objective_improvement(anchor.f[objective_index], e.f[objective_index]);
-                        if improvement > 1e-3 {
+                        if improvement > ENDPOINT_TOL {
                             feasible_hit = Some((e, sc));
                         }
                     }
@@ -776,6 +776,59 @@ fn nearest_feasible(archive: &[Evaluated], x: &[f64], lo: &[f64], hi: &[f64]) ->
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
         .cloned()
+}
+
+/// Bounds for settling the reported endpoints: scan-and-follow repeats, and pattern-search evaluations per repeat as a
+/// multiple of one sweep of the direction set (which grows with the dimension).
+const ENDPOINT_SETTLE_ROUNDS: usize = 40;
+const ENDPOINT_SETTLE_SWEEPS: usize = 8;
+const ENDPOINT_CHALLENGE_STARTS: usize = 12;
+/// A feasible relative improvement above this rejects an endpoint (smaller ones are inside the certified tolerance).
+const ENDPOINT_TOL: f64 = 1e-3;
+
+/// Independent attempt to beat an endpoint: penalty search (which may cross infeasible space) from points spread along
+/// the front and from the box probes, each repaired to exact feasibility and refined. Every feasible trial lands in the
+/// caller's archive, which is where an improvement is read from.
+fn challenge_endpoint<F, S>(
+    eval: &mut F,
+    scalar: &S,
+    archive: &std::cell::RefCell<Vec<Evaluated>>,
+    seeds: &[Vec<f64>],
+    lo: &[f64],
+    hi: &[f64],
+) where
+    F: FnMut(&[f64]) -> (Vec<f64>, f64),
+    S: Fn(&[f64]) -> f64,
+{
+    let sweep = positive_spanning_directions(lo.len()).len();
+    let mut front = pareto_front(&archive.borrow());
+    front.sort_by(|a, b| scalar(&a.f).partial_cmp(&scalar(&b.f)).unwrap_or(std::cmp::Ordering::Equal));
+    let stride = (front.len() / ENDPOINT_CHALLENGE_STARTS).max(1);
+    let mut from: Vec<Vec<f64>> = front.iter().step_by(stride).map(|e| e.x.clone()).collect();
+    from.extend(seeds.iter().take(ENDPOINT_CHALLENGE_STARTS).cloned());
+    for x in from {
+        let rough = penalty_polish(eval, scalar, &x, lo, hi);
+        let near = penalty_pattern_search(eval, scalar, &rough, lo, hi, sweep, 10000.0);
+        if let Some(r) = repair_feasible(eval, &near, lo, hi, 100) {
+            let _ = feasible_pattern_search(eval, scalar, &r.x, lo, hi, 2 * sweep);
+        }
+    }
+}
+
+/// The extreme of each polished objective on `front` (ties broken by the remaining objectives).
+fn report_endpoints(front: &[Evaluated], diag: &mut PolishDiagnostics) {
+    for pos in 0..diag.anchor_values.len() {
+        let k = diag.anchor_objectives[pos];
+        if let Some(best) = front.iter().min_by(|a, b| {
+            a.f[k]
+                .partial_cmp(&b.f[k])
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.f.partial_cmp(&b.f).unwrap_or(std::cmp::Ordering::Equal))
+        }) {
+            diag.anchor_values[pos] = best.f[k];
+            diag.anchor_designs[pos] = best.x.clone();
+        }
+    }
 }
 
 /// Multi-objective optimiser used by the simulator: boundary-seeded NSGA-II, an archive of every feasible point it
@@ -851,8 +904,9 @@ pub fn nsga2_polished_with_report<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
             // points with deterministic box-face probes, avoiding dependence on one lucky population member.
             let stage1_start = rec_evals.get();
             let mut anchor_ok = true;
-            let mut endpoint_verified = true;
             let mut verification_evals = 0usize;
+            // every anchor reached a fixed point within its own three restarts
+            let mut anchors_clean = true;
             for k in 0..m {
                 let scalar = |f: &[f64]| (f[k] - ideal[k]) / span[k];
                 let mut starts: Vec<Evaluated> = pareto_front(&archive.borrow())
@@ -917,8 +971,8 @@ pub fn nsga2_polished_with_report<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
                     }
                     // Independent endpoint verification: restart the strictly feasible perturbation search from the
                     // completed anchor after the multi-start polish. If that fresh perturbation finds a relative
-                    // endpoint improvement above 1e-3, adopt it and verify again; certification metadata remains false
-                    // when no fixed point is reached within the deterministic restart budget.
+                    // endpoint improvement above 1e-3, adopt it and verify again. The flag itself is decided below, on the
+                    // reported endpoints.
                     let mut verified_anchor = false;
                     for _ in 0..3 {
                         let verify_start = rec_evals.get();
@@ -942,13 +996,12 @@ pub fn nsga2_polished_with_report<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
                         }
                         verification_evals += rec_evals.get() - polish_start;
                     }
-                    endpoint_verified &= verified_anchor;
+                    anchors_clean &= verified_anchor;
                     diag.anchor_values.push(a.f[k]);
                     diag.anchor_designs.push(a.x.clone());
                     diag.anchor_objectives.push(k);
                 } else {
                     anchor_ok = false;
-                    endpoint_verified = false;
                 }
             }
             diag.anchors_polished = anchor_ok;
@@ -978,6 +1031,7 @@ pub fn nsga2_polished_with_report<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
                 .map(|k| (nadir2[k] - ideal2[k]).abs().max(1e-12))
                 .collect();
             let weights = tchebycheff_weights(m);
+            let mut continuation_ok = true;
             for w in &weights {
                 let scal = |f: &[f64]| -> f64 {
                     let mut worst = f64::NEG_INFINITY;
@@ -1005,54 +1059,63 @@ pub fn nsga2_polished_with_report<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
                         nearest_feasible(&archive.borrow(), &xp, lo, hi).unwrap_or(s0.clone())
                     });
                     if rec(&seed.x).1 != 0.0 {
-                        endpoint_verified = false;
+                        continuation_ok = false;
                     }
                 }
             }
             diag.continuation_evaluations = rec_evals.get() - stage2_start;
-            endpoint_verified = anchor_ok && endpoint_verified;
-            let final_front = pareto_front(&archive.borrow());
+            let mut final_front = pareto_front(&archive.borrow());
             // Report the final non-dominated extreme, not an intermediate anchor iterate that continuation later
             // dominated (important when an extreme objective has a plateau: the Pareto endpoint is the constraint-active
             // tie point, not merely the first point reaching the plateau).
-            for pos in 0..diag.anchor_values.len() {
-                let k = diag.anchor_objectives[pos];
-                if let Some(best) = final_front
-                    .iter()
-                    .min_by(|a, b| {
-                        a.f[k]
-                            .partial_cmp(&b.f[k])
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                            .then_with(|| {
-                                a.f.partial_cmp(&b.f).unwrap_or(std::cmp::Ordering::Equal)
-                            })
-                    })
-                    .cloned()
-                {
-                    diag.anchor_values[pos] = best.f[k];
-                    diag.anchor_designs[pos] = best.x;
-                }
-            }
-            // Re-run the independent fixed-radius perturbation scan at the final reported endpoints. A hit here means
-            // the polish did not finish cleanly, so certification metadata fails closed rather than relabelling an
-            // unverified continuation iterate as an anchor.
-            if endpoint_verified {
-                for pos in 0..diag.anchor_values.len() {
-                    let k = diag.anchor_objectives[pos];
-                    let scalar = |f: &[f64]| (f[k] - ideal[k]) / span[k];
-                    let verify_start = rec_evals.get();
-                    let check = endpoint_perturbation_check(
-                        &mut rec,
-                        &scalar,
-                        k,
-                        &diag.anchor_designs[pos],
-                        lo,
-                        hi,
-                    );
-                    verification_evals += rec_evals.get() - verify_start;
-                    if !matches!(check, Some((_, true))) {
-                        endpoint_verified = false;
+            report_endpoints(&final_front, &mut diag);
+            // The claim is about the reported endpoints, so they are what gets verified. Each one is scanned with the same
+            // fixed-radius test as the anchors; a real improvement is followed (strictly feasible search), the endpoints are
+            // read again, and the scan repeats until every one is a fixed point. Each repeat means some endpoint improved
+            // by more than the tolerance, and the repeat count is bounded: without a fixed point the flag stays false.
+            let mut endpoint_verified = false;
+            if anchor_ok && continuation_ok {
+                let sweep = positive_spanning_directions(lo.len()).len();
+                for round in 0..ENDPOINT_SETTLE_ROUNDS {
+                    let mut settled = true;
+                    for pos in 0..diag.anchor_values.len() {
+                        let k = diag.anchor_objectives[pos];
+                        let scalar = |f: &[f64]| (f[k] - ideal[k]) / span[k];
+                        let verify_start = rec_evals.get();
+                        match endpoint_perturbation_check(&mut rec, &scalar, k, &diag.anchor_designs[pos], lo, hi) {
+                            Some((_, true)) => {}
+                            Some((hit, false)) => {
+                                settled = false;
+                                let budget = ENDPOINT_SETTLE_SWEEPS * sweep;
+                                let _ = feasible_pattern_search(&mut rec, &scalar, &hit.x, lo, hi, budget);
+                            }
+                            None => settled = false,
+                        }
+                        verification_evals += rec_evals.get() - verify_start;
                     }
+                    // A front whose anchors and first scan were clean is verified as before. One that needed more work has
+                    // had more chances to pass a scan that can not see past a narrow feasible cone, so it must also
+                    // survive restarts that cross infeasible space.
+                    if settled && !(anchors_clean && round == 0) {
+                        for pos in 0..diag.anchor_values.len() {
+                            let k = diag.anchor_objectives[pos];
+                            let scalar = |f: &[f64]| (f[k] - ideal[k]) / span[k];
+                            let verify_start = rec_evals.get();
+                            challenge_endpoint(&mut rec, &scalar, &archive, &seeds, lo, hi);
+                            verification_evals += rec_evals.get() - verify_start;
+                            let held = diag.anchor_values[pos];
+                            let best = archive.borrow().iter().map(|e| e.f[k]).fold(f64::INFINITY, f64::min);
+                            if (held - best) / held.abs().max(best.abs()).max(1e-12) > ENDPOINT_TOL {
+                                settled = false;
+                            }
+                        }
+                    }
+                    if settled {
+                        endpoint_verified = true;
+                        break;
+                    }
+                    final_front = pareto_front(&archive.borrow());
+                    report_endpoints(&final_front, &mut diag);
                 }
                 diag.endpoint_verification_evaluations = verification_evals;
             }
@@ -1700,4 +1763,45 @@ mod tests {
         assert!(hypervolume(&pts, &reference).unwrap() > 0.0);
     }
 
+    /// Positive random problems: monomial objectives, sums of two monomials as upper limits, feasible at x = 1.
+    fn monomial_problem(seed: u64, d: usize) -> impl Fn(&[f64]) -> (Vec<f64>, f64) {
+        let mono = |c: f64, e: &[f64], x: &[f64]| e.iter().zip(x).fold(c, |a, (e, x)| a * x.powf(*e));
+        let mut r = SplitMix64(seed);
+        let pick = |r: &mut SplitMix64| [-2.0, -1.0, 0.0, 1.0, 2.0][r.below(5)];
+        let obj: Vec<Vec<f64>> = (0..2).map(|_| (0..d).map(|_| pick(&mut r)).collect()).collect();
+        let cons: Vec<(Vec<(f64, Vec<f64>)>, f64)> = (0..3)
+            .map(|_| {
+                let terms: Vec<(f64, Vec<f64>)> = (0..2)
+                    .map(|_| (0.2 + r.next_f64(), (0..d).map(|_| pick(&mut r)).collect()))
+                    .collect();
+                let ones = vec![1.0; d];
+                let at: f64 = terms.iter().map(|(c, e)| mono(*c, e, &ones)).sum();
+                (terms, at * (1.05 + 0.6 * r.next_f64()))
+            })
+            .collect();
+        move |x: &[f64]| {
+            let f = vec![-mono(1.0, &obj[0], x), mono(1.0, &obj[1], x)];
+            let cv = cons
+                .iter()
+                .map(|(t, lim)| ((t.iter().map(|(c, e)| mono(*c, e, x)).sum::<f64>() - lim) / lim).max(0.0))
+                .sum();
+            (f, cv)
+        }
+    }
+
+    /// Curved limits meeting in 4 and 5 variables: the three-restart check could not settle these fronts. The bound is the
+    /// best first objective found by 3,000,000 independent uniform samples; a verified endpoint must not be worse.
+    #[test]
+    fn curved_constraint_fronts_settle_on_verified_endpoints() {
+        for (seed, d, sampled) in [(24004u64, 4usize, -3.784388), (15005, 5, -3.430622), (3005, 5, -170.776578)] {
+            let problem = monomial_problem(seed, d);
+            let mut f = |x: &[f64]| problem(x);
+            let out = nsga2_polished_with_report(&mut f, &vec![0.4; d], &vec![2.5; d], 48, 60, 42);
+            assert!(out.polish.anchors_polished && out.polish.endpoint_verified, "{seed} not verified");
+            assert!(out.polish.anchor_values[0] <= sampled, "{seed}: {}", out.polish.anchor_values[0]);
+            for design in &out.polish.anchor_designs {
+                assert_eq!(problem(design).1, 0.0, "{seed}: infeasible endpoint");
+            }
+        }
+    }
 }
