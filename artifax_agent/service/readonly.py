@@ -491,7 +491,7 @@ def probe_build_dir(ws: Path, model_blake3: str) -> Path:
     return base / key
 
 
-def design_variable_name(typed: str, known: Any, stated: str | None = None) -> str:
+def design_variable_name(typed: str, known: Any) -> str:
     """The locked name behind a typed one. A name the verifier reserves (`t`) is locked as `t_var`; the user still types
     their own symbol. Anything else unknown is refused with the variables there are."""
     if typed in known:
@@ -500,9 +500,8 @@ def design_variable_name(typed: str, known: Any, stated: str | None = None) -> s
         renamed = [n for n in known if re.fullmatch(rf"{typed}_var\d*", n)]
         if len(renamed) == 1:
             return renamed[0]
-    names = ", ".join(known)
     raise ConfigError("UNKNOWN_DESIGN_VARIABLE", f"{typed} is not a design variable of this project. It has: "
-                      f"{names if stated is None else with_user_symbols(names, stated)}.")
+                      f"{', '.join(known)}.")
 
 
 def probe_point(
@@ -529,7 +528,10 @@ def probe_point(
     out_of_bounds: list[str] = []
     given: set[str] = set()
     for typed, v in point.items():
-        k = design_variable_name(typed, dv_by_name, task.raw_goal_text)
+        try:
+            k = design_variable_name(typed, dv_by_name)
+        except ConfigError as exc:      # the variables are listed back under the names the user wrote
+            raise ConfigError(exc.code, with_user_symbols(exc.message, task.raw_goal_text)) from None
         given.add(k)
         fv = float(v)
         dv = dv_by_name[k]

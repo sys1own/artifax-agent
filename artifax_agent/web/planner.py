@@ -994,8 +994,16 @@ def _without_dead_laws(cand: Any, prov: Provenance, user_text: str) -> Any:
     return cand if len(keep) == len(cand.governing_equations) else cand.model_copy(update={"governing_equations": keep})
 
 
-def _card_assumptions(assumptions: list[str], coefficients: list[str], restored: Sequence[str]) -> list[str]:
-    """At most 8 lines: no claim the parent restoration refused, and every unsourced coefficient listed (or counted)."""
+def _limit_assumptions(record: Mapping[str, Any]) -> list[str]:
+    """One line per limit the user never stated: approving the card approves it, so the card has to name it."""
+    return [f"limit {c['metric']} {c['cmp']} {c['rhs']}{'' if c['unit'] in ('', '1') else ' ' + c['unit']} "
+            "(you did not state this limit)" for c in record.get("constraints", ()) if c.get("source") == "assumed"]
+
+
+def _card_assumptions(assumptions: list[str], coefficients: list[str], restored: Sequence[str],
+                      limits: Sequence[str] = ()) -> list[str]:
+    """At most 8 lines: no claim the parent restoration refused, and every unstated limit and unsourced coefficient
+    listed (or counted)."""
     out = []
     for text in assumptions:
         entry = _claims_refused(text, restored)
@@ -1003,7 +1011,8 @@ def _card_assumptions(assumptions: list[str], coefficients: list[str], restored:
     out = list(dict.fromkeys(out))
     if len(coefficients) > 4:
         coefficients = [*coefficients[:3], f"{len(coefficients) - 3} more unsourced coefficients in the assumed laws"]
-    return [*out[:8 - len(coefficients)], *coefficients]
+    limits = list(limits) if len(limits) <= 4 else [*limits[:3], f"{len(limits) - 3} more limits you did not state"]
+    return [*limits, *out[:8 - len(limits) - len(coefficients)], *coefficients]
 
 
 def _without_users_own(assumptions: list[str], draft: Any, users: frozenset[str]) -> list[str]:
@@ -3027,7 +3036,9 @@ class PlannerService:
                                 _sync_assumptions(list(d.assumptions), tsd_final) if auto_active else list(d.assumptions),
                                 tsd_final, final_prov.constants),
                             _coefficient_assumptions(tsd_final, assumed_laws(tsd_final, final_prov, statement_text),
-                                                     statement_text), unapplied),
+                                                     statement_text), unapplied,
+                            [shown(x) for x in _limit_assumptions(
+                                provenance_record(tsd_final, final_prov, statement_text))]),
                         warnings=warnings[:8], draft_errors=[],
                         refines_project_id=req.tagged_project_id,
                         changes_vs_parent=(diff if sealed is not None else list(d.changes_vs_parent))[:12],

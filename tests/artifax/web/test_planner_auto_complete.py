@@ -116,7 +116,8 @@ def test_zero_answer_auto_complete_returns_valid_ready_plan(tmp_path: Path) -> N
     assert body["kind"] == "directive"
     assert body["auto_completed"] is True
     assert body["questions"] == []
-    assert len(body["assumed_defaults"]) == 3
+    assert len(body["assumed_defaults"]) == 4
+    assert body["assumed_defaults"][0] == "limit depth <= 0.18 m (you did not state this limit)"   # the draft invents it
     assert body["proposal"]["ready"] is True
     assert body["proposal"]["task_spec_draft"] is not None
     flat = json.dumps(seen)

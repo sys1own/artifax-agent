@@ -167,3 +167,16 @@ def test_a_probe_before_anything_is_sealed_is_refused_not_crashed(tmp_path: Path
             db.execute("UPDATE runs SET task_spec_json='{}', active_model_digest=NULL")
         response = client.post("/api/v1/projects/wall/simulate", json={"point": {"t": 0.05}, "allow_out_of_bounds": False})
     assert 400 <= response.status_code < 500 and "NO_ACTIVE_MODEL" in response.text, response.text
+
+
+def test_the_plan_card_names_a_limit_the_user_never_stated() -> None:
+    """Found live: an invented `V >= 0.5 m^3` was sealed as AI-assumed but missing from the card being approved."""
+    from artifax_agent.web.planner import _card_assumptions, _limit_assumptions
+
+    record = {"constraints": [
+        {"id": "a", "metric": "V", "cmp": ">=", "rhs": "0.5", "unit": "m^3", "source": "assumed"},
+        {"id": "b", "metric": "t_ins", "cmp": ">=", "rhs": "0.02", "unit": "m", "source": "user"}]}
+    limits = _limit_assumptions(record)
+    assert limits == ["limit V >= 0.5 m^3 (you did not state this limit)"]
+    card = _card_assumptions([f"default {i}" for i in range(8)], ["coefficient 1.5 in k (assumed, no source)"], (), limits)
+    assert len(card) == 8 and card[0] == limits[0] and card[-1].startswith("coefficient 1.5")
