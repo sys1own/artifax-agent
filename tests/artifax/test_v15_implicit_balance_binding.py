@@ -122,7 +122,8 @@ def test_fsm_proposes_the_implicit_balance_for_the_constrained_state_with_zero_l
     from artifax_agent.control.fsm import ArtifaxFSM
 
     events: list[tuple[str, dict]] = []
-    fake = SimpleNamespace(task=_task(), ctx={}, inherited=None, diagnostic=lambda k, v: events.append((k, v)))
+    fake = SimpleNamespace(task=_task(), ctx={}, inherited=None, _shbt_active=lambda: False,
+                           diagnostic=lambda k, v: events.append((k, v)))
     bns = [SimpleNamespace(bottleneck_id="B1:t_b_limit")]
     prop = ArtifaxFSM._try_deterministic_proposal(fake, None, bns)
     assert prop is not None
@@ -138,7 +139,7 @@ def test_fsm_skips_bottlenecks_that_a_locked_definition_already_binds() -> None:
 
     from artifax_agent.control.fsm import ArtifaxFSM
 
-    fake = SimpleNamespace(task=_task(), ctx={}, inherited=None, diagnostic=lambda k, v: None)
+    fake = SimpleNamespace(task=_task(), ctx={}, inherited=None, _shbt_active=lambda: False, diagnostic=lambda k, v: None)
     prop = ArtifaxFSM._try_deterministic_proposal(fake, None, [SimpleNamespace(bottleneck_id="B1:area")])
     assert prop is None or prop.candidate_component_id.startswith("def_")          # direct binding, never the implicit route
 

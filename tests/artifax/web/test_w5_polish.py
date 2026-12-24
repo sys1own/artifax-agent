@@ -7,7 +7,7 @@ from artifax_agent.docs_writer.spec_context import _sanitize_text
 from artifax_agent.governance.budget_governor import budget_stop_reason
 from artifax_agent.schemas.llm_io import TaskSpecDraft
 from artifax_agent.sim.cpp20_exporter import emit_cpp20
-from artifax_agent.web.draft_lint import prose_number_conflicts, variables_without_trade_off
+from artifax_agent.service.draft_lint import prose_number_conflicts, variables_without_trade_off
 
 STATIC = Path(__file__).resolve().parents[3] / "artifax_agent" / "static" / "app.js"
 

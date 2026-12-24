@@ -21,7 +21,7 @@ from hypo_verify.llm.deepseek import DeepSeekChatClient
 from hypo_verify.llm.errors import redact_secrets
 from hypo_verify.llm.structured import call_structured_llm
 
-from .draft_lint import prose_number_conflicts, variables_without_trade_off
+from ..service.draft_lint import prose_number_conflicts, variables_without_trade_off
 from ..control.capability_preflight import divisor_floor_findings, preflight_expression
 from ..control.repair_guard import score_error_text
 from ..governance.budget_governor import BudgetGovernor
