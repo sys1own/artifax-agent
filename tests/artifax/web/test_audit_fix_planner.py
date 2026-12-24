@@ -399,3 +399,12 @@ def test_the_dossier_makes_certification_conditional_on_the_approved_assumed_law
     assert "any formal certification of this result holds only conditional on 1 user-approved AI-assumed" in notice
     assert "`q_flux`" in notice and "`d_tot`" not in notice and "verified" not in notice.lower()
 
+
+
+def test_a_probe_given_under_the_users_symbol_is_not_reported_as_defaulted(
+        tmp_path: Path, sim_target_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from artifax_agent.service import readonly
+
+    monkeypatch.setattr(readonly, "design_variable_name", lambda typed, known: "d_1" if typed == "typed" else typed)
+    out = readonly.probe_point(seed_workspace(tmp_path / "alias"), {"typed": 0.05}, cargo_target_dir=sim_target_dir)
+    assert out["point"]["d_1"] == 0.05 and out["defaulted"] == ["d_2"]

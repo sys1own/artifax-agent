@@ -513,8 +513,10 @@ def probe_point(
     dv_by_name = {d.name: d for d in ir.design_variables}
     full_point = {d.name: 0.5 * (d.lo + d.hi) for d in ir.design_variables}
     out_of_bounds: list[str] = []
+    given: set[str] = set()
     for typed, v in point.items():
         k = design_variable_name(typed, dv_by_name)
+        given.add(k)
         fv = float(v)
         dv = dv_by_name[k]
         if fv < dv.lo or fv > dv.hi:
@@ -580,7 +582,7 @@ def probe_point(
         "conditional_shbt": eff_scope == "CONDITIONAL_SHBT_MODEL",
         "out_of_bounds": sorted(out_of_bounds),
         "point": full_point,
-        "defaulted": sorted(set(full_point) - set(point)),
+        "defaulted": sorted(set(full_point) - given),
         "elapsed_ms": int((time.monotonic() - started) * 1000),
         "tokens": 0,
         "model_blake3": ir.model_blake3,
