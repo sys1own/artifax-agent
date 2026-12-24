@@ -112,4 +112,18 @@ to its original form. One existing expectation changed on purpose: an auto-compl
 
 ## 7. Post-cleanup offline gates
 
-Running at the time of this commit; the counts are added before anything reaches `main`.
+Run on Linux after the temporary wheel environment, projects and processes were removed.
+
+| Gate | Result |
+| --- | --- |
+| `cargo test --workspace --release` | 102 passed, 0 failed |
+| `node --check artifax_agent/static/app.js` | pass |
+| `ruff check --select F821,PLW1514` | pass |
+| Import DAG, frozen core, two-stage separation, web tests | 410 passed |
+| `pytest -m "not live"` with `PYTHONUTF8` unset | 3006 passed, 1 skipped |
+| `hypo_verify/` and `tests/frozen_core_manifest.json` diff | empty |
+
+Pull request CI then passed on Ubuntu, Windows and macOS. The first macOS job failed one test,
+`tests/test_edge4_fixes.py::test_waveguide_boundary_is_certified_with_micro_scale_constants`, with an incomplete-run
+certificate; neither that test nor `hypo_verify/` changed, and it passed when the job was re-run once. The log truncates
+the failure reason, so the cause is not established (a solver budget on a slow runner is the likely one).
