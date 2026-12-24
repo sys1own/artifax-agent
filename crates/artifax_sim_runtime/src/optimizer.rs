@@ -1413,9 +1413,9 @@ pub fn nsga2_polished_with_report<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
         }
         // the feasible population is superseded by the polished front; keeping it would bring dominated points back
         pop.retain(|a| a.cv != 0.0);
-        if !diag.anchor_values.is_empty() {
-            report_endpoints(&front, &mut diag);
-        }
+    }
+    if !diag.anchor_values.is_empty() {
+        report_endpoints(&front, &mut diag);      // the anchors are whatever the final front holds
     }
     diag.polished_points = front.len();
     pop.extend(thin_front(front, FRONT_CAP));
@@ -2165,6 +2165,7 @@ mod tests {
                 .map(|e| e.f[0])
                 .fold(f64::INFINITY, f64::min);
             assert!(got / truth - 1.0 < 1e-3, "seed {seed}: {got} against {truth}");
+            assert_eq!(out.polish.anchor_values, vec![got], "seed {seed}: the diagnostics report the optimum");
         }
     }
 }
