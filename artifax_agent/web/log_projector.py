@@ -347,7 +347,8 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
             text = f"Paused at cycle {cycle}"
             lvl = "info"
         elif line_obj.get("locked") is False:
-            text = "Stopped before the task was locked — nothing to resume; Start runs it again"
+            why = "Stopped" if "USER_STOP" in reason or not reason else reason[0].upper() + reason[1:] + "; stopped"
+            text = f"{why} before the task was locked — nothing to resume; Start runs it again"
             lvl = "warn"
         elif exit_kind == "stopped" or "USER_STOP" in reason:
             text = "Stopped — checkpoint saved"

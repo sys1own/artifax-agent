@@ -75,3 +75,15 @@ def test_a_value_the_user_stated_is_not_listed_as_an_assumed_default() -> None:
     draft = SimpleNamespace(global_constants=[SimpleNamespace(name="V_min", value=0.05), SimpleNamespace(name="k", value=2.0)])
     lines = ["V_min = 0.05 m^3 (assumed minimum internal volume)", "k = 2 (assumed)", "R = 0.05 to 0.60 m (assumed range)"]
     assert _without_users_own(lines, draft, frozenset({"V_min"})) == lines[1:]
+
+
+def test_a_budget_stop_during_the_lock_says_it_was_the_budget() -> None:
+    from artifax_agent.web.log_projector import ProjectorContext, project_event
+
+    def text(reason: str) -> str:
+        frames = project_event({"kind": "WEB_RUN_ENDED", "exit": "finished", "locked": False, "reason": reason},
+                               ProjectorContext(project_id="p"))
+        return " ".join(str(f.data.get("text", "")) for f in frames)
+
+    assert text("budget cap reached: the dollar budget (usd)").startswith("Budget cap reached: the dollar budget")
+    assert "before the task was locked" in text("budget cap reached: the dollar budget (usd)")
