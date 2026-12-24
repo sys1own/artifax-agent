@@ -335,7 +335,7 @@ _ZERO_ASSIGNMENT_RE = re.compile(
     r"(?<![A-Za-z0-9_^])(?P<name>[A-Za-z_]\w*)\s*=\s*0(?:\.0+)?\s+(?P<unit>[A-Za-z%][A-Za-z0-9_/^*().\-]*)")
 
 
-def _dropped_zero_premises(draft: Any, text: str) -> list[str]:
+def _zero_premises_missing(draft: Any, text: str) -> list[tuple[str, str]]:
     """"m_dot = 0 kg/s" is a premise, not a figure that needs no home: the lock must carry it or say it."""
     from hypo_verify.ir.units import UnitError, parse_unit
 
@@ -354,8 +354,27 @@ def _dropped_zero_premises(draft: Any, text: str) -> list[str]:
             or any(v.name == name and v.lo == 0.0 for v in getattr(draft, "design_variables", ()) or ()) \
             or bool(re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}\s*=\s*0(?![.\d]*[1-9])", regime))
         if not held:
-            missing.append(f"{name} = 0 {unit} (lock it as a constant, or state it in physical_regime)")
+            missing.append((name, unit))
     return list(dict.fromkeys(missing))
+
+
+def _dropped_zero_premises(draft: Any, text: str) -> list[str]:
+    return [f"{name} = 0 {unit} (lock it as a constant, or state it in physical_regime)"
+            for name, unit in _zero_premises_missing(draft, text)]
+
+
+def restore_zero_premises(draft: Any, goal_text: str) -> tuple[Any, list[str]]:
+    """Put back, as a locked constant, an exact `name = 0 unit` premise the translator left out. The user wrote the name,
+    the value and the unit, so nothing is chosen. A name the draft already uses for something else is left to be refused."""
+    text = _normalize_text_units(_normalize_scientific_notation(normalize_thousands(goal_text)))
+    used = {x.name for x in (*draft.global_constants, *draft.design_variables)}
+    used |= {e.lhs_expr.strip() for e in draft.governing_equations}
+    added = [(n, u) for n, u in _zero_premises_missing(draft, text) if n not in used and len(n) <= 48]
+    if not added:
+        return draft, []
+    data = draft.model_dump(mode="json")
+    data["global_constants"] += [{"name": n, "value": 0.0, "unit_expr": u} for n, u in added]
+    return type(draft).model_validate(data), [f"{n} = 0 {u}" for n, u in added]
 
 
 def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:

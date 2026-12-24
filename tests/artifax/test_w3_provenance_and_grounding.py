@@ -305,3 +305,21 @@ def test_an_expression_the_user_bounded_is_theirs_and_a_different_limit_is_not()
     assert not _users_own_expression("stiffness_ratio", "(t_var / R)", task(0.025, "<="))
     assert not _users_own_expression("stiffness_ratio", "(2 * t_var / R)", task(0.025))
     assert not _users_own_expression("stiffness_ratio", "R", task(0.025))
+
+
+def test_a_zero_premise_the_translator_dropped_is_put_back() -> None:
+    from artifax_agent.schemas.llm_io import TaskSpecDraft
+    from artifax_agent.service.lock import check_numeric_fidelity, restore_zero_premises
+
+    goal = "Thruster with m_dot = 0 kg/s. P_in in [100, 5000] W. Maximize F subject to F >= 100 N, c_light = 299792458 m/s."
+    draft = TaskSpecDraft.model_validate({
+        "task_id": "photon", "physical_regime": "photon thruster", "required_subsystems": ["thrust"],
+        "design_variables": [{"name": "P_in", "unit_expr": "W", "lo": 100.0, "hi": 5000.0}],
+        "objectives": [{"objective_id": "max_f", "metric_port": "F", "direction": "MAXIMIZE", "unit_expr": "N"}],
+        "constraints": [{"constraint_id": "f_min", "description": "F >= 100 N", "metric_port": "F", "comparator": ">=",
+                         "threshold": 100.0, "unit_expr": "N"}],
+        "global_constants": [{"name": "c_light", "value": 299792458.0, "unit_expr": "m/s"}]})
+    assert check_numeric_fidelity(draft, goal)
+    fixed, restored = restore_zero_premises(draft, goal)
+    assert restored == ["m_dot = 0 kg/s"] and not check_numeric_fidelity(fixed, goal)
+    assert restore_zero_premises(fixed, goal) == (fixed, [])
