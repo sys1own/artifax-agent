@@ -65,3 +65,13 @@ def test_cpp20_export_ships_one_markdown_readme() -> None:
 
     names = set(emit_cpp20(_direct_design_metric_ir()))
     assert "README.md" in names and "README.txt" not in names
+
+
+def test_a_value_the_user_stated_is_not_listed_as_an_assumed_default() -> None:
+    from types import SimpleNamespace
+
+    from artifax_agent.web.planner import _without_users_own
+
+    draft = SimpleNamespace(global_constants=[SimpleNamespace(name="V_min", value=0.05), SimpleNamespace(name="k", value=2.0)])
+    lines = ["V_min = 0.05 m^3 (assumed minimum internal volume)", "k = 2 (assumed)", "R = 0.05 to 0.60 m (assumed range)"]
+    assert _without_users_own(lines, draft, frozenset({"V_min"})) == lines[1:]

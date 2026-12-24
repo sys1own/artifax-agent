@@ -1005,6 +1005,18 @@ def _card_assumptions(assumptions: list[str], coefficients: list[str], restored:
     return [*out[:8 - len(coefficients)], *coefficients]
 
 
+def _without_users_own(assumptions: list[str], draft: Any, users: frozenset[str]) -> list[str]:
+    """Drop a `name = value` line the model listed as assumed when that constant is one the user stated."""
+    constants = getattr(draft, "global_constants", None) or getattr(draft, "constants", ())
+    stated = {c.name: float(c.value) for c in constants if c.name in users}
+
+    def theirs(line: str) -> bool:
+        m = re.match(r"\s*([A-Za-z_]\w*)\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\d./*^])", line)
+        return bool(m and m.group(1) in stated and abs(float(m.group(2)) - stated[m.group(1)]) <= 1e-9 * abs(stated[m.group(1)]))
+
+    return [line for line in assumptions if not theirs(line)]
+
+
 def _sync_assumptions(assumptions: list[str], draft: Any) -> list[str]:
     """A repaired or trimmed draft must not ship an `name = old value` or `name in [old, old]` assumption."""
     constants = getattr(draft, "global_constants", None) or getattr(draft, "constants", ())
@@ -2963,7 +2975,9 @@ class PlannerService:
                         task_spec_draft=draft_dict if (req.want_task_spec_draft or auto_active) else None,
                         recommended_physics_profile=rec_profile, profile_rationale=d.profile_rationale[:300],
                         assumptions=_card_assumptions(
-                            _sync_assumptions(list(d.assumptions), tsd_final) if auto_active else list(d.assumptions),
+                            _without_users_own(
+                                _sync_assumptions(list(d.assumptions), tsd_final) if auto_active else list(d.assumptions),
+                                tsd_final, final_prov.constants),
                             _coefficient_assumptions(tsd_final, assumed_laws(tsd_final, final_prov, statement_text),
                                                      statement_text), unapplied),
                         warnings=warnings[:8], draft_errors=[],
