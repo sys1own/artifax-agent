@@ -1765,7 +1765,8 @@ mod tests {
 
     /// Positive random problems: monomial objectives, sums of two monomials as upper limits, feasible at x = 1.
     fn monomial_problem(seed: u64, d: usize) -> impl Fn(&[f64]) -> (Vec<f64>, f64) {
-        let mono = |c: f64, e: &[f64], x: &[f64]| e.iter().zip(x).fold(c, |a, (e, x)| a * x.powf(*e));
+        // libm, so every platform walks the same search path
+        let mono = |c: f64, e: &[f64], x: &[f64]| e.iter().zip(x).fold(c, |a, (e, x)| a * libm::pow(*x, *e));
         let mut r = SplitMix64(seed);
         let pick = |r: &mut SplitMix64| [-2.0, -1.0, 0.0, 1.0, 2.0][r.below(5)];
         let obj: Vec<Vec<f64>> = (0..2).map(|_| (0..d).map(|_| pick(&mut r)).collect()).collect();
