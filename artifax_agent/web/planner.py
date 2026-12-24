@@ -1002,8 +1002,8 @@ def _limit_assumptions(record: Mapping[str, Any]) -> list[str]:
 
 def _card_assumptions(assumptions: list[str], coefficients: list[str], restored: Sequence[str],
                       limits: Sequence[str] = ()) -> list[str]:
-    """At most 8 lines: no claim the parent restoration refused, and every unstated limit and unsourced coefficient
-    listed (or counted)."""
+    """At most 8 lines of defaults and coefficients, with no claim the parent restoration refused and every unsourced
+    coefficient listed (or counted), after at most 4 lines naming the limits the user did not state."""
     out = []
     for text in assumptions:
         entry = _claims_refused(text, restored)
@@ -1012,7 +1012,7 @@ def _card_assumptions(assumptions: list[str], coefficients: list[str], restored:
     if len(coefficients) > 4:
         coefficients = [*coefficients[:3], f"{len(coefficients) - 3} more unsourced coefficients in the assumed laws"]
     limits = list(limits) if len(limits) <= 4 else [*limits[:3], f"{len(limits) - 3} more limits you did not state"]
-    return [*limits, *out[:8 - len(limits) - len(coefficients)], *coefficients]
+    return [*limits, *out[:8 - len(coefficients)], *coefficients]
 
 
 def _without_users_own(assumptions: list[str], draft: Any, users: frozenset[str]) -> list[str]:
@@ -2132,7 +2132,7 @@ class PlannerService:
                         calls_today=u.committed_count + u.pending_count + u.crash_charged_count,
                     ),
                     request_id=req_id,
-                    assumed_defaults=list(assumed_defaults or [])[:8],
+                    assumed_defaults=list(assumed_defaults or [])[:12],
                     auto_completed=auto_completed,
                     target_action=target_action,
                     tagged_project_id=req.tagged_project_id,
@@ -3059,7 +3059,7 @@ class PlannerService:
                                  provenance_record(tsd_final, final_prov, statement_text))
 
             auto_done = bool(auto_active and proposal is not None and proposal.ready)
-            assumed = list(proposal.assumptions)[:8] if auto_done and proposal is not None else []
+            assumed = list(proposal.assumptions)[:12] if auto_done and proposal is not None else []
             return _finish(
                 "clarify" if clarify is not None else out.kind,
                 clarify[0] if clarify is not None else _revision_message(

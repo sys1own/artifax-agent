@@ -228,7 +228,7 @@ class DirectiveProposal(StrictModel):
     task_spec_draft: dict[str, Any] | None = None
     recommended_physics_profile: Literal["standard", "shbt", "auto-frontier"]
     profile_rationale: str = Field(..., max_length=300)
-    assumptions: list[str] = Field(default_factory=list, max_length=8)
+    assumptions: list[str] = Field(default_factory=list, max_length=12)       # 8, plus up to 4 unstated limits
     warnings: list[str] = Field(default_factory=list, max_length=8)
     draft_errors: list[str] = Field(default_factory=list, max_length=4)  # hard lock errors: no executable draft
     failure_guidance: str = Field(default="", max_length=600)   # what the user reads when Auto-fill fails closed
@@ -266,7 +266,7 @@ class PlannerResponse(StrictModel):
     proposal: DirectiveProposal | None = None
     usage: PlannerUsage
     request_id: str
-    assumed_defaults: list[str] = Field(default_factory=list, max_length=8)
+    assumed_defaults: list[str] = Field(default_factory=list, max_length=12)
     auto_completed: bool = False
     target_action: Literal["new_run", "revision", "ask"] = "new_run"
     tagged_project_id: str | None = None

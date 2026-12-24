@@ -179,4 +179,5 @@ def test_the_plan_card_names_a_limit_the_user_never_stated() -> None:
     limits = _limit_assumptions(record)
     assert limits == ["limit V >= 0.5 m^3 (you did not state this limit)"]
     card = _card_assumptions([f"default {i}" for i in range(8)], ["coefficient 1.5 in k (assumed, no source)"], (), limits)
-    assert len(card) == 8 and card[0] == limits[0] and card[-1].startswith("coefficient 1.5")
+    assert len(card) == 9 and card[0] == limits[0] and card[-1].startswith("coefficient 1.5")
+    assert "default 6" in card                                       # naming the limit displaced no default
