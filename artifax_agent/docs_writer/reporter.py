@@ -14,7 +14,7 @@ from typing import Any, Mapping, TextIO
 from ..governance.refutation_ledger import RefutationLedger
 from ..schemas.task_spec import TaskSpec
 from ..storage.billing_ledger import BillingLedger
-from ..storage.run_manifest import build_manifest, file_digest, write_manifest
+from ..storage.run_manifest import build_manifest, file_digest, write_manifest, pareto_digest
 from ..storage.state_db import StateDB, utc_now
 from .dossier import DossierData, component_validity_notes, read_assumed_laws, read_assumed_values, read_validity_notes, render_dossier, write_dossier
 from .progress_log import append_cycle, render_cycle
@@ -100,7 +100,8 @@ def refresh_documents(workspace: Path, db: StateDB, run_id: str, *, verdict: str
                               dossier_digest=file_digest(ws / DOSSIER), fsm_state=run["fsm_state"],
                               cycle_id=int(run["current_cycle"]), terminal_verdict=verdict,
                               physics_profile=task.physics_profile, epistemic_scope=eff_scope,
-                              shbt_pack_blake3=eff_pack)
+                              shbt_pack_blake3=eff_pack,
+                              pareto_front_digest=pareto_digest(db, run_id, ir.model_blake3 if ir else None))
     write_manifest(art / MANIFEST, manifest)
     return manifest
 

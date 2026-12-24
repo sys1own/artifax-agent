@@ -21,6 +21,7 @@ from hypo_verify.llm.deepseek import DeepSeekChatClient
 from hypo_verify.llm.errors import redact_secrets
 from hypo_verify.llm.structured import call_structured_llm
 
+from .draft_lint import prose_number_conflicts, variables_without_trade_off
 from ..control.capability_preflight import divisor_floor_findings, preflight_expression
 from ..control.repair_guard import score_error_text
 from ..governance.budget_governor import BudgetGovernor
@@ -43,6 +44,7 @@ from ..service.expression_preflight import (
     orchestration_rhs_symbols,
     parse_orchestration_rhs,
 )
+from ..docs_writer.spec_context import is_binding
 from ..service.lineage import build_inherited_context
 from ..service.lock import check_variable_bound_fidelity
 from ..service.lock_domain import rename_identifiers
@@ -375,8 +377,44 @@ _DELEGATED_SCOPE = re.compile(
 )
 
 
+_OBJECTIVE_PHRASE_RE = re.compile(
+    r"(?<!prioritize )(?<!prioritise )(?<!favor )(?<!prefer )(?<!focus on )"     # a priority is not the whole list
+    r"\b(?:minimi[sz]|maximi[sz])(?:e[sd]?|ing|ation of)\b([^.;\n]*?)(?=\bsubject to\b|\bwhile\b|\bunder\b|"
+    r"\b(?:minimi[sz]|maximi[sz])|[.;\n(]|$)", re.I)
+
+
+def stated_objectives(user_text: str) -> tuple[int, str]:
+    """(how many objectives the user's own words ask for, those words). "minimize mass and cost" counts two."""
+    phrases = [m.group(1).strip() for m in _OBJECTIVE_PHRASE_RE.finditer(user_text or "")]
+    seen = {p.lower(): 1 + len(re.findall(r"(?i)\band\b(?=\s+(?!(?:keep|stay|ensure|be|also|minimi|maximi)\b)\w)", p))
+            for p in phrases if p}
+    return sum(seen.values()), " ".join(seen)
+
+
+def _goal_statement(req: PlannerRequest) -> str:
+    """The request the user opened with: answers to the planner's own questions refine it, they do not list objectives."""
+    texts = [*(m.text for m in req.messages if m.role == "user"), req.draft]
+    return next((t for t in texts if t.strip() and not t.lstrip().startswith("Clarification answers:")), "")
+
+
+def added_objectives(cand: Any, user_text: str) -> list[str]:
+    """Objectives beyond the ones the user asked for ("" when the user stated none: then every objective is a proposal)."""
+    count, words = stated_objectives(user_text)
+    if not count or len(cand.objectives) <= count:
+        return []
+    said = set(re.findall(r"[a-z]+", words.lower())) - {"the", "a", "an", "its", "of", "and", "total", "overall"}
+    out = []
+    for o in cand.objectives:
+        names = set(re.findall(r"[a-z]+", f"{o.objective_id} {o.metric_port}".lower())) - {"min", "max", "minimize",
+                                                                                        "maximize", "total"}
+        if not names & said:
+            out.append(f"{o.direction.lower()} {o.metric_port}")
+    return out
+
+
 def _open_ended_errors(d: PlannerDirectiveLLM, *, strict_compact: bool = False, is_revision: bool = False,
-                       user_specified: bool = False, parent: TaskSpecDraft | None = None) -> list[str]:
+                       user_specified: bool = False, parent: TaskSpecDraft | None = None,
+                       user_text: str = "") -> list[str]:
     """Shape and unit rules for what the planner itself invents (not for the user's own problem or a sealed parent)."""
     board = (len(d.objectives), len(d.design_variables), len(d.constraints))
     errors = []
@@ -390,6 +428,14 @@ def _open_ended_errors(d: PlannerDirectiveLLM, *, strict_compact: bool = False, 
     elif is_revision:
         if board[0] < 1 or board[1] < 1:
             errors.append(f"Revision requires at least 1 objective and 1 design variable; got {board}.")
+    elif stated_objectives(user_text)[0]:
+        # the user said what to optimize: missing ranges never license a second objective
+        extra = added_objectives(d, user_text)
+        if extra:
+            errors.append("AUTO_OBJECTIVE_ADDED: the user stated the objective(s) themselves; remove the objective(s) "
+                          "they did not ask for: " + "; ".join(extra) + ".")
+        if not (board[0] >= 1 and 1 <= board[1] <= 5 and board[2] <= 4):
+            errors.append(f"Use the user's objective(s), 1–5 design variables and at most 4 constraints; got {board}.")
     elif strict_compact:
         if not (board[0] == 2 and 2 <= board[1] <= 4 and 1 <= board[2] <= 3):
             errors.append(f"Use exactly 2 objectives, 2–4 design variables and 1–3 physical sanity constraints; got {board}.")
@@ -1442,6 +1488,12 @@ def build_context_digest(
     except Exception:
         pass
 
+    margin_point = ms.get("margin_point") or {}
+    front_point_note = (
+        " (margins at stored Pareto point #1: "
+        + ", ".join(f"{k}={v:.4g}" for k, v in sorted(margin_point.items())) + ")"
+        if margin_point else ""
+    )
     gov_eqs = ms.get("governing_equations") or []
     gov_line = (
         "\n  governing equations: "
@@ -1471,14 +1523,16 @@ def build_context_digest(
             + (f" best={o['last_value']:.4g}" if o.get("last_value") is not None else "")
             for o in (ms.get("objectives") or [])
         )
-        + "\n  constraints: "
+        + "\n  constraints"
+        + front_point_note
+        + ": "
         + "; ".join(
             f"{c['id']} {c['metric']}"
             + (f" (:= {c['definition_expr']})" if c.get("definition_expr") else "")
             + f" {c['cmp']} {c['rhs']} {c['unit']}"
             + (
                 f" margin={c['last_margin']:.3g}"
-                + (" (binding)" if abs(float(c["last_margin"])) < 0.02 else "")
+                + (" (binding)" if is_binding(c["last_margin"], c.get("limit")) else "")
                 if c.get("last_margin") is not None
                 else ""
             )
@@ -1912,6 +1966,9 @@ class PlannerService:
                 else AUTO_COMPLETE_OVERRIDE
             )
             messages.append({"role": "user", "content": override_msg})
+            if stated_objectives(_goal_statement(req))[0]:
+                messages.append({"role": "user", "content": "The user stated the objective(s) themselves. This overrides "
+                                 "the two-objective rule above: use exactly those objective(s) and add none."})
             if req.clarification_state is not None:
                 selected_ids = {q.id for q in req.clarification_state.questions if q.topic == "objective"}
                 objective_answers = tuple(dict.fromkeys(a.answer.strip() for a in req.clarification_state.answers
@@ -2390,6 +2447,7 @@ class PlannerService:
                     text = _text_for(cand)
                     cand = _without_dead_laws(cand, _provenance(cand), statement_text)
                     early = (_open_ended_errors(cand, strict_compact=auto_active, is_revision=is_revision, parent=sealed,
+                                                user_text=_goal_statement(req),
                                                 user_specified=_specified_by_user(cand, statement_text, parent_lock))
                              if delegated else [])
                     if auto_active:
@@ -2633,7 +2691,10 @@ class PlannerService:
                     # (non-auto-complete) draft stops after two rounds that do not reduce (#BLOCK, severity); auto-complete
                     # uses its whole small budget and stops at the first clean pass.
                     compact_instruction = (
-                        "COMPACTNESS IS HARD for this delegated completion: return exactly 2 objectives, "
+                        "COMPACTNESS IS HARD for this delegated completion: return "
+                        + ("exactly the objective(s) the user stated and no other, "
+                           if stated_objectives(_goal_statement(req))[0]
+                           else "exactly 2 objectives, ") +
                         "2-4 design variables, and 1-3 physical sanity constraints, every one backed by a smooth closed-form definition. "
                         "If the previous draft has too many constraints, preserve every constraint explicitly required by the user and "
                         "merge or omit the weakest AI-assumed extras until no more than three remain; never emit four or more. "
@@ -2858,29 +2919,39 @@ class PlannerService:
                         warnings.append("A new limit can only keep or worsen the parent's best objective values.")
                     if additions:
                         warnings.append("Added without being asked, confirm before running: " + "; ".join(additions[:4]))
+                    if extra := added_objectives(tsd_final, _goal_statement(req)):
+                        warnings.append("Objective added by the planner (you did not ask for it): " + "; ".join(extra[:3]))
+                    warnings.extend(prose_number_conflicts(tsd_final, [cleaned_text, *d.assumptions]))
+                    warnings.extend(variables_without_trade_off(tsd_final))
                     warnings.extend(f.message for f in run.findings if f.severity == "WARN")
                     warnings.extend("auto-repaired: " + r for r in run.report.repaired)
                     warnings.extend(open_ended_closure_lint(tsd_final))
+                    # a reserved name the engine renamed (`t` -> `t_var`) is shown under the name the user wrote
+                    as_written = {new: old for old, new in run.renamed.items() if old != "pi"}
+
+                    def shown(text: str) -> str:
+                        return rename_identifiers(text, as_written) if as_written else text
+
                     declared_names = {dv.name for dv in tsd_final.design_variables} | {c.name for c in tsd_final.global_constants}
-                    for obj in tsd_final.objectives:
-                        if obj.metric_port not in declared_names:
-                            warnings.append(f"Metric {obj.metric_port} is not a declared variable; a component must produce it.")
-                    for con in tsd_final.constraints:
-                        if con.metric_port not in declared_names:
-                            warnings.append(f"Constraint metric {con.metric_port} is not a declared variable; a component must produce it.")
+                    stated_laws = {e.lhs_expr.strip() for e in tsd_final.governing_equations} | {
+                        x.metric_port for x in (*tsd_final.objectives, *tsd_final.constraints) if x.definition_expr}
+                    for metric in dict.fromkeys(x.metric_port for x in (*tsd_final.objectives, *tsd_final.constraints)):
+                        if metric not in declared_names | stated_laws:
+                            warnings.append(f"No equation for {shown(metric)} is stated yet: the run has to derive and "
+                                            "certify one.")
                     draft_dict = tsd_final.model_dump(mode="json")
                     summary = DirectiveSummary(
                         task_id_hint=tsd_final.task_id, regime=tsd_final.physical_regime[:400],
                         subsystems=list(tsd_final.required_subsystems),
-                        objectives=[ObjectiveView(id=o.objective_id, metric=o.metric_port, direction=o.direction, unit=o.unit_expr,
+                        objectives=[ObjectiveView(id=o.objective_id, metric=shown(o.metric_port), direction=o.direction, unit=o.unit_expr,
                                                   target=o.target_value) for o in tsd_final.objectives],
-                        design_variables=[DesignVarView(name=dv.name, unit=dv.unit_expr, lo=dv.lo, hi=dv.hi)
+                        design_variables=[DesignVarView(name=shown(dv.name), unit=dv.unit_expr, lo=dv.lo, hi=dv.hi)
                                           for dv in tsd_final.design_variables],
-                        constraints=[ConstraintView(id=c.constraint_id, metric=c.metric_port, cmp=c.comparator,
+                        constraints=[ConstraintView(id=c.constraint_id, metric=shown(c.metric_port), cmp=c.comparator,
                                                     rhs_kind="symbolic" if c.rhs_expr else "scalar",
-                                                    rhs=c.rhs_expr if c.rhs_expr else str(c.threshold), unit=c.unit_expr)
+                                                    rhs=shown(c.rhs_expr) if c.rhs_expr else str(c.threshold), unit=c.unit_expr)
                                      for c in tsd_final.constraints],
-                        locked_constants=[ConstantView(name=c.name, value=c.value, unit=c.unit_expr)
+                        locked_constants=[ConstantView(name=shown(c.name), value=c.value, unit=c.unit_expr)
                                           for c in tsd_final.global_constants])
                     bfit = estimate_budget_fit(
                         preset=req.budget_preset, limits=limits, config=self.config, preflight=self.preflight,
@@ -2898,8 +2969,8 @@ class PlannerService:
                         warnings=warnings[:8], draft_errors=[],
                         refines_project_id=req.tagged_project_id,
                         changes_vs_parent=(diff if sealed is not None else list(d.changes_vs_parent))[:12],
-                        assumed_laws=[_clip_words(x, 200) for x in assumed_laws(tsd_final, final_prov, statement_text)][:8],
-                        review_laws=[_clip_words(with_law_unit(x, tsd_final), 240) for x in review_laws][:24],
+                        assumed_laws=[_clip_words(shown(x), 200) for x in assumed_laws(tsd_final, final_prov, statement_text)][:8],
+                        review_laws=[_clip_words(shown(with_law_unit(x, tsd_final)), 240) for x in review_laws][:24],
                         physics_audit="passed" if review_laws else "not_required",
                         model_notes=notes[:4], unapplied_changes=[_clip_words(x, 200) for x in unapplied][:8],
                         needs_confirmation=bool(additions), budget_fit=bfit, ready=True, preflight_digest=digest, contract_digest=contract.contract_digest,

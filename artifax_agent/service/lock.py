@@ -120,6 +120,77 @@ def check_symbol_completeness(task: Any) -> None:
         "it rather than inventing a value")
 
 
+def independent_problems(task: Any) -> list[tuple[list[str], list[str]]]:
+    """`[(design variables, metrics)]` for each part of the lock that shares no quantity with the rest.
+
+    Parts are the connected components of the graph the lock's own relations draw (definitions, symbolic limits, governing
+    equations). A part counts as a whole design problem of its own only when it has a design variable, its own objective
+    and its own limit: separate objectives or limits of one system often touch separate variables. A metric no relation
+    mentions may be the law still to be found that joins the parts, so then nothing is concluded."""
+    from ..composition.rhs_expr import RhsError, rhs_symbols
+
+    relations: list[set[str]] = []
+
+    def relate(port: str, *texts: str | None) -> None:
+        for text in texts:
+            if not text:
+                continue
+            try:
+                symbols = set(rhs_symbols(text)) - {"pi", "e"}
+            except RhsError:
+                continue
+            relations.append(symbols | ({port} if port else set()))
+
+    metrics = []
+    for item in (*task.objectives, *task.constraints):
+        port = str(item.metric_port).rsplit(".", 1)[-1]
+        metrics.append(port)
+        relate(port, getattr(item, "definition_expr", None), getattr(item, "rhs_expr", None))
+    for eq in getattr(task, "governing_equations", ()) or ():
+        relate("", f"({eq.lhs_expr}) - ({eq.rhs_expr})")
+    design = {d.name for d in task.design_variables}
+    related = set().union(*relations) if relations else set()
+    if any(m not in related and m not in design and m not in _constant_values(task) for m in metrics):
+        return []
+    root: dict[str, str] = {}
+
+    def find(x: str) -> str:
+        while root.setdefault(x, x) != x:
+            root[x] = root[root[x]]
+            x = root[x]
+        return x
+
+    for group in relations:
+        first = None
+        for name in sorted(group):
+            if first is None:
+                first = find(name)
+            else:
+                root[find(name)] = first
+    parts: dict[str, tuple[set[str], set[str]]] = {}
+    for name in design:
+        parts.setdefault(find(name), (set(), set()))[0].add(name)
+    for port in metrics:
+        if port in related:
+            parts.setdefault(find(port), (set(), set()))[1].add(port)
+    objectives = {str(o.metric_port).rsplit(".", 1)[-1] for o in task.objectives}
+    limits = {str(c.metric_port).rsplit(".", 1)[-1] for c in task.constraints}
+    found = [(sorted(v), sorted(m)) for v, m in parts.values() if v and m & objectives and m & limits]
+    return sorted(found) if len(found) > 1 else []
+
+
+def check_single_task(task: Any) -> None:
+    """Raise `TASK_DISJOINT_PROBLEMS` when the lock merges design problems that have nothing to do with each other."""
+    parts = independent_problems(task)
+    if not parts:
+        return
+    listed = "; ".join(f"({', '.join(v[:4])} -> {', '.join(m[:4])})" for v, m in parts[:4])
+    raise ConfigError(
+        "TASK_DISJOINT_PROBLEMS",
+        f"the request holds {len(parts)} independent design problems that share no quantity: {listed}. "
+        "Run one design task per run: send each problem as its own request.")
+
+
 def case_collisions(names: Iterable[str]) -> list[tuple[str, str]]:
     """Pairs of distinct identifiers that differ only by letter case (the verifier's alias-collision rule: `W`/`w`)."""
     seen: dict[str, str] = {}
@@ -260,6 +331,33 @@ def placeholder_constants(draft: Any, goal_text: str) -> list[str]:
     return out[:6]
 
 
+_ZERO_ASSIGNMENT_RE = re.compile(
+    r"(?<![A-Za-z0-9_^])(?P<name>[A-Za-z_]\w*)\s*=\s*0(?:\.0+)?\s+(?P<unit>[A-Za-z%][A-Za-z0-9_/^*().\-]*)")
+
+
+def _dropped_zero_premises(draft: Any, text: str) -> list[str]:
+    """"m_dot = 0 kg/s" is a premise, not a figure that needs no home: the lock must carry it or say it."""
+    from hypo_verify.ir.units import UnitError, parse_unit
+
+    constants = getattr(draft, "global_constants", None) or getattr(draft, "constants", ()) or ()
+    regime = getattr(draft, "physical_regime", "") or ""
+    missing = []
+    for m in _ZERO_ASSIGNMENT_RE.finditer(text):
+        name, unit = m.group("name"), m.group("unit").rstrip(".,;:)-")
+        try:
+            parse_unit(unit)
+        except (UnitError, ValueError, TypeError, KeyError):
+            continue        # the word after "= 0" is prose, not a unit
+        held = any(c.name == name and float(c.value) == 0.0 for c in constants) \
+            or any(e.lhs_expr.strip() == name and e.rhs_expr.strip() in ("0", "0.0")
+                   for e in getattr(draft, "governing_equations", ()) or ()) \
+            or any(v.name == name and v.lo == 0.0 for v in getattr(draft, "design_variables", ()) or ()) \
+            or bool(re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}\s*=\s*0(?![.\d]*[1-9])", regime))
+        if not held:
+            missing.append(f"{name} = 0 {unit} (lock it as a constant, or state it in physical_regime)")
+    return list(dict.fromkeys(missing))
+
+
 def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
     """Numeric literals the goal states that survive nowhere in the draft (P1-3): `S = 100/1089` locked as `6.38e-26`.
 
@@ -286,7 +384,7 @@ def check_numeric_fidelity(draft: Any, goal_text: str) -> list[str]:
             factors += [uf, 1.0 / uf] + list(_TIME_AND_ANGLE) + [1.0 / f for f in _TIME_AND_ANGLE]
         return any(abs(v - abs(g) * f) <= 2e-3 * max(v, 1e-300) for v in have for f in factors)
 
-    problems: list[str] = []
+    problems: list[str] = _dropped_zero_premises(draft, text)
     consumed: list[tuple[int, int]] = []
     for m in _FRACTION_RE.finditer(text):
         if _EXPONENT_CONTEXT_RE.search(text[max(0, m.start() - 6):m.start()]):
@@ -575,6 +673,69 @@ def pair_user_equalities(draft: Any, goal_text: str) -> Any:
     return draft.model_copy(update={"constraints": (*constraints, *added)})
 
 
+# ------------------------------------------------------------------------- constant-only definitions become constants
+def _constant_values(spec: Any) -> dict[str, tuple[float, str]]:
+    found = getattr(spec, "global_constants", None)
+    if isinstance(found, Mapping):
+        return {n: (float(v[0]), str(v[1])) for n, v in found.items()}
+    return {c.name: (float(c.value), c.unit_expr) for c in (found or getattr(spec, "constants", ()) or ())}
+
+
+def _evaluate_law(expr: str, name_unit: str, known: Mapping[str, tuple[float, str]]) -> float | None:
+    """Value of `expr` over constants only, in `name_unit`; None when it needs anything else (no eval: AST walk)."""
+    from hypo_verify.ir.function_registry import BUILTIN_CONSTANTS
+    from ..composition.rhs_expr import RhsError, eval_rhs_ast, rhs_ast, rhs_dimension, rhs_symbols, _unit
+
+    try:
+        symbols = rhs_symbols(expr)
+        if not symbols - {"pi"} <= set(known):
+            return None
+        units = {n: _unit(known[n][1]) for n in symbols if n in known}
+        if "pi" in symbols:
+            units["pi"] = _unit("1")
+        dim, scale = rhs_dimension(rhs_ast(expr), units)
+        want_dim, want_scale = _unit(name_unit)
+        value = eval_rhs_ast(rhs_ast(expr), {"pi": math.pi, **{n: v for n, (v, _u) in known.items()}})
+        if dim != want_dim or scale != want_scale or not math.isfinite(value):
+            return None
+    except (RhsError, ValueError, ArithmeticError, KeyError):
+        return None
+    return float(value)
+
+
+def constant_only_definitions(spec: Any, given: Mapping[str, tuple[float, str]]) -> dict[str, tuple[float, str]]:
+    """`{symbol: (value, unit)}` of every governing equation `symbol = expression` whose expression closes over the
+    constants in `given` (and earlier results). Design variables and objective / constraint metrics are never taken."""
+    taken = {d.name for d in getattr(spec, "design_variables", ()) or ()}
+    taken |= {str(x.metric_port).rsplit(".", 1)[-1]
+              for x in (*(getattr(spec, "objectives", ()) or ()), *(getattr(spec, "constraints", ()) or ()))}
+    known = dict(given)
+    found: dict[str, tuple[float, str]] = {}
+    grew = True
+    while grew:
+        grew = False
+        for eq in getattr(spec, "governing_equations", ()) or ():
+            for name, expr in ((eq.lhs_expr, eq.rhs_expr), (eq.rhs_expr, eq.lhs_expr)):
+                name = name.strip()
+                if not _BARE_SYMBOL_RE.fullmatch(name) or name in known or name in taken or name == "pi":
+                    continue
+                value = _evaluate_law(expr, eq.unit_expr, known)
+                if value is not None:
+                    known[name] = found[name] = (value, eq.unit_expr)
+                    grew = True
+    return found
+
+
+def derived_constant_names(spec: Any) -> frozenset[str]:
+    """Constants of a lock that are exactly what one of its own constant-only laws evaluates to."""
+    constants = _constant_values(spec)
+    lhs = {side.strip() for eq in getattr(spec, "governing_equations", ()) or () for side in (eq.lhs_expr, eq.rhs_expr)}
+    independent = {n: v for n, v in constants.items() if n not in lhs}
+    computed = constant_only_definitions(spec, independent)
+    return frozenset(n for n, (v, _u) in computed.items()
+                     if n in constants and math.isclose(constants[n][0], v, rel_tol=1e-9))
+
+
 def draft_to_task_spec(
     draft: Any,
     goal_text: str,
@@ -652,4 +813,12 @@ def draft_to_task_spec(
     )
     validate_symbolic_constraints(task)
     check_symbol_completeness(task)
+    check_single_task(task)
+    # A quantity fixed by the constants alone (`P_ext = rho_w * g * h`) has nothing to sweep: it is evaluated here and
+    # locked as a constant. Its law stays sealed, so the expression, unit and sources remain on record and re-checked.
+    derived = constant_only_definitions(task, {n: (v[0], v[1]) for n, v in task.global_constants.items()})
+    if derived:
+        constants = {**task.global_constants, **{n: (v, u, q7(u)) for n, (v, u) in derived.items()}}
+        task = lock_task_spec(**{**{k: getattr(task, k) for k in type(task).model_fields if k != "task_lock_blake3"},
+                                 "global_constants": constants})
     return task

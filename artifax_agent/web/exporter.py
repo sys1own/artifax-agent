@@ -317,7 +317,9 @@ def build_sim_archive(
         try:
             ir = active_ir(db, row)
         except ConfigError as exc:
-            raise ArtifaxError("SIM_NOT_AVAILABLE", exc.message) from exc
+            ended = f"the run ended with verdict {verdict}" if verdict else "the run has no terminal verdict yet"
+            raise ArtifaxError("SIM_NOT_AVAILABLE", f"{exc.message} ({ended}, so there is no certified model to "
+                               "export)") from exc
     finally:
         db.close()
 
@@ -355,6 +357,8 @@ def build_sim_archive(
     ]
     readme_lines += _sim_usage_lines(ir, lang, ws)
     members: dict[str, bytes | str | Path] = dict(files)
+    if "README.md" in files:      # one README per archive: the language's build notes follow the provenance header
+        readme_lines += ["", "## Build and run", "", str(files["README.md"]).rstrip()]
     members["README.md"] = "\n".join(ln for ln in readme_lines if ln is not None).lstrip("\n") + "\n"
 
     file_list = [_file_info(rel, src) for rel, src in sorted(members.items())]

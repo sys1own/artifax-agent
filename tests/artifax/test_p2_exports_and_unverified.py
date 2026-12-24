@@ -75,8 +75,8 @@ def test_cpp20_direct_design_variable_objective_parity_and_truthful_readme(tmp_p
         (cpp_dir / rel).write_text(text, encoding="utf-8")
     compiler = shutil.which("g++") or shutil.which("clang++")
     exe = cpp_dir / ("simulator.exe" if sys.platform == "win32" else "simulator")
-    subprocess.run([compiler, "-std=c++20", "-O2", "-fno-fast-math", str(cpp_dir / "simulator.cpp"), "-o", str(exe)],
-                   check=True, capture_output=True, timeout=300)
+    subprocess.run([compiler, "-std=c++20", "-O2", "-fno-fast-math", "-Wall", "-Werror", str(cpp_dir / "simulator.cpp"),
+                    "-o", str(exe)], check=True, capture_output=True, timeout=300)          # warning-free for the user
     stdin = "".join(" ".join(str(v) for v in p) + "\n" for p in points)
     run = subprocess.run([str(exe)], input=stdin, capture_output=True, text=True, check=True, timeout=60)
     cpp_result = [json.loads(line) for line in run.stdout.splitlines()]
@@ -112,7 +112,7 @@ def test_cpp20_direct_design_variable_objective_parity_and_truthful_readme(tmp_p
     zip_path.write_bytes(response.content)
     with zipfile.ZipFile(zip_path) as zf:
         readme = zf.read("README.md").decode("utf-8")
-        inner_readme = zf.read("README.txt").decode("utf-8")
+        inner_readme = zf.read("README.md").decode("utf-8")
     assert "one point per line" in readme and "whitespace-separated design variables" in readme
     assert "not an `artifax.sim.v1` request/response envelope" in readme
     assert "The answer is one JSON line with `results`" not in readme

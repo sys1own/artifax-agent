@@ -259,7 +259,7 @@ def _coverage_section(cov: Mapping[str, Any] | None, has_front: bool) -> list[st
     out += ["",
             f"- Certified box fraction: {cov['box_fraction']:.1%} of {cov['samples']} stratified probes "
             f"(every component inside its certified box)",
-            f"- Constraint-feasible designs inside the certified region: {cov['feasible_fraction']:.1%} "
+            f"- Constraint-feasible designs inside the certified region (sampled): {cov['feasible_fraction']:.1%} "
             f"({cov['feasible_certified']} of {cov['feasible']} feasible probes)",
             f"- Coverage gate: {'PASSED' if cov.get('ok') else 'FAILED'} (at most {cov.get('tolerance', 0.02):.0%} of the "
             "constraint-feasible probes may lie outside the certified region)",

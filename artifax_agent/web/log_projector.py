@@ -325,7 +325,7 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
 
     if kind == "WEB_ERROR":
         code = str(line_obj.get("code") or "RUN_ERROR")
-        msg = sanitize_log_text(str(line_obj.get("message") or "Run failed"), max_len=240)
+        msg = sanitize_log_text(str(line_obj.get("message") or "Run failed"), max_len=600)
         retryable = bool(line_obj.get("retryable", False))
         return [
             ProjectedFrame(
@@ -338,8 +338,12 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
     if kind == "WEB_RUN_ENDED":
         exit_kind = str(line_obj.get("exit") or "finished")
         verdict = line_obj.get("verdict")
-        reason = sanitize_log_text(str(line_obj.get("reason") or ""), max_len=120)
-        if exit_kind == "paused":
+        reason = sanitize_log_text(str(line_obj.get("reason") or ""),
+                                   max_len=600 if exit_kind in ("rejected", "crashed") else 120)
+        if exit_kind == "rejected":
+            text = "Not started: the request could not be locked into a task — edit it and start again"
+            lvl = "warn"
+        elif exit_kind == "paused":
             text = f"Paused at cycle {cycle}"
             lvl = "info"
         elif line_obj.get("locked") is False:
@@ -642,7 +646,7 @@ def project_event(line_obj: Mapping[str, Any], ctx: ProjectorContext) -> list[Pr
         except (TypeError, ValueError):
             return []
         ok = bool(line_obj.get("ok"))
-        msg = (f"Certified coverage: {frac * 100:.1f}% of the design box, {feas * 100:.1f}% of its feasible designs"
+        msg = (f"Certified coverage (sampled): {frac * 100:.1f}% of the design box, {feas * 100:.1f}% of its feasible designs"
                + ("" if ok else "; extending the validity domain"))
         return [_log_frame(ts, msg, level="info" if ok else "warn", phase="evaluate", cycle=cycle)]
 

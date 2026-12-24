@@ -151,18 +151,20 @@ def _goal_phrase(symbol: str, goal: str, symbols: set[str]) -> tuple[str, ...]:
     """The words the parent's goal used to introduce this symbol's family ("layer thicknesses d_1 and d_2")."""
     family = symbol.split("_", 1)[0]
     members = sorted((s for s in symbols if s.split("_", 1)[0] == family), key=len, reverse=True) or [symbol]
-    first = None
+    skip = {s.lower() for s in symbols}
+    first: tuple[int, list[str]] | None = None
     for member in members:
         for m in re.finditer(rf"(?<![A-Za-z0-9_]){re.escape(member)}(?![A-Za-z0-9_])", goal or ""):
             before = re.split(r"[.;:,\n=<>()\[\]]", goal[:m.start()])[-1]
-            if _label(before) and (first is None or m.start() < first[0]):
-                first = (m.start(), before)
+            words = [w for w in _words(before) if w not in _STOP and len(w) > 2 and w not in skip]
+            if words:     # an occurrence inside a formula ("2*pi*R*H") introduces nothing: look further
+                if first is None or m.start() < first[0]:
+                    first = (m.start(), words)
                 break
     if first is None:
         return ()
-    words = [w for w in _words(first[1]) if w not in _STOP and len(w) > 2 and w not in {s.lower() for s in symbols}]
     index = tuple(re.findall(r"\d+", symbol))
-    return tuple(dict.fromkeys([*words[-3:], *index])) if words else ()
+    return tuple(dict.fromkeys([*first[1][-3:], *index]))
 
 
 def _items(parent: Any, goal: str) -> list[_Item]:
@@ -205,8 +207,9 @@ def _items(parent: Any, goal: str) -> list[_Item]:
 def _named(item: _Item, clause: str, words: set[str]) -> bool:
     for name in item.names:
         if len(name) == 1:
-            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?=\s*(?:<|>|=|bound|range))|"
-                         rf"(?:\bof|\bon|`)\s*{re.escape(name)}(?![A-Za-z0-9_])", clause):
+            # "H < 2", "H in [..]", "H ∈ ..", "bound of/on/for H", "of H": the letter is used as a symbol
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?=\s*(?:<|>|=|≤|≥|∈|bound|range|in\s*\[))|"
+                         rf"(?:\bof|\bon|`|\b(?:bound|range)\s+for)\s*{re.escape(name)}(?![A-Za-z0-9_])", clause):
                 return True
         elif re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", clause):
             return True
@@ -260,7 +263,11 @@ def targeted_items(parent: Any, statements: Sequence[str], answered: Iterable[tu
         for item in named:
             if item.kind == "law" and not _LAW_RE.search(clause):
                 continue                      # naming a quantity does not ask to rewrite the law that computes it
-            hits.setdefault((item.kind, item.key), set()).update(_ends(clause) if item.kind == "bound" else ())
+            ends: tuple[str, ...] = ()
+            if item.kind == "bound":
+                stated_range = re.search(rf"(?<![A-Za-z0-9_]){re.escape(item.key)}\s*(?:in|∈)\s*\[", clause)
+                ends = ("lo", "hi") if stated_range else _ends(clause)    # a written interval states both ends
+            hits.setdefault((item.kind, item.key), set()).update(ends)
         for kind, pattern in _CATEGORY.items():
             if not pattern.search(clause) or any(i.kind == kind for i in named):
                 continue

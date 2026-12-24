@@ -30,7 +30,7 @@ from ..consistency.pipeline import GateOutcome, as_gate, integrate, supersede
 from ..consistency.premises import analyse_premises
 from ..falsum_seam.client import FalsumSeamProtocol
 from ..falsum_seam.grounding import build_grounding
-from ..governance.budget_governor import BudgetGovernor
+from ..governance.budget_governor import BudgetGovernor, budget_stop_reason
 from ..governance.refutation_ledger import RefutationLedger, claim_family, proposal_fingerprint
 from ..schemas.errors import (INFEASIBILITY_VERDICTS, ConsistencyGateError, IntegrityError, ToolchainError,
                               VaultAdmissionError, clip_text)
@@ -54,7 +54,8 @@ from .cycle_brief import build_brief
 from .diagnostics import prefix_code, truncate_words
 from .form_projection import binding_from_inventory, pinned_parameter_diagnostic, preflight_form
 from .dag_synthesis import ready_locked_laws, unbounded_locked_laws
-from .direct_definition import build_definition_sweep_form, definition_component_id, may_read_as_metric, may_wire
+from .direct_definition import (build_definition_sweep_form, definition_component_id, matching_pack_law, may_read_as_metric,
+                                may_wire)
 from .sound_bounds import locked_thresholds, preflight_with_rewrite
 from .widened_recert import widen_form_to_child_box
 from .implicit_binding import build_implicit_balance_form, implicit_component_id
@@ -268,13 +269,16 @@ class ArtifaxFSM:
                     nxt = "FINALIZE_DOSSIER"
                 self._persist(nxt)
                 if self.cancel_check is not None and self.state != "FINALIZE_DOSSIER" and self.cancel_check() == "pause":
+                    reseal = getattr(self.reporter, "on_error", None)
+                    if callable(reseal):     # a paused workspace is audited at rest: seal the state it stopped in
+                        reseal(self)
                     return self.state
         except BudgetExceededAbort as exc:
             self.ctx["pending_verdict"] = "BUDGET_EXHAUSTED_CHECKPOINTED"
             if exc.axis == "user_stop" or (self.cancel_check is not None and self.cancel_check() == "stop"):
                 self.ctx["terminal_reason"] = "stopped by user (USER_STOP)"
             else:
-                self.ctx["terminal_reason"] = f"budget cap reached on axis {exc.axis}"
+                self.ctx["terminal_reason"] = budget_stop_reason(exc.axis)
             self._persist("FINALIZE_DOSSIER")
             self._finalize()
         except (VaultAdmissionError, IntegrityError) as exc:
@@ -442,6 +446,41 @@ class ArtifaxFSM:
                                 "subsystem": proposal.target_subsystem, "bottleneck": proposal.addresses_bottleneck_id}
         return "RUN_FALSUM"
 
+    def _pack_law_proposal(self, metric: str, bottleneck: Bottleneck,
+                           active_ids: set[str]) -> HypothesisProposal | None:
+        """A locked definition that restates a sealed pack law is admitted as that pack law (zero LLM), so it carries the
+        law's id and the SHBT regime and No-Go gates run on it."""
+        from ..extensions.shbt.router import instantiate_mode_b_form
+
+        pack = self._get_shbt_pack()
+        found = matching_pack_law(self.task, metric, pack.laws.values())
+        if found is None:
+            return None
+        law, box = found
+        cid = f"pack_{law.law_id}"[:48]
+        if cid in active_ids:
+            return None
+        form = instantiate_mode_b_form(law, domain_overrides=box)
+        problem = preflight_form(form, target_id="PARAM_SWEEP_UNIVERSAL", deep=True)
+        if problem is not None:
+            self.diagnostic("SHBT_LAW_PREFLIGHT_REJECTED", {"law_id": law.law_id, "error": str(problem)[:600]})
+            return None
+        self.diagnostic("SHBT_LAW_INSTANTIATED", {"law_id": law.law_id, "box": box, "regime_tier": str(law.regime_tier),
+                                                  "matched": "locked definition"})
+        return HypothesisProposal(
+            target_subsystem=normalize_slug(self.task.required_subsystems[0] if self.task.required_subsystems else "core"),
+            candidate_component_id=cid,
+            hypothesis_intent="NEW_SUBSYSTEM_MODEL",
+            falsum_mode="MODE_B_STRUCTURED",
+            falsum_target_id="PARAM_SWEEP_UNIVERSAL",
+            fidelity_tier=int(law.fidelity_tier),
+            structured_target_form=form,
+            shbt_law_id=law.law_id,
+            shbt_domain_box=box,
+            addresses_bottleneck_id=bottleneck.bottleneck_id,
+            engineering_rationale=f"The locked definition of {metric} is the sealed pack law {law.law_id}; admitted as such.",
+        )
+
     def _try_deterministic_proposal(self, ir: SystemModelIR | None,
                                     bns: list[Bottleneck]) -> HypothesisProposal | None:
         """Zero-LLM deterministic Mode B proposals: (A) parent-component re-certification on Linked Revisions (I6),
@@ -607,6 +646,10 @@ class ArtifaxFSM:
                 spec = next((k for k in self.task.constraints if k.constraint_id == mid), None)
             if spec is None:
                 continue
+            if self._shbt_active() and (packed := self._pack_law_proposal(str(spec.metric_port), b, active_ids)):
+                direct_tried.append(mid)
+                self.ctx["direct_def_attempted"] = direct_tried
+                return packed
             from ..composition.rhs_expr import eval_rhs_ast, rhs_ast, rhs_symbols
             syms = rhs_symbols(spec.definition_expr) if spec.definition_expr else set()
             if not spec.definition_expr or not syms or not all(s in dvs or s in consts for s in syms) or not any(s in dvs for s in syms):
@@ -2152,8 +2195,8 @@ class ArtifaxFSM:
             st.infeasibility_assumed = tuple(self.ctx.get("infeasibility_assumed") or ())
             verdict, reason = evaluate_termination(st)
         if verdict == "PARETO_CONVERGED_CERTIFIED" and cov is not None and not cov.get("error"):
-            reason += (f"; certified region covers {cov['box_fraction']:.1%} of the declared design box and "
-                       f"{cov['feasible_fraction']:.1%} of its constraint-feasible designs "
+            reason += (f"; by sampling, the certified region covers {cov['box_fraction']:.1%} of the declared design box "
+                       f"and {cov['feasible_fraction']:.1%} of its constraint-feasible designs "
                        f"({cov['feasible_certified']}/{cov['feasible']} probes)")
         if verdict in INFEASIBILITY_VERDICTS and self._shbt_active() and not self._proof_uses_pack():
             reason += ("; no SHBT pack law or pack constant appears in the minimal core (classical and locked relations "

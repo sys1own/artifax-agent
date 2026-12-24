@@ -831,6 +831,194 @@ fn report_endpoints(front: &[Evaluated], diag: &mut PolishDiagnostics) {
     }
 }
 
+/// Relative slack the other objectives may take while one is polished, and the gain that makes a point count as
+/// dominated within that slack.
+pub const DOMINANCE_SLACK: f64 = 1e-4;
+pub const DOMINANCE_GAIN: f64 = 5e-4;
+const POLISH_EVALS: usize = 60;
+const POLISH_ITERATIONS: usize = 40;
+const POLISH_ROUNDS: usize = 4;
+
+/// `b` is no worse than `a` in every objective up to `DOMINANCE_SLACK` and better in one by more than `DOMINANCE_GAIN`
+/// (both relative). Objective minima are never displaced: nothing within the slack can be far better than them.
+pub fn tolerance_dominates(b: &[f64], a: &[f64]) -> bool {
+    let scale = |k: usize| a[k].abs().max(b[k].abs()).max(1e-12);
+    (0..a.len()).all(|k| b[k] - a[k] <= DOMINANCE_SLACK * scale(k))
+        && (0..a.len()).any(|k| a[k] - b[k] > DOMINANCE_GAIN * scale(k))
+}
+
+/// Projected gradient descent on objective `k` along the level sets of the others (finite differences in unit box
+/// coordinates): the step is tangent to the held objectives, then corrected back onto them. Coordinate searches stall on
+/// such curved sets. Only strictly feasible iterates with no held objective above its cap are accepted.
+fn descend_holding<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
+    eval: &mut F,
+    k: usize,
+    caps: &[f64],
+    x0: &[f64],
+    lo: &[f64],
+    hi: &[f64],
+) -> Vec<f64> {
+    let d = x0.len();
+    let width: Vec<f64> = (0..d).map(|i| (hi[i] - lo[i]).max(1e-300)).collect();
+    let from_unit = |u: &[f64]| -> Vec<f64> { (0..d).map(|i| lo[i] + u[i] * width[i]).collect() };
+    let dot = |a: &[f64], b: &[f64]| -> f64 { a.iter().zip(b).map(|(x, y)| x * y).sum() };
+    let mut u: Vec<f64> = (0..d).map(|i| ((x0[i] - lo[i]) / width[i]).clamp(0.0, 1.0)).collect();
+    let (mut f, cv) = eval(x0);
+    if cv != 0.0 || f.iter().any(|v| !v.is_finite()) {
+        return x0.to_vec();
+    }
+    let mut step = 0.1f64;
+    for _ in 0..POLISH_ITERATIONS {
+        let mut grad = vec![vec![0.0; d]; f.len()];
+        for i in 0..d {
+            let h = if u[i] + 1e-6 <= 1.0 { 1e-6 } else { -1e-6 };
+            let mut v = u.clone();
+            v[i] += h;
+            let (g, _) = eval(&from_unit(&v));
+            for j in 0..f.len() {
+                grad[j][i] = if g[j].is_finite() { (g[j] - f[j]) / h } else { 0.0 };
+            }
+        }
+        // coordinates pinned at a bound the descent would push through are removed, then the direction is re-projected
+        let mut pinned = vec![false; d];
+        let mut dir = vec![0.0; d];
+        for _ in 0..=d {
+            dir = (0..d).map(|i| if pinned[i] { 0.0 } else { -grad[k][i] }).collect();
+            let mut basis: Vec<Vec<f64>> = Vec::new();
+            for j in (0..f.len()).filter(|j| *j != k) {
+                let mut q: Vec<f64> = (0..d).map(|i| if pinned[i] { 0.0 } else { grad[j][i] }).collect();
+                let size = dot(&q, &q).sqrt();
+                for b in &basis {
+                    let c = dot(&q, b);
+                    q.iter_mut().zip(b).for_each(|(x, y)| *x -= c * y);
+                }
+                let norm = dot(&q, &q).sqrt();
+                if norm > 1e-6 * size && norm > 0.0 {
+                    q.iter_mut().for_each(|x| *x /= norm);
+                    let c = dot(&dir, &q);
+                    dir.iter_mut().zip(&q).for_each(|(x, y)| *x -= c * y);
+                    basis.push(q);
+                }
+            }
+            let mut grew = false;
+            for i in 0..d {
+                if !pinned[i] && ((u[i] <= 0.0 && dir[i] < 0.0) || (u[i] >= 1.0 && dir[i] > 0.0)) {
+                    pinned[i] = true;
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        let norm = dot(&dir, &dir).sqrt();
+        if !(norm > 0.0) {
+            break;
+        }
+        let mut accepted = false;
+        while step > 1e-6 && !accepted {
+            let mut v: Vec<f64> = (0..d).map(|i| (u[i] + step * dir[i] / norm).clamp(0.0, 1.0)).collect();
+            for _ in 0..8 {
+                let (g, cv) = eval(&from_unit(&v));
+                if g.iter().any(|x| !x.is_finite()) {
+                    break;
+                }
+                let over: Vec<usize> = (0..f.len()).filter(|j| *j != k && g[*j] > caps[*j]).collect();
+                if over.is_empty() && cv == 0.0 {
+                    if g[k] < f[k] {
+                        u = v.clone();
+                        f = g;
+                        accepted = true;
+                    }
+                    break;
+                }
+                if cv > 0.0 {
+                    // the step left the feasible set: a Newton step on the total violation brings it back
+                    let slope: Vec<f64> = (0..d)
+                        .map(|i| {
+                            let h = if v[i] + 1e-7 <= 1.0 { 1e-7 } else { -1e-7 };
+                            let mut w = v.clone();
+                            w[i] += h;
+                            (eval(&from_unit(&w)).1 - cv) / h
+                        })
+                        .collect();
+                    let size = dot(&slope, &slope);
+                    if !(size > 0.0) {
+                        break;
+                    }
+                    for i in 0..d {
+                        v[i] = (v[i] - (cv * (1.0 + 1e-6) / size) * slope[i]).clamp(0.0, 1.0);
+                    }
+                    continue;
+                }
+                for j in over {
+                    let size = dot(&grad[j], &grad[j]);
+                    if size > 0.0 {
+                        // aim just inside the cap so one correction lands
+                        let back = (g[j] - caps[j]) * 1.5 / size;
+                        for i in 0..d {
+                            v[i] = (v[i] - back * grad[j][i]).clamp(0.0, 1.0);
+                        }
+                    }
+                }
+            }
+            step *= if accepted { 2.0 } else { 0.5 };
+        }
+        if !accepted {
+            break;
+        }
+    }
+    from_unit(&u)
+}
+
+/// The non-dominated front with points that are dominated within the slack removed.
+fn tight_front(points: &[Evaluated]) -> Vec<Evaluated> {
+    let all = pareto_front(points);
+    all.iter()
+        .filter(|a| !all.iter().any(|b| tolerance_dominates(&b.f, &a.f)))
+        .cloned()
+        .collect()
+}
+
+/// Epsilon-constraint polish of a sampled front: from each point, lower one objective while no other rises above it.
+/// Anchors get their lexicographic second pass the same way (their own objective is one of the held ones). Returns the
+/// design reached from each point.
+fn polish_front<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
+    eval: &mut F,
+    front: &[Evaluated],
+    lo: &[f64],
+    hi: &[f64],
+) -> Vec<Vec<f64>> {
+    let Some(m) = front.first().map(|e| e.f.len()) else {
+        return Vec::new();
+    };
+    let mut reached = Vec::with_capacity(front.len());
+    for point in front {
+        let (mut x, mut held) = (point.x.clone(), point.f.clone());
+        for k in 0..m {
+            let caps: Vec<f64> = held.iter().map(|v| v + 0.5 * DOMINANCE_SLACK * v.abs().max(1e-12)).collect();
+            x = descend_holding(eval, k, &caps, &x, lo, hi);
+            let mut bounded = |x: &[f64]| {
+                let (f, mut cv) = eval(x);
+                for j in (0..f.len()).filter(|j| *j != k) {
+                    if f[j] > caps[j] {
+                        cv += (f[j] - caps[j]) / caps[j].abs().max(1e-12);
+                    }
+                }
+                (f, cv)
+            };
+            let scale = held[k].abs().max(1e-12);
+            let scalar = |f: &[f64]| f[k] / scale;
+            if let Some((better, _)) = feasible_pattern_search(&mut bounded, &scalar, &x, lo, hi, POLISH_EVALS) {
+                x = better.x;
+                held = better.f;
+            }
+        }
+        reached.push(x);
+    }
+    reached
+}
+
 /// Multi-objective optimiser used by the simulator: boundary-seeded NSGA-II, an archive of every feasible point it
 /// evaluates, deterministic extreme-anchor polishing, and an evenly spaced Tchebycheff continuation sweep. Polishing
 /// uses continuous penalties to cross infeasible space, then a strictly feasible multi-directional pattern search, so
@@ -845,10 +1033,12 @@ pub fn nsga2_polished_with_report<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
 ) -> PolishedOptimization {
     let archive: std::cell::RefCell<Vec<Evaluated>> = std::cell::RefCell::new(Vec::new());
     let rec_evals = std::cell::Cell::new(0usize);
+    // off while the front is polished: only the polished points are archived, not the thousands of steps towards them
+    let archiving = std::cell::Cell::new(true);
     let mut rec = |x: &[f64]| {
         rec_evals.set(rec_evals.get() + 1);
         let (f, cv) = eval(x);
-        if cv == 0.0 && f.iter().all(|v| v.is_finite()) {
+        if archiving.get() && cv == 0.0 && f.iter().all(|v| v.is_finite()) {
             let new = Evaluated {
                 x: x.to_vec(),
                 f: f.clone(),
@@ -1129,7 +1319,43 @@ pub fn nsga2_polished_with_report<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
             });
         }
     }
-    let front = pareto_front(&archive.into_inner());
+    // objective vectors the polish reached
+    let mut seen: Vec<Vec<f64>> = Vec::new();
+    if m >= 2 && generations > 0 {
+        // polishing moves points, so the sample of the front it leaves may hold some it has not seen: repeat for those
+        let mut tried: Vec<Vec<f64>> = Vec::new();
+        for _ in 0..POLISH_ROUNDS {
+            let mut todo = thin_front(tight_front(&archive.borrow()), FRONT_CAP);
+            todo.retain(|e| !tried.contains(&e.f) && !seen.contains(&e.f));
+            if todo.is_empty() {
+                break;
+            }
+            archiving.set(false);
+            let polished = polish_front(&mut rec, &todo, lo, hi);
+            archiving.set(true);
+            for x in &polished {
+                seen.push(rec(x).0);
+            }
+            tried.extend(todo.into_iter().map(|e| e.f));
+        }
+    }
+    let mut front = pareto_front(&archive.into_inner());
+    if m >= 2 {
+        front = tight_front(&front);
+        // report polished points only (an objective's best is always kept): an unpolished neighbour that no sample
+        // happens to dominate can still sit well off the true front
+        let best: Vec<f64> = (0..m)
+            .map(|k| front.iter().map(|e| e.f[k]).fold(f64::INFINITY, f64::min))
+            .collect();
+        if front.iter().filter(|e| seen.contains(&e.f)).count() > FRONT_CAP / 4 {
+            front.retain(|e| seen.contains(&e.f) || (0..m).any(|k| e.f[k] <= best[k]));
+        }
+        // the feasible population is superseded by the polished front; keeping it would bring dominated points back
+        pop.retain(|a| a.cv != 0.0);
+        if !diag.anchor_values.is_empty() {
+            report_endpoints(&front, &mut diag);
+        }
+    }
     diag.polished_points = front.len();
     pop.extend(thin_front(front, FRONT_CAP));
     PolishedOptimization {
@@ -1804,5 +2030,56 @@ mod tests {
                 assert_eq!(problem(design).1, 0.0, "{seed}: infeasible endpoint");
             }
         }
+    }
+
+    /// One variable (`t`) moves only the first objective, and the second is fixed on curves in the other two: the sampled
+    /// front must lie on the true one.
+    #[test]
+    fn polished_front_carries_no_excess_on_a_one_sided_variable() {
+        let area = |r: f64, h: f64| 2.0 * std::f64::consts::PI * r * h + std::f64::consts::PI * r * r;
+        let mut f = |x: &[f64]| {
+            let (r, h, t) = (x[0], x[1], x[2]);
+            let mass = 2700.0 * t * (2.0 * std::f64::consts::PI * r * h + 2.0 * std::f64::consts::PI * r * r);
+            let temperature = 300.0 + 3.0 / area(r, h);
+            let thin = (0.025 * r - t).max(0.0) / 0.025;
+            (vec![mass, temperature], thin)
+        };
+        let out = nsga2_polished_with_report(&mut f, &[0.04, 0.10, 0.002], &[0.15, 0.40, 0.008], 48, 60, 7);
+        let front = pareto_front(&out.population);
+        assert!(front.len() >= 20, "front of {} points", front.len());
+        // best mass for a given area: scan the radius, H follows from the area, t sits on its floor
+        let best = |a: f64| {
+            (0..=4000)
+                .filter_map(|i| {
+                    let r = 0.04 + 0.11 * i as f64 / 4000.0;
+                    let h = (a - std::f64::consts::PI * r * r) / (2.0 * std::f64::consts::PI * r);
+                    let t = (0.025 * r).max(0.002);
+                    (0.10..=0.40).contains(&h).then(|| {
+                        2700.0 * t * (2.0 * std::f64::consts::PI * r * h + 2.0 * std::f64::consts::PI * r * r)
+                    })
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let worst = front
+            .iter()
+            .map(|e| e.f[0] / best(area(e.x[0], e.x[1])) - 1.0)
+            .fold(0.0, f64::max);
+        assert!(worst < 1e-3, "worst excess mass {worst}");
+    }
+
+    #[test]
+    fn polished_front_is_tight_when_every_variable_is_shared() {
+        // two distances to opposite corners: the true front is sqrt(f1) + sqrt(f2) = sqrt(d)
+        let mut f = |x: &[f64]| {
+            let near: f64 = x.iter().map(|v| v * v).sum();
+            let far: f64 = x.iter().map(|v| (v - 1.0) * (v - 1.0)).sum();
+            (vec![near, far], 0.0)
+        };
+        let out = nsga2_polished_with_report(&mut f, &[0.0; 3], &[1.0; 3], 48, 60, 11);
+        let worst = pareto_front(&out.population)
+            .iter()
+            .map(|e| (e.f[0].sqrt() + e.f[1].sqrt()) / 3f64.sqrt() - 1.0)
+            .fold(0.0, f64::max);
+        assert!(worst < 1e-3, "worst excess {worst}");
     }
 }

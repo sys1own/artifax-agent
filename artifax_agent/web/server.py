@@ -604,6 +604,8 @@ def create_app(
             doc = pareto_doc(ws)
         except ConfigError:
             return ParetoOut()
+        if run_manager.is_running(project_id):     # a live worker is between writing and sealing
+            doc["audit_failed"] = False
         return ParetoOut.model_validate(doc)
 
     @app.get("/api/v1/projects/{project_id}/chat", response_model=ChatPageOut)

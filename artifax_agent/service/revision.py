@@ -12,6 +12,7 @@ import math
 import re
 from typing import Any
 
+from .lock import derived_constant_names
 from ..schemas.errors import ConfigError
 from ..schemas.llm_io import (
     ConstantDraft, ConstraintDraft, DesignVariableDraft, GoverningEquationDraft, ObjectiveDraft, TaskSpecDelta,
@@ -24,6 +25,7 @@ __all__ = ["task_to_draft", "apply_delta", "changes_vs_parent", "keep_parent_wor
 
 def task_to_draft(task: TaskSpec) -> TaskSpecDraft:
     """Lossless inverse of the deterministic lock for every field the draft carries."""
+    derived = derived_constant_names(task)     # recomputed by the next lock, so a revised input cannot leave them stale
     return TaskSpecDraft(
         task_id=task.task_id, physical_regime=task.physical_regime, required_subsystems=tuple(task.required_subsystems),
         design_variables=tuple(DesignVariableDraft(name=d.name, unit_expr=d.unit_expr, lo=d.lo, hi=d.hi)
@@ -37,7 +39,7 @@ def task_to_draft(task: TaskSpec) -> TaskSpecDraft:
                                           unit_expr=k.unit_expr, rhs_expr=k.rhs_expr,
                                           definition_expr=k.definition_expr) for k in task.constraints),
         global_constants=tuple(ConstantDraft(name=n, value=v[0], unit_expr=v[1])
-                               for n, v in task.global_constants.items()),
+                               for n, v in task.global_constants.items() if n not in derived),
         governing_equations=tuple(GoverningEquationDraft(
             equation_id=eq.equation_id, description=eq.description, lhs_expr=eq.lhs_expr, rhs_expr=eq.rhs_expr,
             unit_expr=eq.unit_expr, rel_tolerance=eq.rel_tolerance) for eq in task.governing_equations))

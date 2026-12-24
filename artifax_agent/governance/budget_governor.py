@@ -73,6 +73,19 @@ def estimate_min_lock_budget_usd(
     return round(exact + 5e-7, 6)
 
 
+_AXIS_PHRASES = {
+    "cost_usd": "the spending limit", "cycles": "the cycle limit", "wall_clock_s": "the time limit",
+    "total_input_tokens": "the input-token limit", "total_output_tokens": "the output-token limit",
+    "tokens_per_cycle": "the per-cycle token limit", "tokens_per_falsum_run": "the per-verification token limit",
+    "consecutive_llm_errors": "the limit on consecutive model errors", "falsum": "the budget during verification",
+}
+
+
+def budget_stop_reason(axis: str) -> str:
+    """Why a run stopped, in words a person reads (the axis name stays in brackets for tooling)."""
+    return f"budget cap reached: {_AXIS_PHRASES.get(axis, 'a run limit')} ({axis})"
+
+
 class BudgetGovernor:
     """Satisfies `BudgetHookProtocol` (artifax_agent.schemas.falsum_envelope) and Falsum's duck-typed budget hook."""
 

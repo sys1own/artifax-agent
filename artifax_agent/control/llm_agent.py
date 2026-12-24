@@ -43,7 +43,7 @@ from ..falsum_seam.client import MODE_A_FALLBACK_MAX_TOKENS
 from .repair_guard import CALL1_EMPTY_REASONING, COMPACT_RETRY_DIRECTIVE, RepairGuard
 from .form_projection import (
     MODE_B_TARGETS, binding_from_inventory, diagnostic_fields, disambiguate_case_collisions, expected_schema_version, form_guidance, preflight_form,
-    merge_repair_skeleton, prune_unknown_form_fields, canonicalize_scientific_literals, render_repair_feedback, target_schema,
+    homogenise_zero_balances, merge_repair_skeleton, prune_unknown_form_fields, canonicalize_scientific_literals, render_repair_feedback, target_schema,
 )
 from .sound_bounds import drop_unused_inputs, normalize_form, preflight_with_rewrite
 from ..schemas.llm_io import (
@@ -884,6 +884,9 @@ class OuterLLMAgent:
                 form = merge_repair_skeleton(previous_obj, form, diag["field"],
                                              tuple(getattr(problem, "symbols", ()) or ()),
                                              ("source_quote",) if compile_fidelity_error else ())
+            form, scaled = homogenise_zero_balances(form, binding_from_inventory(inventory).get("locked_constants") or {})
+            if scaled:
+                self._emit("TARGET_FORM_NORMALIZED", {"target": target_id, "repairs": scaled[:6]})
             form, problem = self._compile_form(form, target_id, inventory, constructive=constructive)
             previous_obj = dict(form)
             previous = json.dumps(form, ensure_ascii=True, separators=(",", ":"))[:3000]

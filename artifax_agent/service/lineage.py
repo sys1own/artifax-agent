@@ -183,6 +183,7 @@ def build_inherited_context(
 
             model_summary = {
                 "regime": task.physical_regime[:400],
+                "margin_point": design_hints,     # the stored front point the constraint margins were read at
                 "physics_profile": task.physics_profile,
                 "subsystems": list(task.required_subsystems),
                 "design_variables": [
@@ -213,6 +214,7 @@ def build_inherited_context(
                         "metric": c.metric_port,
                         "cmp": c.comparator,
                         "rhs": c.rhs_label(),
+                        "limit": None if c.is_symbolic else float(c.threshold),
                         "rhs_expr": c.rhs_expr,
                         "definition_expr": c.definition_expr,
                         "unit": c.unit_expr,

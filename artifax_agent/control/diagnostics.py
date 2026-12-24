@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
-__all__ = ["Diagnostic", "classify", "rank_diagnostics", "truncate_words", "inline_code", "enum_text", "prefix_code",
+__all__ = ["complete_sentences", "Diagnostic", "classify", "rank_diagnostics", "truncate_words", "inline_code", "enum_text", "prefix_code",
            "escape_markdown", "scrub_state_indices", "render_card", "MAX_ROOTS"]
 
 MAX_ROOTS = 3
@@ -75,6 +75,18 @@ def truncate_words(text: str, limit: int, ellipsis: str = "…") -> str:
         head = cut.rsplit(" ", 1)[0] if " " in cut else ""
         cut = head or cut
     return cut.rstrip(" ,;:-") + ellipsis
+
+
+def complete_sentences(text: str, limit: int) -> str:
+    """Clip to at most `limit` characters, ending on a sentence (or "; " clause) boundary when one is far enough in;
+    otherwise on a word boundary with an ellipsis. Never a clipped half-word."""
+    t = " ".join(str(text or "").split())
+    if len(t) <= limit:
+        return t
+    ends = [m.end() for m in re.finditer(r"[.!?;](?=\s)", t[:limit])]
+    if ends and ends[-1] > limit // 3:
+        return t[:ends[-1]].rstrip(";").rstrip(".") + "."
+    return truncate_words(t, limit)
 
 
 def inline_code(expression: str) -> str:

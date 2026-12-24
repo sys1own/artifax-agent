@@ -19,6 +19,8 @@ __all__ = [
     "active_ir",
     "status_doc",
     "audit_workspace",
+    "integrity_failures",
+    "state_integrity",
     "pareto_doc",
     "probe_build_dir",
     "probe_point",
@@ -180,6 +182,49 @@ def never_locked(ws: Path) -> bool:
         db.close()
 
 
+#: audit check name -> the integrity code reported when it fails
+STATE_INTEGRITY_CODES = {"fsm_state_0x16": "STATE_TAMPERED", "terminal_verdict_0x16": "VERDICT_TAMPERED",
+                         "pareto_front_0x16": "PARETO_TAMPERED"}
+
+
+def state_integrity(db: Any, row: Any, manifest: Mapping[str, Any]) -> tuple[dict[str, bool], bool]:
+    """Compare the run state, verdict and Pareto rows in SQLite with the sealed manifest.
+
+    Returns `(checks, pareto_sealed)`. The comparison applies once either side claims a terminal outcome: a run that has
+    not ended has legitimately moved past its last seal, and it claims nothing yet. A manifest written before the front
+    digest existed yields `pareto_sealed=False`: the rows stay readable, but nothing vouches for them."""
+    from ..control.fsm import TERMINAL_STATES
+    from ..storage.run_manifest import pareto_digest
+
+    checks: dict[str, bool] = {}
+    sealed = "pareto_digest" in manifest
+    claims = (row["fsm_state"], manifest.get("fsm_state"))
+    if row["terminal_verdict"] or manifest.get("terminal_verdict") or any(s in TERMINAL_STATES for s in claims):
+        checks["fsm_state_0x16"] = manifest.get("fsm_state") == row["fsm_state"]
+        checks["terminal_verdict_0x16"] = manifest.get("terminal_verdict") == row["terminal_verdict"] \
+            and (not row["terminal_verdict"] or row["terminal_verdict"] == row["fsm_state"])
+        if sealed:
+            checks["pareto_front_0x16"] = manifest["pareto_digest"] == pareto_digest(db, row["run_id"],
+                                                                                     manifest.get("active_model_digest"))
+    return checks, sealed
+
+
+def integrity_failures(ws: Path, db: Any, row: Any) -> list[str]:
+    """Cheap subset of the audit for status views: manifest seal, run state, verdict and Pareto rows. Names what fails."""
+    from ..storage.run_manifest import read_manifest, verify_manifest_seal
+
+    try:
+        man = read_manifest(Path(ws) / ART / "run_manifest.json")
+    except (OSError, ValueError):
+        return ["run_manifest_0x16"]
+    if man is None:     # a certified claim always has a manifest; an unfinished run may not have sealed one yet
+        return ["run_manifest_0x16"] if str(row["terminal_verdict"] or "").endswith("_CERTIFIED") else []
+    if not verify_manifest_seal(man):
+        return ["run_manifest_0x16"]
+    checks, _sealed = state_integrity(db, row, man)
+    return [k for k, ok in checks.items() if not ok]
+
+
 def audit_workspace(ws: Path) -> dict[str, Any]:
     """Recompute every seal and hash chain in the workspace; zero network, zero LLM."""
     from ..composition.system_ir import verify_system_ir_seal, verify_task_lock
@@ -256,6 +301,10 @@ def audit_workspace(ws: Path) -> dict[str, Any]:
         led = ledger_spend(ws / ART / LEDGER_NAME)
         checks["billing_ledger_matches_sqlite"] = abs(led["usd"] - sql_usd) <= 1e-9 + 1e-9 * abs(sql_usd)
         man = read_manifest(ws / ART / MANIFEST)
+        pareto_sealed = False
+        if man is not None:
+            state_checks, pareto_sealed = state_integrity(db, row, man)
+            checks.update(state_checks)
         checks["run_manifest_0x16"] = (
             man is not None
             and verify_manifest_seal(man)
@@ -304,6 +353,11 @@ def audit_workspace(ws: Path) -> dict[str, Any]:
             "run_id": rid,
             "verdict": row["terminal_verdict"],
             "passed": all(bool(v) for v in checks.values()),
+            "integrity_codes": [code for name, code in STATE_INTEGRITY_CODES.items() if checks.get(name) is False],
+            "pareto_front_sealed": pareto_sealed,
+            "warnings": [] if pareto_sealed or man is None else
+                        ["Pareto front is UNSEALED: this manifest predates the front digest, so the stored rows are "
+                         "readable but not verified"],
             "checks": checks,
             "vault_runs": len(vault_runs),
             "snapshots": len(snaps),
@@ -379,6 +433,7 @@ def pareto_doc(ws: Path) -> dict[str, Any]:
             "design_variables": dvs,
             "objectives": objs,
             "points": front,
+            "audit_failed": bool(integrity_failures(ws, db, row)),
             "epistemic_scope": (
                 ir.epistemic_scope
                 if ir is not None

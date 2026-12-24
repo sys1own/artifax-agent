@@ -306,6 +306,7 @@ class ProjectOut(StrictModel):
     pinned: bool = False
     archived: bool = False
     origin: str = "web"
+    audit_failed: bool = False     # the sealed manifest no longer matches the stored state: nothing shown is certified
 
 
 class SkippedDirOut(StrictModel):
@@ -425,6 +426,7 @@ class ParetoOut(StrictModel):
     objectives: list[ObjectiveView] = Field(default_factory=list)
     points: list[dict[str, Any]] = Field(default_factory=list)
     epistemic_scope: str = "STANDARD_PHYSICS"
+    audit_failed: bool = False
 
 
 class ChatEntryOut(StrictModel):

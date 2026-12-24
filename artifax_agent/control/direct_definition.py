@@ -17,11 +17,12 @@ import itertools
 import math
 import re
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from hypo_verify.ir.expr_ast import Binary, Expr, render_expr
+from hypo_verify.ir.units import UnitError, parse_unit
 
-from ..composition.rhs_expr import RhsError, eval_rhs_ast, parse_rhs, rhs_ast, rhs_symbols
+from ..composition.rhs_expr import RhsError, canonical_expr_key, eval_rhs_ast, parse_rhs, rhs_ast, rhs_symbols
 from .implicit_binding import _inline
 
 __all__ = ["build_definition_sweep_form", "definition_component_id", "definition_of"]
@@ -184,6 +185,48 @@ def may_read_as_metric(task: Any, output: str, port: str) -> bool:
     for text in texts:
         used |= set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text or ""))
     return output == port or output not in used
+
+
+def matching_pack_law(task: Any, symbol: str, laws: Iterable[Any]) -> tuple[Any, dict[str, tuple[float, float]]] | None:
+    """`(pack law, box)` when the lock's definition of `symbol` is canonically that sealed law over the same inputs.
+
+    The request restating a pack law must not sidestep its admission. Both sides are compared with every constant written as
+    its SI number, so only the same algebra with the same values matches; the locked box must lie inside the law's own."""
+    definition = _definitions(task).get(symbol)
+    if definition is None:
+        return None
+    constants = {n: _si_number(float(v[0]), str(v[1])) for n, v in task.global_constants.items()}
+    boxes = {d.name: (d.lo, d.hi, d.unit_expr) for d in task.design_variables}
+
+    def key(expr: str, values: Mapping[str, str]) -> str | None:
+        text = re.sub(r"[A-Za-z_][A-Za-z0-9_]*", lambda m: values.get(m.group(0), m.group(0)), expr)
+        try:
+            return canonical_expr_key(rhs_ast(text))
+        except RhsError:
+            return None
+
+    mine = key(definition[0], {n: v for n, v in constants.items() if v is not None})
+    for law in laws:
+        form = law.mode_b_target_form_template or {}
+        formula = next((f for f in form.get("formulas") or () if f.get("name") == symbol), None)
+        searched = {s.get("name"): s for s in form.get("searched") or ()}
+        if formula is None or mine is None or form.get("quantifier") != "forall_domain":
+            continue
+        values = {p["name"]: _si_number(float(p["value"]), str(p["unit"])) for p in form.get("parameters") or ()}
+        if any(v is None for v in values.values()) or key(str(formula.get("expr")), values) != mine:
+            continue
+        if not all(n in boxes and boxes[n][2] == s.get("unit") and float(s["low"]) <= boxes[n][0]
+                   and boxes[n][1] <= float(s["high"]) for n, s in searched.items()):
+            continue
+        return law, {n: (float(boxes[n][0]), float(boxes[n][1])) for n in searched}
+    return None
+
+
+def _si_number(value: float, unit: str) -> str | None:
+    try:
+        return f"{value * float(parse_unit(unit).scale):.12g}"
+    except (UnitError, ValueError, TypeError):
+        return None
 
 
 def definition_of(task: Any, symbol: str) -> tuple[str, str, str] | None:

@@ -14,7 +14,7 @@ from . import ART, DB_NAME, LEDGER_NAME
 from .assemble import assemble_fsm
 from .assumptions import assumed_of, lock_provenance, project_record, unspecified_named_parts, write_lock_provenance
 from .engine_preflight import run_engine_preflight
-from .lock import draft_to_task_spec, drop_redundant_definitions, sealed_names
+from .lock import check_single_task, draft_to_task_spec, drop_redundant_definitions, sealed_names
 from .lock_domain import check_domain_wellposedness, rename_reserved_symbols, repair_auxiliary_bounds
 from .locking import RunLock
 from .readonly import latest_run, open_db
@@ -61,10 +61,11 @@ def init_diag(ws: Path, db: Any, run_id: str, kind: str, payload: dict[str, Any]
 
 
 def verify_resume_integrity(ws: Path, db: Any, row: Any) -> None:
-    """Verify billing ledger chain, manifest seal, task lock binding, and dossier digest before resume."""
+    """Verify billing ledger chain, manifest seal, task lock binding, dossier digest, run state and front before resume."""
     from ..docs_writer.reporter import DOSSIER, MANIFEST
     from ..storage.billing_ledger import BillingLedger
     from ..storage.run_manifest import file_digest, read_manifest, verify_manifest_seal
+    from .readonly import STATE_INTEGRITY_CODES, state_integrity
 
     ws = Path(ws)
     ok, why = BillingLedger(ws / ART / LEDGER_NAME).verify_chain()
@@ -79,6 +80,13 @@ def verify_resume_integrity(ws: Path, db: Any, row: Any) -> None:
         raise IntegrityError("RUN_MANIFEST_TASK_MISMATCH", "the manifest binds a different TaskSpec lock")
     if man.get("dossier_digest") and man["dossier_digest"] != file_digest(ws / DOSSIER):
         raise IntegrityError("DOSSIER_EDITED_OUT_OF_BAND", "DESIGN_DOSSIER.md differs from its sealed digest")
+    checks, _sealed = state_integrity(db, row, man)
+    if row["fsm_state"] == "FINALIZE_DOSSIER" and not man.get("terminal_verdict") and row["terminal_verdict"] \
+            == json.loads(row["fsm_context_json"] or "{}").get("pending_verdict"):
+        checks = {}       # killed between recording the verdict and sealing it: resuming finalizes and seals
+    for name, ok in checks.items():
+        if not ok:
+            raise IntegrityError(STATE_INTEGRITY_CODES[name], "SQLite differs from the sealed run manifest")
 
 
 def merge_limits(existing_json: str, overrides: Mapping[str, Any]) -> tuple[BudgetLimits, bool]:
@@ -187,17 +195,28 @@ def _revise_lock(ws: Path, db: Any, run_id: str, agent: Any, goal: str, parent_s
         child = keep_parent_wording(parent, apply_delta(parent, delta, directive))
         return revision_guard(parent, child, directive) if revision_guard is not None else (child, [])
 
+    def _preflight(candidate: Any) -> Any:
+        return run_engine_preflight(candidate, directive, profile=profile, epistemic_scope=epistemic_scope,
+                                    shbt_pack_blake3=shbt_pack_digest, auto_repair=False, placeholders=False)
+
     def _check(delta: TaskSpecDelta) -> str | None:
         try:
-            child, _reverted = _child(delta)
+            child, reverted = _child(delta)
         except ConfigError as exc:
             return f"{exc.code}: {exc.message}"
         # the same preflight pipeline as a fresh lock (S0-S3, S5, S9, S10): operator allow-list, domain well-posedness and
         # numeric fidelity of the child against the revision directive (inherited constants are not "placeholders")
-        run = run_engine_preflight(child, directive, profile=profile, epistemic_scope=epistemic_scope,
-                                   shbt_pack_blake3=shbt_pack_digest, auto_repair=False, placeholders=False)
+        run = _preflight(child)
         if run.blocks:
             f = run.blocks[0]
+            if reverted and all(b.code == "LOCK_NUMERIC_FIDELITY" for b in run.blocks):
+                unguarded = keep_parent_wording(parent, apply_delta(parent, delta, directive))
+                if not any(b.code == "LOCK_NUMERIC_FIDELITY" for b in _preflight(unguarded).blocks):
+                    # the only number missing is one the scope guard put back: no retry of the model can change that
+                    raise ConfigError("REVISION_CHANGE_UNCLEAR",
+                                      "The follow-up did not clearly name the parent value to change, so nothing was "
+                                      "changed. Name the variable or limit, for example 'upper bound of <symbol>'. "
+                                      "Refused: " + "; ".join(reverted[:4]) + ".")
             return f.detail + (" Copy every number of the directive exactly." if f.code == "LOCK_NUMERIC_FIDELITY" else "")
         return None
 
@@ -361,6 +380,7 @@ def start_run(
                 def _validate_draft(d: Any) -> str | None:
                     # one pipeline for the lock and the Planner (engine_preflight S0-S10): unit/box/symbol closure, the zero-token
                     # operator allow-list, numeric + bound fidelity, placeholder constants and the closed-box well-posedness probe
+                    check_single_task(d)      # raised, not returned: a retry must not "fix" this by dropping a problem
                     run = run_engine_preflight(d, goal, profile=profile, epistemic_scope=epistemic_scope,
                                                shbt_pack_blake3=shbt_pack_digest, auto_repair=False)
                     if not run.blocks:
@@ -550,6 +570,9 @@ def resume_run(
                         ),
                     )
                 row = latest_run(db)
+                if reopen_checkpoint and (art / "run_manifest.json").is_file():
+                    # the sealed verdict was just retired: seal the reopened state before running
+                    refresh_documents(ws, db, row["run_id"])
             fsm, _, gov = assembler(
                 ws,
                 db,

@@ -194,7 +194,7 @@ def _from_equation(eq: Any, unknown: str, unit: str, dvs: dict[str, Any], consts
         return None
     lhs_t, rhs_t = _literal_exponents(lhs_t, consts), _literal_exponents(rhs_t, consts)
     try:
-        syms = rhs_symbols(lhs_t) | rhs_symbols(rhs_t)
+        syms = (rhs_symbols(lhs_t) | rhs_symbols(rhs_t)) - {"pi"}     # built in: the verifier grammar knows it
         lhs_ast, rhs_ast_ = rhs_ast(lhs_t), rhs_ast(rhs_t)
     except RhsError:
         return None
@@ -217,7 +217,7 @@ def _from_equation(eq: Any, unknown: str, unit: str, dvs: dict[str, Any], consts
         return None  # the scan needs a same-unit reference above which the unknown lives (e.g. an ambient temperature)
     ref = min(anchors)
     scale_name = next(n for n in anchor_names if consts[n][0] == ref)
-    base_env = {n: consts[n][0] for n in [*used_consts, *extra_param]}
+    base_env = {"pi": math.pi, **{n: consts[n][0] for n in [*used_consts, *extra_param]}}
     axes = [[dvs[n].lo, 0.5 * (dvs[n].lo + dvs[n].hi), dvs[n].hi] for n in used_dvs]
     designs = [dict(zip(used_dvs, c)) for c in itertools.islice(itertools.product(*axes), _MAX_PROBES)]
 

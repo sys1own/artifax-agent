@@ -10,6 +10,9 @@ from typing import Any, Callable, Mapping
 
 from hypo_verify.llm.errors import redact_secrets
 
+from ..governance.budget_governor import budget_stop_reason
+from ..control.diagnostics import complete_sentences
+from ..control.llm_agent import TranslationFailed
 from ..schemas.budget import BudgetLimits, ModelPricingRate
 from ..schemas.errors import ArtifaxError, ExitCode
 from ..schemas.falsum_envelope import BudgetExceededAbort
@@ -26,6 +29,8 @@ from .project_store import ALLOWED_INTENTS
 from .revision_scope import revision_guard, sealed_parent
 
 __all__ = ["run_job", "main"]
+
+_MESSAGE_CHARS = 600     # a whole sentence or two; the journal keeps the full detail
 
 
 def _append_journal(ws: Path, kind: str, payload: Mapping[str, Any]) -> None:
@@ -50,7 +55,21 @@ def _safe_audit(ws: Path) -> dict[str, Any] | None:
 def _mark_crashed(ws: Path, code: str, message: str) -> None:
     (ws / ART / "web").mkdir(parents=True, exist_ok=True)
     (ws / ART / "web" / "crashed.json").write_text(
-        json.dumps({"ts": utc_now(), "code": code, "message": message[:240]}, sort_keys=True), encoding="utf-8")
+        json.dumps({"ts": utc_now(), "code": code, "message": message[:_MESSAGE_CHARS]}, sort_keys=True), encoding="utf-8")
+
+
+def _failure_report(exc: Exception, *, unlocked: bool) -> tuple[str, str, str]:
+    """(code, plain user message, exit kind). A request that could not be locked, or a follow-up that was refused, is an
+    expected rejection, not a crash; the full detail goes to the journal."""
+    if isinstance(exc, TranslationFailed) and exc.step == "INIT_LOCK":
+        code, detail, kind = exc.code or "INIT_LOCK_REJECTED", exc.error, "rejected"
+    elif isinstance(exc, ArtifaxError):
+        code, detail = exc.code, exc.message
+        kind = "rejected" if unlocked and exc.exit_code == ExitCode.EXIT_CLI_OR_CONFIG_ERROR else "crashed"
+    else:
+        code, detail, kind = "WORKER_ERROR", f"{type(exc).__name__}: {exc}", "crashed"
+    lead = "No design run was started: the request could not be locked into a task. " if kind == "rejected" else ""
+    return code, complete_sentences(redact_secrets(f"{lead}{code}: {detail}"), _MESSAGE_CHARS), kind
 
 
 def _spent_usd(ws: Path) -> float:
@@ -196,7 +215,7 @@ def run_job(
         )
         return 0 if outcome.paused else int(outcome.exit_code)
     except BudgetExceededAbort as exc:
-        reason = "stopped by user (USER_STOP)" if exc.axis == "user_stop" else f"budget cap reached on axis {exc.axis}"
+        reason = "stopped by user (USER_STOP)" if exc.axis == "user_stop" else budget_stop_reason(exc.axis)
         unlocked = never_locked(ws)     # stopped during INIT_LOCK: no verdict and nothing to resume
         _append_journal(
             ws,
@@ -213,42 +232,26 @@ def run_job(
             },
         )
         return int(ExitCode.EXIT_BUDGET_EXHAUSTED)
-    except ArtifaxError as exc:
-        msg = redact_secrets(f"{exc.code}: {exc.message}")[:240]
-        _append_journal(ws, "WEB_ERROR", {"code": exc.code, "message": msg, "retryable": False})
-        _mark_crashed(ws, exc.code, msg)
-        _append_journal(
-            ws,
-            "WEB_RUN_ENDED",
-            {
-                "exit": "crashed",
-                "verdict": None,
-                "reason": msg,
-                "cycles": 0,
-                "spent_usd": _spent_usd(ws),
-                "audit": _safe_audit(ws),
-                "next": ["start"] if never_locked(ws) else ["resume", "iterate", "ask"],
-            },
-        )
-        return int(exc.exit_code)
     except Exception as exc:
-        msg = redact_secrets(f"{type(exc).__name__}: {exc}")[:240]
-        _append_journal(ws, "WEB_ERROR", {"code": "WORKER_ERROR", "message": msg, "retryable": True})
-        _mark_crashed(ws, "WORKER_ERROR", msg)
+        unlocked = never_locked(ws)
+        code, msg, kind = _failure_report(exc, unlocked=unlocked)
+        _append_journal(ws, "WEB_ERROR", {"code": code, "message": msg, "retryable": code == "WORKER_ERROR",
+                                          "detail": redact_secrets(f"{type(exc).__name__}: {exc}")[:4000]})
+        _mark_crashed(ws, code, msg)
         _append_journal(
             ws,
             "WEB_RUN_ENDED",
             {
-                "exit": "crashed",
+                "exit": kind,
                 "verdict": None,
                 "reason": msg,
                 "cycles": 0,
                 "spent_usd": _spent_usd(ws),
                 "audit": _safe_audit(ws),
-                "next": ["start"] if never_locked(ws) else ["resume", "iterate", "ask"],
+                "next": ["start"] if unlocked else ["resume", "iterate", "ask"],
             },
         )
-        return int(ExitCode.EXIT_CLI_OR_CONFIG_ERROR)
+        return int(exc.exit_code if isinstance(exc, ArtifaxError) else ExitCode.EXIT_CLI_OR_CONFIG_ERROR)
     finally:
         cancel_flag.clear()
 

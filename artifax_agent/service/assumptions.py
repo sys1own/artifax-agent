@@ -55,11 +55,12 @@ def _laws(spec: Any) -> list[tuple[str, str, str]]:
     for eq in getattr(spec, "governing_equations", ()) or ():
         lhs = eq.lhs_expr.strip()
         seen.add(lhs)
-        out.append((lhs, f"{lhs} = {eq.rhs_expr.strip()}", eq.equation_id))
+        if eq.rhs_expr.strip() != lhs:      # "x = x" states nothing, so it is nobody's law
+            out.append((lhs, f"{lhs} = {eq.rhs_expr.strip()}", eq.equation_id))
     for item in (*spec.objectives, *spec.constraints):
         expr = getattr(item, "definition_expr", None)
         metric = _short(item.metric_port)
-        if expr and metric not in seen:
+        if expr and metric not in seen and expr.strip() != metric:
             seen.add(metric)
             out.append((metric, f"{metric} = {expr}", ""))
     return out

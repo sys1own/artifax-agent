@@ -42,7 +42,8 @@ from .capability_preflight import divisor_floor_findings
 
 __all__ = ["binding_from_inventory", "pinned_parameter_diagnostic", "target_schema", "expected_schema_version", "form_guidance", "preflight_form", "FormPreflightError",
     "FormDiagnostic", "CancellingFormula", "DenominatorProbe", "probe_denominators", "MODE_B_TARGETS", "disambiguate_case_collisions",
-    "merge_repair_skeleton", "prune_unknown_form_fields", "sanitize_reserved_identifiers"]
+    "merge_repair_skeleton", "prune_unknown_form_fields", "sanitize_reserved_identifiers",
+    "homogenise_zero_balances"]
 
 MODE_B_TARGETS = tuple(t for t in TargetId.__args__ if t in FORM_BY_TARGET)  # type: ignore[attr-defined]
 
@@ -475,6 +476,53 @@ def _form_symbol_units(form: Any) -> dict[str, tuple[Any, Any]]:
                 continue
             out[name] = (u.dim, u.scale)
     return out
+
+
+def homogenise_zero_balances(form: Any, locked: Mapping[str, Sequence[Any]]) -> tuple[Any, list[str]]:
+    """Give a dimensionally consistent `0 = expr` balance the unknown's own unit, which the verifier requires.
+
+    A power balance solved for a temperature is multiplied by the positive constant `T_ref / Q_ref` built from locked
+    constants, which leaves every root unchanged. A balance whose terms do not share one dimension has no computable
+    dimension here and is left exactly as written, so it still fails closed."""
+    if not isinstance(form, dict) or form.get("schema_version") != "invar.form.fixed_point.v1":
+        return form, []
+    units = _form_symbol_units(form)
+    anchors: list[tuple[str, float, str, tuple[Any, ...]]] = []       # positive locked constants, usable as factors
+    for name, pair in sorted(locked.items()):
+        try:
+            value, unit = float(pair[0]), str(pair[1])
+            parsed = parse_unit(unit)
+        except Exception:  # noqa: BLE001 - an unreadable constant cannot anchor a scale
+            continue
+        units.setdefault(name, (parsed.dim, parsed.scale))
+        if value > 0.0 and math.isfinite(value):
+            anchors.append((name, value, unit, tuple(parsed.dim)))
+    unknowns = {u.get("name"): u for u in form.get("unknowns") or [] if isinstance(u, dict)}
+    out, notes = copy.deepcopy(form), []
+    for balance in out.get("balances") or []:
+        unknown = unknowns.get(balance.get("unknown")) if isinstance(balance, dict) else None
+        if unknown is None or balance.get("kind") != "zero_balance" or unknown.get("name") not in units:
+            continue
+        try:
+            have = tuple(rhs_dimension(rhs_ast(str(balance.get("expr") or "")), units)[0])
+        except Exception:  # noqa: BLE001 - mixed units or a construct this check does not know: leave it to the verifier
+            continue
+        want = tuple(units[unknown["name"]][0])
+        if have == want:
+            continue
+        top = next((a for a in anchors if a[3] == want), None)
+        bottom = next((a for a in anchors if a[3] == have), None)
+        if top is None or bottom is None:
+            continue
+        high = _finite(unknown.get("high"))
+        damp = "0.001 * " if high is not None and abs(high) > 100.0 else ""
+        balance["expr"] = f"{damp}({top[0]} / {bottom[0]}) * ({balance['expr']})"
+        declared = {p.get("name") for p in out.get("parameters") or [] if isinstance(p, dict)}
+        for name, value, unit, _dim in (top, bottom):
+            if name not in declared:
+                out.setdefault("parameters", []).append({"name": name, "unit": unit, "value": f"{value:.12g}"})
+        notes.append(f"balance of {unknown['name']} scaled by {top[0]}/{bottom[0]} to carry {unknown.get('unit')}")
+    return out, notes
 
 
 def _canonical_dimension(dim: Any) -> str:

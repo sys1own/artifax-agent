@@ -20,7 +20,7 @@ from ..schemas.errors import DESIGN_CERTIFIED_VERDICTS, INFEASIBILITY_VERDICTS, 
 from ..service import ART, DB_NAME, LOCK_NAME
 from ..service.lineage import verify_lineage
 from ..service.locking import is_pid_alive, read_lock_pid
-from ..service.readonly import latest_run, open_db
+from ..service.readonly import latest_run, open_db, integrity_failures
 from ..storage.state_db import utc_now
 from .assumptions import assumed_law_texts, assumptions_in_core
 from .schemas import (
@@ -69,6 +69,7 @@ RESERVED_IDS = frozenset(
 MAX_META_BYTES = 16 * 1024
 MAX_CHAT_BYTES = 5 * 1024 * 1024
 
+AUDIT_FAILED_LABEL = "Audit failed: stored results do not match the seals"
 STATUS_LABELS: dict[Status, str] = {
     "DRAFT": "Not started",
     "RUNNING": "Running",
@@ -390,6 +391,7 @@ class ProjectStore:
                     "FROM budget_reservations WHERE run_id=? AND status != 'CANCELLED'",
                     (row["run_id"],),
                 )
+                audit_failed = [] if is_running else integrity_failures(ws, db, row)
             finally:
                 db.close()
         except Exception:
@@ -433,6 +435,10 @@ class ProjectStore:
 
         if is_running or self._lock_pid_alive(ws):
             return "RUNNING", f"Running · cycle {cycle}", info
+        if audit_failed:     # edited rows or an edited verdict are never presented as certified
+            info["audit_failed"] = audit_failed
+            info["verdict"] = None
+            return "HALTED_INTEGRITY", AUDIT_FAILED_LABEL, info
         if row["task_lock_digest"] == "0" * 64 and (row["task_spec_json"] or "") == "{}":
             return "INIT_INTERRUPTED", STATUS_LABELS["INIT_INTERRUPTED"], info
         if fsm_state not in TERMINAL_STATES:
@@ -461,14 +467,16 @@ class ProjectStore:
             label = "Stopped by you"
         return st, label, info
 
-    def _cache_key(self, ws: Path, is_running: bool) -> tuple[int, int, int, int]:
+    def _cache_key(self, ws: Path, is_running: bool) -> tuple[int, ...]:
         db_p = ws / ART / DB_NAME
         wal_p = ws / ART / (DB_NAME + "-wal")
         meta_p = self.meta_path(ws)
         db_m = db_p.stat().st_mtime_ns if db_p.is_file() else 0
         wal_s = wal_p.stat().st_size if wal_p.is_file() else 0
         meta_m = meta_p.stat().st_mtime_ns if meta_p.is_file() else 0
-        return (db_m, wal_s, meta_m, 1 if is_running else 0)
+        man_p = ws / ART / "run_manifest.json"
+        man_m = man_p.stat().st_mtime_ns if man_p.is_file() else 0
+        return (db_m, wal_s, meta_m, man_m, 1 if is_running else 0)
 
     def summarize_project(
         self,
@@ -512,6 +520,7 @@ class ProjectStore:
             pinned=bool(meta.get("pinned", False)),
             archived=bool(meta.get("archived", False)),
             origin=str(meta.get("origin") or "web"),
+            audit_failed=bool(info.get("audit_failed")),
         )
         if not running:
             with self._cache_lock:

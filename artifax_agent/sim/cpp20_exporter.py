@@ -72,11 +72,11 @@ def emit_cpp20(ir: SystemModelIR) -> dict[str, str]:
                  "        while (in >> v) x.push_back(v);\n        if (x.size() != s.dv_names.size()) { std::cerr << \"bad point\\n\"; return 2; }\n"
                  "        std::cout << s.evaluate(x) << \"\\n\";\n    }\n    return 0;\n}\n")
     runtime = Path(__file__).with_name("cpp20_runtime.hpp").read_text(encoding="utf-8")
-    readme = ("artifax-agent C++20 simulator export\n\nBuild: c++ -std=c++20 -O2 -fno-fast-math simulator.cpp -o simulator\n"
-              "Run:   echo '<x1> <x2> ...' | ./simulator   (design variables in this order: "
+    readme = ("artifax-agent C++20 simulator export\n\nBuild:\n\n    c++ -std=c++20 -O2 -fno-fast-math simulator.cpp -o simulator\n\n"
+              "Run:\n\n    echo '<x1> <x2> ...' | ./simulator\n\n(design variables in this order: "
               + ", ".join(d["name"] for d in spec["design_vars"]) + ")\n"
               "Output: one canonical point-result JSON object per input line (status, design, objectives, constraints,\n"
               "slacks, thresholds, ports, violations, min_margin; out_of_bounds when outside the locked design box).\n\n"
               "Model digest: " + ir.model_blake3 + "\nThe certified simulator is the Rust crate; this export uses <cmath>.\n")
-    return {"simulator.cpp": "".join(parts), "artifax_runtime.hpp": runtime, "README.txt": readme,
+    return {"simulator.cpp": "".join(parts), "artifax_runtime.hpp": runtime, "README.md": readme,
             "system.json": json.dumps(spec, indent=1, sort_keys=True) + "\n"}

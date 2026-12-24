@@ -72,6 +72,7 @@ class PreflightRun:
     task: Any = None
     findings: list[Finding] = field(default_factory=list)
     shortened: dict[str, str] = field(default_factory=dict)     # identifiers abbreviated, old -> new
+    renamed: dict[str, str] = field(default_factory=dict)       # reserved identifiers renamed, old -> new
 
     @property
     def blocks(self) -> list[Finding]:
@@ -194,6 +195,7 @@ def run_engine_preflight(draft: Any, directive_text: str, contract: EngineContra
     findings: list[Finding] = []
     repaired: list[str] = []
     shortened: dict[str, str] = {}
+    renamed: dict[str, str] = {}
 
     def add(code: str, severity: str, stage: str, message: str, *, offenders: tuple[str, ...] = (), fix: AutoFix = "NONE",
             question: str | None = None, detail: str = "") -> None:
@@ -359,7 +361,7 @@ def run_engine_preflight(draft: Any, directive_text: str, contract: EngineContra
     report = PreflightReport(ok=not blocking, findings=tuple(findings), repaired=tuple(repaired),
                              task_spec_digest=getattr(task, "task_lock_blake3", None) if not blocking else None,
                              contract_digest=contract.contract_digest)
-    return PreflightRun(report=report, draft=draft, task=task, findings=findings, shortened=shortened)
+    return PreflightRun(report=report, draft=draft, task=task, findings=findings, shortened=shortened, renamed=renamed)
 
 
 def engine_preflight(draft: Any, directive_text: str, contract: EngineContract | None = None, **kw: Any) -> PreflightReport:

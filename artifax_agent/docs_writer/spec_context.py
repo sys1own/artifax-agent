@@ -17,6 +17,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..control.diagnostics import complete_sentences
 from ..schemas.system_ir import SlotRole
 from ..schemas.task_spec import TaskSpec
 from ..service import ART
@@ -224,10 +225,22 @@ def numeric_universe(packet: SpecEvidencePacket) -> list[float]:
 
 
 # ================================================================================================== helpers
+_BLOCKQUOTE_RE = re.compile(r"(?m)^[ \t]*(?:>(?!=)[ \t]*)+")
+_TAG_OPEN_RE = re.compile(r"<(?=[A-Za-z!/?])")
+
+
+def is_binding(margin: float, limit: float | None) -> bool:
+    """A constraint is binding when its margin is within 0.1 % of the limit (absolute floor 1e-6)."""
+    lim = abs(float(limit)) if limit is not None else 0.0
+    return bool(abs(float(margin)) <= max(1e-6, 1e-3 * lim))
+
+
 def _sanitize_text(text: str, limit: int) -> str:
     t = _FENCE_RE.sub(" ", text or "")
     t = _HOST_PATH_RE.sub("[path]", t)
-    t = re.sub(r"[#>*`|]+", " ", t)
+    t = _BLOCKQUOTE_RE.sub("", t)          # a line-leading ">" is Markdown; ">=" and "a > b" are physics
+    t = _TAG_OPEN_RE.sub("< ", t)          # "<script" / "</a" / "<!--" can no longer open an HTML element
+    t = re.sub(r"[#*`|]+", " ", t)
     t = _WS_RE.sub(" ", t).strip()
     try:
         from hypo_verify.llm.errors import redact_secrets
@@ -235,7 +248,15 @@ def _sanitize_text(text: str, limit: int) -> str:
         t = redact_secrets(t)
     except Exception:  # pragma: no cover - defensive; redaction is best effort here, the output gate re-scans
         pass
-    return t[:limit]
+    return complete_sentences(t, limit)      # never a clipped half-word
+
+
+def _directive_text(task: TaskSpec) -> str:
+    """The user's directive without the machine lineage header of a linked revision: the header names the PARENT's verdict,
+    which a writer must never mistake for this run's."""
+    from ..service.lineage import _HEADER_RE
+
+    return _HEADER_RE.sub("", getattr(task, "raw_goal_text", "") or "").strip()
 
 
 def _infix(node: Mapping[str, Any]) -> str:
@@ -440,8 +461,7 @@ def _analyse_baseline(
                 row["limit"] = float(limit)
             if margin is not None:
                 row["margin"] = float(margin)
-                lim = abs(float(limit)) if limit is not None else 0.0
-                row["binding"] = bool(abs(float(margin)) <= max(1e-6, 1e-3 * lim))
+                row["binding"] = is_binding(margin, limit)
             rows.append(row)
         return rows
 
@@ -598,10 +618,14 @@ def _kkt_marginals(task: TaskSpec, base: Mapping[str, Any], x0: Mapping[str, flo
         "objective": f_id, "constraint_limit_shadow_prices": [], "bound_marginals": []}
     for i, c in enumerate(act):
         out["constraint_limit_shadow_prices"].append({
-            "constraint": c["id"], "d_objective_d_limit": _r(-s_f * sign[c["id"]] * mu[i]),
+            "constraint": c["id"], "comparator": c.get("comparator"),
+            "d_objective_d_limit": _r(-s_f * sign[c["id"]] * mu[i]),       # derivative w.r.t. the limit VALUE
+            "objective_change_per_unit_loosening": _r(-s_f * mu[i]),       # raising a <= limit, lowering a >= one
             "objective_change_if_limit_loosened_1pct": _r(
                 -s_f * sign[c["id"]] * mu[i] * sign[c["id"]] * 0.01 * abs(float(c.get("limit") or 0.0))),
-            "meaning": "change of the optimal objective per unit loosening of the limit"})
+            "meaning": "objective_change_per_unit_loosening is the change of the optimal objective when the limit is "
+                       "loosened by one unit (a <= limit raised, a >= limit lowered); d_objective_d_limit is the "
+                       "derivative with respect to the limit value"})
     for n in pinned:
         d = d_obj(n)
         gs = [d_con(c["id"], n) for c in act]
@@ -731,7 +755,7 @@ def build_spec_evidence_packet(
     dv_src = ir.design_variables if ir is not None else task.design_variables
     consts = ir.global_constants if ir is not None else {k: (v[0], v[1]) for k, v in task.global_constants.items()}
     packet = SpecEvidencePacket(
-        task_id=task.task_id, goal_text=_sanitize_text(getattr(task, "raw_goal_text", "") or "", 700),
+        task_id=task.task_id, goal_text=_sanitize_text(_directive_text(task), 700),
         physical_regime=_sanitize_text(task.physical_regime, 300), verdict=verdict, verdict_class=verdict_class(verdict),
         termination_reason=_sanitize_text(reason, 240), physics_profile=task.physics_profile, epistemic_scope=eff_scope,
         is_conditional_shbt=(eff_scope == "CONDITIONAL_SHBT_MODEL"), cycles=cycles, total_spend_usd=round(spend, 6),

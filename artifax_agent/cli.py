@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+from .governance.budget_governor import budget_stop_reason
 from .schemas.budget import BudgetLimits, ModelPricingRate
 from .schemas.errors import ArtifaxError, ConfigError, ExitCode
 from .schemas.falsum_envelope import BudgetExceededAbort
@@ -526,7 +527,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _emit_error(exc.code, exc.message, int(exc.exit_code))
         return int(exc.exit_code)
     except BudgetExceededAbort as exc:  # only reachable before the FSM exists (INIT_LOCK); the FSM checkpoints itself
-        detail = f"budget cap reached on axis {exc.axis} before the TaskSpec was locked"
+        detail = f"{budget_stop_reason(exc.axis)} before the TaskSpec was locked"
         min_required = getattr(exc, "min_required_usd", None)
         if min_required is not None:
             detail += f"; min_required_usd={float(min_required):.6f}"

@@ -578,6 +578,25 @@
     f.scrollTop = f.scrollHeight;
   }
 
+  // Pass/fail summary of a point probe: every violated constraint is named with its value and limit.
+  function probeVerdict(sim) {
+    var cons = sim.constraints || [];
+    var failed = cons.filter(function (c) { return !c.passed; });
+    var head;
+    if (sim.incomplete_model) {
+      head = 'Constraints: not all could be evaluated' + (sim.incomplete_reason ? ' (' + sim.incomplete_reason + ')' : '') + '.';
+    } else if (!failed.length) {
+      return cons.length ? 'PASS: all ' + cons.length + ' constraints hold at this point.' : 'No constraints to check.';
+    } else {
+      head = 'FAIL: ' + failed.length + ' of ' + cons.length + ' constraints violated.';
+    }
+    return [head].concat(failed.map(function (c) {
+      var unit = c.unit && c.unit !== '1' ? ' ' + c.unit : '';
+      return '  violated ' + c.id + ': ' + c.metric + ' = ' + Number(Number(c.value).toPrecision(6)) + unit +
+        ', required ' + c.comparator + ' ' + c.rhs + unit;
+    })).join('\n');
+  }
+
   function addMessage(role, text, opts) {
     opts = opts || {};
     var div = document.createElement('div');
@@ -1262,8 +1281,8 @@
       rec.terminal = true;
       rec.pauseBtn.disabled = true;
       rec.stopBtn.disabled = true;
-      updateStepper(rec, 'finalize', d.status === 'crashed');
-      var verdictLabel = d.verdict || d.status || 'finished';
+      updateStepper(rec, 'finalize', d.status === 'crashed' || d.status === 'rejected');
+      var verdictLabel = d.verdict || (d.status === 'rejected' ? 'not started' : d.status) || 'finished';
       rec.title.textContent = 'RUN · ' + projectId + ' · ' + verdictLabel;
       if (d.tech_spec) rec.specBtn.hidden = false;
       if (/_CERTIFIED$/.test(verdictLabel)) {
@@ -1557,8 +1576,10 @@
     var answers = [];
     card.querySelectorAll('.clarify-question').forEach(function (qb) {
       var input = qb.querySelector('.clarify-input');
-      var selected = qb.querySelector('.answer-chip.selected');
-      var answer = ((input && input.value.trim()) || (selected ? selected.textContent.trim() : ''));
+      var selected = Array.prototype.map.call(qb.querySelectorAll('.answer-chip.selected'), function (chip) {
+        return chip.textContent.trim();
+      }).join('; ');
+      var answer = ((input && input.value.trim()) || selected).slice(0, 600);
       if (answer) {
         answers.push({
           id: qb.getAttribute('data-question-id') || '',
@@ -1800,6 +1821,7 @@
         if (q.suggested_answers && q.suggested_answers.length) {
           var chips = document.createElement('div');
           chips.className = 'q-chips';
+          var several = /select all|all that apply|choose (any|all)|one or more|pick any/i.test(q.question || '');
           q.suggested_answers.forEach(function (ans) {
             var b = document.createElement('button');
             b.type = 'button';
@@ -1807,10 +1829,16 @@
             b.textContent = ans;
             b.setAttribute('aria-pressed', 'false');
             b.addEventListener('click', function () {
-              chips.querySelectorAll('.answer-chip').forEach(function (other) {
-                other.classList.toggle('selected', other === b);
-                other.setAttribute('aria-pressed', other === b ? 'true' : 'false');
-              });
+              if (several) {
+                var on = !b.classList.contains('selected');
+                b.classList.toggle('selected', on);
+                b.setAttribute('aria-pressed', on ? 'true' : 'false');
+              } else {
+                chips.querySelectorAll('.answer-chip').forEach(function (other) {
+                  other.classList.toggle('selected', other === b);
+                  other.setAttribute('aria-pressed', other === b ? 'true' : 'false');
+                });
+              }
               input.value = '';
             });
             chips.appendChild(b);
@@ -2145,7 +2173,7 @@
           return k + '=' + sim.point[k] + ((sim.defaulted || []).indexOf(k) >= 0 ? ' (default: mid-range)' : '');
         });
         addMessage('system', 'Probe (' + sim.fidelity + ', 0 tokens): point ' + used.join(', ') +
-          ' · objectives=' + JSON.stringify(sim.objectives));
+          ' · objectives=' + JSON.stringify(sim.objectives) + '\n' + probeVerdict(sim));
       } else if (cmd === '/export') {
         var kind = (parts[1] || 'bundle').toLowerCase();
         if (kind === 'bundle') {
@@ -2540,6 +2568,13 @@
 
   function renderParetoTab(container, projectId, par) {
     container.innerHTML = '';
+    if (par.audit_failed) {
+      var bad = document.createElement('p');
+      bad.className = 'badge bad audit-failed';
+      bad.setAttribute('role', 'alert');
+      bad.textContent = 'Audit failed: these stored results do not match the sealed run. Do not use them.';
+      container.appendChild(bad);
+    }
     if (!par.has_model) {
       var m = document.createElement('p');
       m.className = 'muted-note';

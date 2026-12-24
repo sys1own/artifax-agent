@@ -110,7 +110,8 @@ inline bool lu_solve(Vec a, int n, Vec b, Vec& x, double* cond = nullptr) {
         if (best <= scale * 1e-10) return false;
         if (p != k) { for (int j = 0; j < n; ++j) std::swap(a[k * n + j], a[p * n + j]); std::swap(piv[k], piv[p]); std::swap(b[k], b[p]); }
         for (int i = k + 1; i < n; ++i) { double f = a[i * n + k] / a[k * n + k]; a[i * n + k] = f;
-            for (int j = k + 1; j < n; ++j) a[i * n + j] -= f * a[k * n + j]; b[i] -= f * b[k]; }
+            for (int j = k + 1; j < n; ++j) a[i * n + j] -= f * a[k * n + j];
+            b[i] -= f * b[k]; }
     }
     x.assign(n, 0.0);
     for (int i = n - 1; i >= 0; --i) { double s = b[i]; for (int j = i + 1; j < n; ++j) s -= a[i * n + j] * x[j]; x[i] = s / a[i * n + i]; }
@@ -153,7 +154,8 @@ inline Vec solve(const std::function<Vec(const Vec&)>& f, Vec x) {
         if (mk > 0) {
             Vec ata(mk * mk), atb(mk), gamma;
             for (int a = 0; a < mk; ++a) { for (int b = 0; b < mk; ++b) { double s = 0;
-                for (int i = 0; i < n; ++i) s += (gs[a + 1][i] - gs[a][i]) * (gs[b + 1][i] - gs[b][i]); ata[a * mk + b] = s; }
+                for (int i = 0; i < n; ++i) s += (gs[a + 1][i] - gs[a][i]) * (gs[b + 1][i] - gs[b][i]);
+                ata[a * mk + b] = s; }
                 ata[a * mk + a] *= 1 + 1e-10; double s = 0; for (int i = 0; i < n; ++i) s += (gs[a + 1][i] - gs[a][i]) * res[i]; atb[a] = s; }
             if (lu_solve(ata, mk, atb, gamma)) for (int i = 0; i < n; ++i) { double xa = x[i], fa = res[i];
                 for (int j = 0; j < mk; ++j) { xa -= gamma[j] * (xs[j + 1][i] - xs[j][i]); fa -= gamma[j] * (gs[j + 1][i] - gs[j][i]); }
@@ -167,9 +169,12 @@ inline Vec solve(const std::function<Vec(const Vec&)>& f, Vec x) {
 inline Vec rk4(const std::function<Vec(double, const Vec&)>& f, double t0, double t1, Vec y, int steps) {
     steps = std::max(steps, 1); const double h = (t1 - t0) / steps; const size_t n = y.size();
     for (int k = 0; k < steps; ++k) { double t = t0 + h * k; Vec k1 = f(t, y), tmp(n);
-        for (size_t i = 0; i < n; ++i) tmp[i] = y[i] + 0.5 * h * k1[i]; Vec k2 = f(t + 0.5 * h, tmp);
-        for (size_t i = 0; i < n; ++i) tmp[i] = y[i] + 0.5 * h * k2[i]; Vec k3 = f(t + 0.5 * h, tmp);
-        for (size_t i = 0; i < n; ++i) tmp[i] = y[i] + h * k3[i]; Vec k4 = f(t + h, tmp);
+        for (size_t i = 0; i < n; ++i) tmp[i] = y[i] + 0.5 * h * k1[i];
+        Vec k2 = f(t + 0.5 * h, tmp);
+        for (size_t i = 0; i < n; ++i) tmp[i] = y[i] + 0.5 * h * k2[i];
+        Vec k3 = f(t + 0.5 * h, tmp);
+        for (size_t i = 0; i < n; ++i) tmp[i] = y[i] + h * k3[i];
+        Vec k4 = f(t + h, tmp);
         for (size_t i = 0; i < n; ++i) y[i] += h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]);
         for (double v : y) if (!std::isfinite(v)) throw Fail{"NonFinite"}; }
     return y;
@@ -191,20 +196,24 @@ struct System {
         if (d.kind == Kind::Implicit) { Vec base = v, x0;
             for (auto& u : d.unknowns) x0.push_back(0.5 * (u.lo + u.hi));
             Vec sol = solve([&](const Vec& u) { Vec w = base, r(d.unknowns.size());
-                for (size_t k = 0; k < u.size(); ++k) w[d.unknowns[k].var] = u[k]; d.residual(w.data(), r.data()); return r; }, x0);
+                for (size_t k = 0; k < u.size(); ++k) w[d.unknowns[k].var] = u[k];
+                d.residual(w.data(), r.data()); return r; }, x0);
             for (size_t k = 0; k < sol.size(); ++k) v[d.unknowns[k].var] = sol[k]; }
         if (d.kind == Kind::Ode && !dae) { Vec base = v, y0; for (auto& s : d.states) y0.push_back(s.initial);
             Vec y = rk4([&](double t, const Vec& yy) { Vec w = base, r(d.states.size());
-                for (size_t k = 0; k < yy.size(); ++k) w[d.states[k].var] = yy[k]; if (d.time_var >= 0) w[d.time_var] = t;
+                for (size_t k = 0; k < yy.size(); ++k) w[d.states[k].var] = yy[k];
+                if (d.time_var >= 0) w[d.time_var] = t;
                 d.rates(w.data(), r.data()); return r; }, d.t_start, d.t_end, y0, d.steps);
-            for (size_t k = 0; k < y.size(); ++k) v[d.states[k].var] = y[k]; if (d.time_var >= 0) v[d.time_var] = d.t_end; }
+            for (size_t k = 0; k < y.size(); ++k) v[d.states[k].var] = y[k];
+            if (d.time_var >= 0) v[d.time_var] = d.t_end; }
         d.assign(v.data()); }
     void close(const Block& b, const std::map<std::string, double>& x, Vars& vars, bool dae) const {
         std::vector<const Wire*> torn;
         for (auto& w : wires) if (w.torn && std::find(b.ids.begin(), b.ids.end(), w.dst_c) != b.ids.end()) torn.push_back(&w);
         if (torn.empty()) { for (auto& id : b.ids) { bind(id, x, vars, false); eval(id, vars, dae); } return; }
         Vec y0; for (auto* w : torn) { double g = 1.0; for (auto& i : c(w->dst_c).inputs)
-            if (w->dst_p == i.name && std::isfinite(i.lo) && std::isfinite(i.hi)) g = 0.5 * (i.lo + i.hi); y0.push_back(g); }
+            if (w->dst_p == i.name && std::isfinite(i.lo) && std::isfinite(i.hi)) g = 0.5 * (i.lo + i.hi);
+        y0.push_back(g); }
         auto pass = [&](const Vec& y, Vars& vv) { for (size_t k = 0; k < torn.size(); ++k) vv[torn[k]->dst_c][c(torn[k]->dst_c).var(torn[k]->dst_p)] = y[k];
             for (auto& id : b.ids) { bind(id, x, vv, true); eval(id, vv, dae); }
             Vec g; for (auto* w : torn) g.push_back(src(*w, x, vv)); return g; };
