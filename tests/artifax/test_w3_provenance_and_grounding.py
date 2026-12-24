@@ -289,3 +289,19 @@ def test_a_number_inside_a_formula_is_not_a_value_the_user_gave_a_name() -> None
     text = "shell mass m = rho * (2 * pi * R * L + 2 * pi * R^2) * t, with rho = 2700 kg/m^3 and R in [0.05, 0.6] m"
     assert not _named_value(text, "L", 2.0) and not _named_value(text, "R", 2.0)
     assert _named_value(text, "rho", 2700.0) and _named_value(text, "R", 0.6) and _named_value(text, "R", 0.05)
+
+
+def test_an_expression_the_user_bounded_is_theirs_and_a_different_limit_is_not() -> None:
+    from types import SimpleNamespace
+
+    from artifax_agent.docs_writer.dossier import _users_own_expression
+
+    def task(threshold: float, comparator: str = ">="):
+        return SimpleNamespace(raw_goal_text="T_s <= 380 K and stiffness ratio t / R >= 0.025.", constraints=(
+            SimpleNamespace(metric_port="stiffness_ratio", comparator=comparator, threshold=threshold),))
+
+    assert _users_own_expression("stiffness_ratio", "(t_var / R)", task(0.025))
+    assert not _users_own_expression("stiffness_ratio", "(t_var / R)", task(0.03))
+    assert not _users_own_expression("stiffness_ratio", "(t_var / R)", task(0.025, "<="))
+    assert not _users_own_expression("stiffness_ratio", "(2 * t_var / R)", task(0.025))
+    assert not _users_own_expression("stiffness_ratio", "R", task(0.025))

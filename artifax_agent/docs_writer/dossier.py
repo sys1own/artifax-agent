@@ -123,6 +123,27 @@ def read_validity_notes(workspace: Path) -> list[str]:
 PROPOSED_LAWS_FILE = "proposed_laws.json"
 
 
+def _users_own_expression(symbol: str, rhs: str, task: Any) -> bool:
+    """The user wrote this expression as the left side of that very limit ("stiffness ratio t / R >= 0.025"), so the
+    law that names it is theirs even when the lock recorded no definition for the metric."""
+    while rhs.startswith("(") and rhs.endswith(")") and rhs[1:-1].find(")") >= rhs[1:-1].find("("):
+        rhs = rhs[1:-1].strip()
+    tokens = [re.sub(r"^(t|pi)_var\d*$", r"\1", x) for x in re.findall(r"[A-Za-z_]\w*|\d+(?:\.\d+)?|\S", rhs)]
+    if not set(tokens) & set("*/^+-"):
+        return False
+    written = r"\s*".join(map(re.escape, tokens))
+    goal = str(getattr(task, "raw_goal_text", "") or "").replace("≤", "<=").replace("≥", ">=")
+    for con in task.constraints:
+        if str(con.metric_port).rsplit(".", 1)[-1] != symbol or con.threshold is None:
+            continue
+        for m in re.finditer(rf"(?<![A-Za-z0-9_.]){written}\s*([<>])=?\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", goal):
+            before = goal[:m.start()].rstrip()[-1:]
+            if ((not before or before not in "*/^+-") and m.group(1) == con.comparator[0]
+                    and float(m.group(2)) == float(con.threshold)):
+                return True
+    return False
+
+
 def proposed_laws(task: Any, ir: Any, bound: Iterable[str]) -> list[dict[str, str]]:
     """The laws the model wrote while the run was working: a certified component that was not read off the lock or the
     sealed pack and that computes a quantity no locked law gives. Its certificate proves the arithmetic, not the physics."""
@@ -140,6 +161,8 @@ def proposed_laws(task: Any, ir: Any, bound: Iterable[str]) -> list[dict[str, st
                 continue
             body = eq.get("expr") or eq.get("rate")
             infix = _ast_to_infix(body) if body else ""
+            if infix and _users_own_expression(symbol, infix.strip(), task):
+                continue
             out.append({"symbol": symbol, "text": f"{symbol} = {infix}" if infix else symbol})
     return out
 
