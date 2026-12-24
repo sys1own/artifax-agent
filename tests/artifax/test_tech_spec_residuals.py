@@ -5,16 +5,18 @@ from types import SimpleNamespace
 
 import pytest
 
+from artifax_agent.control.form_projection import preflight_form
+from artifax_agent.control.implicit_binding import build_implicit_balance_form
 from artifax_agent.consistency.infeasibility import bounds_that_cannot_help, prove_infeasibility
 from artifax_agent.docs_writer.dossier import _certified_edge_notes
 from artifax_agent.docs_writer.spec_context import (SpecConstraint, SpecEvidencePacket, SpecVariable, _analyse_baseline,
                                                     _relaxation_partition)
 from artifax_agent.docs_writer.tech_spec import (_idle_bound_advice, _unverified_directions, _unverified_numbers,
                                                  render_fallback_body)
-from artifax_agent.schemas.llm_io import (ConstantDraft, ConstraintDraft, DesignVariableDraft, ObjectiveDraft,
-                                          TaskSpecDraft)
+from artifax_agent.schemas.llm_io import (ConstantDraft, ConstraintDraft, DesignVariableDraft, GoverningEquationDraft,
+                                          ObjectiveDraft, TaskSpecDraft)
 from artifax_agent.service.draft_lint import prose_number_conflicts
-from artifax_agent.service.lock import draft_to_task_spec
+from artifax_agent.service.lock import draft_to_task_spec, q7, quotient_unit
 
 _CONSTANTS = SimpleNamespace(global_constants=[SimpleNamespace(name=n, value=v, unit_expr=u) for n, v, u in (
     ("L", 1.0, "m"), ("h_out", 10.0, "W/(m^2*K)"), ("P", 2e6, "Pa"))])
@@ -163,3 +165,28 @@ def test_a_design_on_a_certified_edge_short_of_the_declared_bound_is_said_so() -
     assert len(notes) == 1 and "beta = 54" in notes[0] and "upper bound 100" in notes[0]
     assert _certified_edge_notes(ir, [{"design": {"beta": 20.0}}]) == []
     assert _certified_edge_notes(ir, [{"design": {"beta": 1.0}}]) == []        # the declared bound, not an inner edge
+
+
+@pytest.mark.parametrize("written,spelled", [("W m^-2 K^(-5/4)", "W/(m^2*K^(5/4))"), ("W m^-2 K^-4", "W/(m^2*K^4)"),
+                                             ("kg m^-3", "kg/m^3"), ("s^-1", "1/s"), ("W/(m^2*K)", "W/(m^2*K)"),
+                                             ("J/kg K^-1", "J/kg K^-1")])
+def test_units_are_locked_without_a_minus_sign_only_when_the_dimension_is_kept(written, spelled) -> None:
+    assert quotient_unit(written) == spelled and q7(spelled) == q7(written)
+
+
+def test_an_implicit_balance_binds_when_the_units_were_drafted_with_negative_exponents() -> None:
+    """Found live: `-2` inside a quoted unit read as a user figure the form had lost, so nothing could bind the balance."""
+    task = draft_to_task_spec(TaskSpecDraft(
+        task_id="plate_balance", physical_regime="static", required_subsystems=("core",),
+        design_variables=(DesignVariableDraft(name="A", unit_expr="m^2", lo=0.1, hi=0.5),),
+        objectives=(ObjectiveDraft(objective_id="o", metric_port="T_s", direction="MINIMIZE", unit_expr="K"),),
+        constraints=(ConstraintDraft(constraint_id="hot", description="hot", metric_port="T_s", comparator="<=",
+                                     threshold=600.0, unit_expr="K"),),
+        global_constants=tuple(ConstantDraft(name=n, value=v, unit_expr=u) for n, v, u in (
+            ("Q_in", 120.0, "W"), ("T_a", 300.0, "K"), ("h_c", 10.0, "W m^-2 K^(-5/4)"))),
+        governing_equations=(GoverningEquationDraft(equation_id="balance", description="balance", lhs_expr="Q_in",
+                                                    rhs_expr="h_c * A * (T_s - T_a)^(5/4)", unit_expr="W"),)),
+        "Q_in = 120 W, T_a = 300 K, h_c = 10 W/(m^2*K^(5/4)), Q_in = h_c * A * (T_s - T_a)^(5/4), A in [0.1, 0.5] m^2.")
+    assert task.global_constants["h_c"][1] == "W/(m^2*K^(5/4))"
+    built = build_implicit_balance_form(task, "T_s", "K")
+    assert built is not None and preflight_form(built[0], target_id="FIXED_POINT_STABILITY", deep=True) is None

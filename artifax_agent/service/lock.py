@@ -30,6 +30,47 @@ def q7(unit: str) -> Any:
     return normalize_q7(dim)
 
 
+_UNIT_FACTOR_RE = re.compile(r"([A-Za-z_°µμΩ]+)(?:\^\s*(\(?)\s*(-?\d+(?:/\d+)?)\s*\)?)?")
+
+
+def quotient_unit(unit: str) -> str:
+    """`W m^-2 K^(-5/4)` -> `W/(m^2*K^(5/4))`, the same dimension without a minus sign. The verifier's number-fidelity gate
+    reads the `-2` of a unit quoted in a claim as a figure of the user's that the form lost. Anything that is not a plain
+    product with a negative exponent, or would not keep its dimension, is returned as written."""
+    text = (unit or "").strip()
+    if "^-" not in text.replace(" ", "") and "^(-" not in text.replace(" ", ""):
+        return unit
+    factors = list(_UNIT_FACTOR_RE.finditer(text))
+    if "/" in _UNIT_FACTOR_RE.sub("", text) or re.sub(r"[\s*·]", "", _UNIT_FACTOR_RE.sub("", text)):
+        return unit
+
+    def power(symbol: str, exponent: str) -> str:
+        return symbol if exponent == "1" else f"{symbol}^({exponent})" if "/" in exponent else f"{symbol}^{exponent}"
+
+    up, down = [], []
+    for match in factors:
+        exponent = match.group(3) or "1"
+        (down if exponent.startswith("-") else up).append(power(match.group(1), exponent.lstrip("-")))
+    bottom = "*".join(down)
+    out = f"{'*'.join(up) or '1'}/{f'({bottom})' if len(down) > 1 else bottom}"
+    try:
+        return out if q7(out) == q7(text) else unit
+    except ConfigError:
+        return unit
+
+
+def _with_quotient_units(draft: Any) -> Any:
+    """The draft with every unit spelled by `quotient_unit`."""
+    changes: dict[str, Any] = {}
+    for field in ("global_constants", "design_variables", "governing_equations", "objectives", "constraints"):
+        items = tuple(getattr(draft, field, ()) or ())
+        spelled = tuple(x.model_copy(update={"unit_expr": quotient_unit(x.unit_expr)})
+                        if quotient_unit(x.unit_expr) != x.unit_expr else x for x in items)
+        if any(a is not b for a, b in zip(items, spelled)):
+            changes[field] = spelled
+    return draft.model_copy(update=changes) if changes else draft
+
+
 def validate_symbolic_constraints(task: Any) -> None:
     """Fail-closed lock-time check of every symbolic `rhs_expr`, `definition_expr`, and `governing_equations` entry."""
     from ..composition.rhs_expr import RhsError, validate_definitions_for_task, validate_rhs_for_task
@@ -772,7 +813,7 @@ def draft_to_task_spec(
     _check_symbol_length(draft, inherited_names)
     _check_constraint_direction_language(draft)
     _check_metric_definition_consistency(draft)
-    draft = pair_user_equalities(draft, goal_text)
+    draft = _with_quotient_units(pair_user_equalities(draft, goal_text))
     for dv in draft.design_variables:
         if not (math.isfinite(dv.lo) and math.isfinite(dv.hi) and dv.lo < dv.hi):
             raise ConfigError("TASK_DESIGN_BOX_INVALID", f"{dv.name}: [{dv.lo:g}, {dv.hi:g}] is not a range with finite "
