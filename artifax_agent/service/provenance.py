@@ -177,6 +177,10 @@ def _named_value(text: str, name: str, value: float) -> bool:
     """`name ... value` within a short span: the user tied this number to this identifier."""
     for m in re.finditer(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text):
         for n in re.finditer(rf"-?{_NUMBER}", text[m.end():m.end() + 60]):
+            # a number that is an operand of a formula (the 2 in `2 * pi * R * L + 2`) is not a value given to the name
+            before, after = text[:m.end() + n.start()].rstrip()[-1:], text[m.end() + n.end():].lstrip()[:1]
+            if (before and before in "+*/^") or (after and after in "*^"):
+                continue
             if _close(float(n.group(0)), value):
                 return True
     return False

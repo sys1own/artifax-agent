@@ -281,3 +281,11 @@ def test_a_true_statement_about_moving_a_limit_passes_without_naming_the_constra
     assert not _unverified_directions("A unit of loosening is a lowering of the 0.8 limit.", packet)
     assert _unverified_directions("A unit of loosening is a raising of the 0.8 limit.", packet)
     assert _unverified_directions("Lowering the load resistance relaxes the efficiency floor.", packet)
+
+
+def test_a_number_inside_a_formula_is_not_a_value_the_user_gave_a_name() -> None:
+    from artifax_agent.service.provenance import _named_value
+
+    text = "shell mass m = rho * (2 * pi * R * L + 2 * pi * R^2) * t, with rho = 2700 kg/m^3 and R in [0.05, 0.6] m"
+    assert not _named_value(text, "L", 2.0) and not _named_value(text, "R", 2.0)
+    assert _named_value(text, "rho", 2700.0) and _named_value(text, "R", 0.6) and _named_value(text, "R", 0.05)
