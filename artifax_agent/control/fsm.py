@@ -395,6 +395,8 @@ class ArtifaxFSM:
             return self._feasibility_assessment(ir, bns)
         det = self._try_deterministic_proposal(ir, bns)
         if det is not None:
+            if det.candidate_component_id.startswith(("def_", "implicit_", "pack_")):   # read off the lock or the pack
+                self.ctx.setdefault("bound_components", []).append(det.candidate_component_id)
             return self._stage_proposal(det)
         return "PROPOSE_HYPOTHESIS"
 

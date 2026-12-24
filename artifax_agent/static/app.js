@@ -2226,6 +2226,18 @@
     if (ev) ev.preventDefault();
     var rawText = $('directive').value;
     var text = stripProjectTag(rawText);
+
+    // A typed "@project:<id>" means that project, picked from the list or not: it is never dropped to start a new one.
+    var mention = /@project:([a-z0-9][a-z0-9_-]{1,63})/i.exec(rawText);
+    if (mention && state.taggedId !== mention[1].toLowerCase()) {
+      var named = mention[1].toLowerCase();
+      if (!findProject(named)) {
+        addMessage('error', 'No project called ' + named + '. Nothing was sent: type @project: and pick it from the list.');
+        return;
+      }
+      setTag(named);
+      $('directive').value = text;
+    }
     var eff = effectiveIntent();
 
     // Slash commands always escape any active clarification session so users are never trapped.

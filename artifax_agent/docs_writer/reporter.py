@@ -16,7 +16,8 @@ from ..schemas.task_spec import TaskSpec
 from ..storage.billing_ledger import BillingLedger
 from ..storage.run_manifest import build_manifest, file_digest, write_manifest, pareto_digest
 from ..storage.state_db import StateDB, utc_now
-from .dossier import DossierData, component_validity_notes, read_assumed_laws, read_assumed_values, read_validity_notes, render_dossier, write_dossier
+from .dossier import (PROPOSED_LAWS_FILE, DossierData, component_validity_notes, proposed_laws, read_assumed_laws, read_assumed_values,
+                      read_validity_notes, render_dossier, write_dossier)
 from .progress_log import append_cycle, render_cycle
 
 __all__ = ["DocsReporter", "refresh_documents", "PROGRESS_LOG", "DOSSIER", "MANIFEST"]
@@ -81,6 +82,9 @@ def refresh_documents(workspace: Path, db: StateDB, run_id: str, *, verdict: str
     if ir is not None and ir.epistemic_scope == "CONDITIONAL_SHBT_MODEL":
         eff_scope = "CONDITIONAL_SHBT_MODEL"
     eff_pack = ctx.get("shbt_pack_blake3") or task.shbt_pack_blake3 or (ir.shbt_pack_blake3 if ir else None)
+    if ir is not None:
+        rows = proposed_laws(task, ir, (*(ctx.get("bound_components") or ()), *(ctx.get("pack_components") or ())))
+        (art / PROPOSED_LAWS_FILE).write_text(json.dumps(rows, indent=1) + "\n", encoding="utf-8")
     assumed_laws, approved = read_assumed_laws(ws)
     data = DossierData(task=task, assumed_laws=assumed_laws, assumed_approved=approved, assumed_values=read_assumed_values(ws), validity_notes=read_validity_notes(ws) + component_validity_notes(ir), ir=ir, verdict=verdict, verdict_reason=reason, cycle_id=int(run["current_cycle"]),
                        front=front, supersessions=supersessions, refutations=RefutationLedger(db, run_id).entries(),

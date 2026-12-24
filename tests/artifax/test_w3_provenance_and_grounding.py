@@ -233,3 +233,18 @@ def test_locked_inputs_reach_the_writer_unrounded_and_a_rounded_one_is_refused()
     assert not _restates("299792000.0", 299792000.0, universe)      # claims ten digits and is wrong
     assert _restates("1731.13", 1731.13, universe)
     assert not _restates("1732.50", 1732.5, universe)               # 0.08 % off is not a restatement
+
+
+def test_a_law_written_during_the_run_is_disclosed_and_a_bound_one_is_not() -> None:
+    from types import SimpleNamespace
+
+    from artifax_agent.docs_writer.dossier import proposed_laws
+
+    def component(cid: str, target: str):
+        return SimpleNamespace(component_id=cid, equations=({"kind": "assign", "target": target, "expr": None},))
+
+    task = SimpleNamespace(governing_equations=(SimpleNamespace(lhs_expr="P"),),
+                           objectives=(SimpleNamespace(metric_port="m", definition_expr="rho*V"),), constraints=())
+    ir = SimpleNamespace(components=[component("def_t_over_r", "t_over_R"), component("power_model", "P"),
+                                     component("mass_model", "m"), component("temperature_guess", "T_s")])
+    assert [x["symbol"] for x in proposed_laws(task, ir, ["def_t_over_r"])] == ["T_s"]

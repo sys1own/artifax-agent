@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from hypo_verify.ir.units import UnitError, parse_unit
 
+from ..docs_writer.dossier import read_proposed_laws
 from ..consistency.pinned_params import is_pack_constant, is_universal_constant
 from ..extensions.shbt.loader import load_shbt_pack
 from ..schemas.llm_io import TaskSpecDraft
@@ -301,7 +302,10 @@ def _core(ws: Path) -> tuple[list[str], dict[str, Any], list[str]] | None:
 def assumed_law_texts(ws: Path) -> list[str]:
     """The governing laws of a project that the AI assumed."""
     record = project_record(ws) or {}
-    return [str(x.get("text", "")) for x in record.get("laws", ()) if x.get("source") == "assumed"]
+    locked = [x for x in record.get("laws", ()) if x.get("source") == "assumed"]
+    seen = {x.get("symbol") for x in record.get("laws", ())}
+    run = [x for x in read_proposed_laws(ws) if x["symbol"] not in seen]
+    return [str(x.get("text", "")) for x in (*locked, *run)]
 
 
 def assumptions_in_core(ws: Path) -> list[str]:

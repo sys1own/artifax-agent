@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Sequence, Iterable
 
 from ..schemas.system_ir import SlotRole, SystemModelIR
 from ..schemas.task_spec import TaskSpec
@@ -120,13 +120,47 @@ def read_validity_notes(workspace: Path) -> list[str]:
         return []
 
 
+PROPOSED_LAWS_FILE = "proposed_laws.json"
+
+
+def proposed_laws(task: Any, ir: Any, bound: Iterable[str]) -> list[dict[str, str]]:
+    """The laws the model wrote while the run was working: a certified component that was not read off the lock or the
+    sealed pack and that computes a quantity no locked law gives. Its certificate proves the arithmetic, not the physics."""
+    stated = {e.lhs_expr.strip() for e in getattr(task, "governing_equations", ()) or ()}
+    stated |= {str(x.metric_port).rsplit(".", 1)[-1] for x in (*task.objectives, *task.constraints)
+               if getattr(x, "definition_expr", None)}
+    known = set(bound)
+    out: list[dict[str, str]] = []
+    for c in getattr(ir, "components", None) or ():
+        if c.component_id in known:
+            continue
+        for eq in c.equations:
+            symbol = str(eq.get("target") or eq.get("unknown") or eq.get("state") or "")
+            if not symbol or symbol in stated or any(x["symbol"] == symbol for x in out):
+                continue
+            body = eq.get("expr") or eq.get("rate")
+            infix = _ast_to_infix(body) if body else ""
+            out.append({"symbol": symbol, "text": f"{symbol} = {infix}" if infix else symbol})
+    return out
+
+
+def read_proposed_laws(workspace: Path) -> list[dict[str, str]]:
+    try:
+        rows = json.loads((Path(workspace) / ".artifax" / PROPOSED_LAWS_FILE).read_text(encoding="utf-8"))
+        return [{"symbol": str(x["symbol"]), "text": str(x["text"])[:300]} for x in rows][:24]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 def read_assumed_laws(workspace: Path) -> tuple[list[str], bool]:
     """(symbols of the AI-assumed governing laws, whether the user approved them at launch) recorded for a workspace.
     Presentation metadata only."""
     record = _provenance_of(workspace) or {}
     try:
-        return ([str(x["symbol"]) for x in record.get("laws", ()) if x.get("source") == "assumed"],
-                bool(record.get("approved")))
+        locked = [str(x["symbol"]) for x in record.get("laws", ()) if x.get("source") == "assumed"]
+        judged = {str(x["symbol"]) for x in record.get("laws", ())}     # the lock-time record decides what it covers
+        run = [x["symbol"] for x in read_proposed_laws(workspace) if x["symbol"] not in judged]
+        return list(dict.fromkeys(locked + run)), bool(record.get("approved")) and not run
     except (KeyError, TypeError, AttributeError):
         return [], False
 
