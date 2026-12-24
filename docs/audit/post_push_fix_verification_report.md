@@ -1,6 +1,6 @@
 # Post-push fix verification report
 
-## Verdict: `OPERATIONAL` (provisional until the gates in section 1 finish)
+## Verdict: `OPERATIONAL`
 
 All seven `P1` items (`I-01` to `I-07`) and the critical `P2` items (`I-08` to `I-17`) from
 `post_push_comprehensive_audit.md` are fixed and were checked live on a non-editable release wheel. No `P0` was found.
@@ -13,9 +13,16 @@ none is `P0` or `P1`.
 
 ## 1. Offline gates (after temporary directories were removed)
 
-Run on `5c37095`. Finished: `cargo test --workspace --release` (101 passed), `node --check` (clean), `ruff` with
-`F821,PLW1514` (clean). Still running: the DAG, frozen-core, two-stage and web subset, the full `not live` suite and the
-frozen-core diff.
+Run on `5c37095`; later commits change only this report.
+
+| Gate | Result |
+| --- | --- |
+| `cargo test --workspace --release` | 101 passed |
+| `node --check artifax_agent/static/app.js` | clean |
+| `ruff check ... --select F821,PLW1514` | clean |
+| DAG, frozen-core, two-stage and web tests | 402 passed |
+| `pytest -m "not live"` with `PYTHONUTF8` unset | 2963 passed, 1 skipped |
+| diff of `hypo_verify/` and `tests/frozen_core_manifest.json` | empty |
 
 ## 2. Scorecard
 
