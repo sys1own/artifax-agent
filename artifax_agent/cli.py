@@ -36,6 +36,7 @@ from .service.lock import (
 from .service.locking import RunLock as _RunLock
 from .service.pricing import load_pricing as _load_pricing
 from .service.readonly import (
+    design_variable_name,
     active_ir as _active_ir,
     audit_workspace,
     emit_sim_files,
@@ -278,8 +279,7 @@ def cmd_simulate(args: argparse.Namespace) -> int:
     for raw_kv in args.point or ():
         for kv in (item.strip() for item in raw_kv.split(",") if item.strip()):
             k, _, v = kv.partition("=")
-            if k not in point:
-                raise ConfigError("UNKNOWN_DESIGN_VARIABLE", k)
+            k = design_variable_name(k, point)
             try:
                 point[k] = float(v)
             except ValueError as exc:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import re
 import os
 import tempfile
 import time
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any, Iterator, Literal, Mapping
 
 from ..schemas.errors import ArtifaxError, ConfigError
+from ..schemas.engine_contract import RESERVED_SYMBOLS
 from . import ART, DB_NAME, LEDGER_NAME
 
 __all__ = [
@@ -477,6 +479,18 @@ def probe_build_dir(ws: Path, model_blake3: str) -> Path:
     return base / key
 
 
+def design_variable_name(typed: str, known: Any) -> str:
+    """The locked name behind a typed one. A name the verifier reserves (`t`) is locked as `t_var`; the user still types
+    their own symbol. Anything else unknown is refused with the variables there are."""
+    if typed in known:
+        return typed
+    if typed in RESERVED_SYMBOLS:
+        renamed = [n for n in known if re.fullmatch(rf"{typed}_var\d*", n)]
+        if len(renamed) == 1:
+            return renamed[0]
+    raise ConfigError("UNKNOWN_DESIGN_VARIABLE", f"{typed} is not a design variable of this project. It has: {', '.join(known)}.")
+
+
 def probe_point(
     ws: Path,
     point: Mapping[str, float],
@@ -499,9 +513,8 @@ def probe_point(
     dv_by_name = {d.name: d for d in ir.design_variables}
     full_point = {d.name: 0.5 * (d.lo + d.hi) for d in ir.design_variables}
     out_of_bounds: list[str] = []
-    for k, v in point.items():
-        if k not in dv_by_name:
-            raise ConfigError("UNKNOWN_DESIGN_VARIABLE", k)
+    for typed, v in point.items():
+        k = design_variable_name(typed, dv_by_name)
         fv = float(v)
         dv = dv_by_name[k]
         if fv < dv.lo or fv > dv.hi:

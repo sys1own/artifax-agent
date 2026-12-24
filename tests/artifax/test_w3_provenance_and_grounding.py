@@ -259,3 +259,13 @@ def test_a_revision_keeps_the_users_unchanged_law_and_no_other() -> None:
                        {"symbol": "h", "text": "h = 5", "source": "assumed"},
                        {"symbol": "Q_in", "text": "Q_in = 2*A*(T_s - T_a)", "source": "assumed"}]}
     assert [x["source"] for x in _keep_inherited_laws(record, parent)["laws"]] == ["user", "assumed", "assumed"]
+
+
+def test_a_probe_takes_the_users_reserved_symbol_and_names_the_variables_otherwise() -> None:
+    from artifax_agent.schemas.errors import ConfigError
+    from artifax_agent.service.readonly import design_variable_name
+
+    known = ["R", "H", "t_var"]
+    assert [design_variable_name(k, known) for k in ("t", "t_var", "R")] == ["t_var", "t_var", "R"]
+    with pytest.raises(ConfigError, match="It has: R, H, t_var"):
+        design_variable_name("thickness", known)
