@@ -248,3 +248,14 @@ def test_a_law_written_during_the_run_is_disclosed_and_a_bound_one_is_not() -> N
     ir = SimpleNamespace(components=[component("def_t_over_r", "t_over_R"), component("power_model", "P"),
                                      component("mass_model", "m"), component("temperature_guess", "T_s")])
     assert [x["symbol"] for x in proposed_laws(task, ir, ["def_t_over_r"])] == ["T_s"]
+
+
+def test_a_revision_keeps_the_users_unchanged_law_and_no_other() -> None:
+    from artifax_agent.service.assumptions import _keep_inherited_laws
+
+    parent = {"laws": [{"symbol": "Q_in", "text": "Q_in = A*(T_s - T_a)", "source": "user"},
+                       {"symbol": "h", "text": "h = 5", "source": "assumed"}]}
+    record = {"laws": [{"symbol": "Q_in", "text": "Q_in = A * (T_s - T_a)", "source": "assumed"},
+                       {"symbol": "h", "text": "h = 5", "source": "assumed"},
+                       {"symbol": "Q_in", "text": "Q_in = 2*A*(T_s - T_a)", "source": "assumed"}]}
+    assert [x["source"] for x in _keep_inherited_laws(record, parent)["laws"]] == ["user", "assumed", "assumed"]

@@ -214,6 +214,19 @@ def _as_parent(record: Mapping[str, Any]) -> dict[str, Any]:
             "constraints": record.get("constraints", ()), "governing_equations": laws, "assumed": assumed_of(record)}
 
 
+def _keep_inherited_laws(record: dict[str, Any], parent: Mapping[str, Any] | None) -> dict[str, Any]:
+    """A law the parent records as the user's stays the user's when a revision carries it over unchanged; the follow-up
+    text does not repeat it. Any change to it leaves it judged by the revision's own words."""
+    def written(law: Mapping[str, Any]) -> tuple[str, str]:
+        return str(law.get("symbol")), str(law.get("text", "")).replace(" ", "")
+
+    mine = {written(x) for x in (parent or {}).get("laws", ()) if x.get("source") == "user"}
+    for law in record.get("laws", ()):
+        if written(law) in mine:
+            law["source"] = "user"
+    return record
+
+
 def lock_provenance(ws: Path, task: TaskSpec, user_text: str, *, pack: bool = False) -> dict[str, Any] | None:
     """The record of a task about to be sealed from `user_text`, or None when a record is already there (the planner's) or
     nothing can be said (no user words, or a revision of an unrecorded parent)."""
@@ -228,7 +241,8 @@ def lock_provenance(ws: Path, task: TaskSpec, user_text: str, *, pack: bool = Fa
     try:
         draft = task_to_draft(task)
         parent = _as_parent(inherited) if inherited is not None else None
-        return provenance_record(draft, classify_provenance(draft, user_text, parent), user_text, pack=pack)
+        record = provenance_record(draft, classify_provenance(draft, user_text, parent), user_text, pack=pack)
+        return _keep_inherited_laws(record, inherited)
     except Exception:  # noqa: BLE001 - an unclassifiable draft is reported as unrecorded, never as the user's
         return None
 
