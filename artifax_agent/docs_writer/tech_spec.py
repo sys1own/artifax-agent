@@ -440,8 +440,9 @@ def _uncertified_called_certified(body: str, packet: SpecEvidencePacket) -> str 
     """A sentence that calls a relation certified when no vault receipt stands behind it."""
     receipted = [c for c in packet.components if c.vault_run_id]
     produced = {str(o.get("name")) for c in receipted for o in c.outputs}
+    bound = {c.id for c in receipted}
     unreceipted = [str(e.get("id")) for e in packet.governing_equations
-                   if e.get("equation", "").split("=", 1)[0].strip() not in produced]
+                   if e.get("certified_by") not in bound and e.get("equation", "").split("=", 1)[0].strip() not in produced]
     for s in _sentences(body):
         if s.lstrip().startswith("#") or _NEGATION_RE.search(s):
             continue

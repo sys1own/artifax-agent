@@ -272,6 +272,23 @@ def _relaxation_partition(ir: Any, task: TaskSpec, mus: Sequence[str]) -> dict[s
             "bounds_not_a_cause": list(idle)}
 
 
+def _certified_equations(ws: Path, ir: Any) -> dict[str, str]:
+    """`equation_id -> component_id` for each locked balance a component's own vault blueprint says it certifies (the
+    model-free binder titles it so). Such an equation has a receipt although no output carries its left-hand symbol."""
+    found: dict[str, str] = {}
+    for c in (ir.components if ir is not None else ()):
+        for root in (".hypo/research_vault", "research_vault"):
+            path = ws / ".artifax" / "falsum" / root / c.provenance.vault_run_id / "blueprint.json"
+            try:
+                title = str(json.loads(path.read_text(encoding="utf-8")).get("title") or "")
+            except (OSError, ValueError, AttributeError):
+                continue
+            match = re.fullmatch(r"Locked balance (\S+) determines (\S+)", title)
+            if match and match.group(2) in {p.name for p in c.ports_with_role(SlotRole.OUTPUT_PORT)}:
+                found[match.group(1)] = c.component_id
+    return found
+
+
 def _directive_text(task: TaskSpec) -> str:
     """The user's directive without the machine lineage header of a linked revision: the header names the PARENT's verdict,
     which a writer must never mistake for this run's."""
@@ -807,6 +824,10 @@ def build_spec_evidence_packet(
         packet.optimality = "best certified design is within the locked optimality gap of the Falsum-certified bound"
 
     # ---- active SystemModelIR graph ------------------------------------------------------------------------------
+    certified = _certified_equations(ws, ir)
+    for equation in packet.governing_equations:
+        if equation["id"] in certified:
+            equation["certified_by"] = certified[equation["id"]]
     if ir is not None:
         for c in ir.components:
             packet.components.append(SpecComponent(

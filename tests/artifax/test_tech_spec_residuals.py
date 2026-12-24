@@ -9,9 +9,9 @@ from artifax_agent.control.form_projection import preflight_form
 from artifax_agent.control.implicit_binding import build_implicit_balance_form
 from artifax_agent.consistency.infeasibility import bounds_that_cannot_help, prove_infeasibility
 from artifax_agent.docs_writer.dossier import _certified_edge_notes
-from artifax_agent.docs_writer.spec_context import (SpecConstraint, SpecEvidencePacket, SpecVariable, _analyse_baseline,
+from artifax_agent.docs_writer.spec_context import (SpecComponent, SpecConstraint, SpecEvidencePacket, SpecVariable, _analyse_baseline,
                                                     _relaxation_partition)
-from artifax_agent.docs_writer.tech_spec import (_idle_bound_advice, _unverified_directions, _unverified_numbers,
+from artifax_agent.docs_writer.tech_spec import (_idle_bound_advice, _uncertified_called_certified, _unverified_directions, _unverified_numbers,
                                                  render_fallback_body)
 from artifax_agent.schemas.llm_io import (ConstantDraft, ConstraintDraft, DesignVariableDraft, GoverningEquationDraft,
                                           ObjectiveDraft, TaskSpecDraft)
@@ -190,3 +190,18 @@ def test_an_implicit_balance_binds_when_the_units_were_drafted_with_negative_exp
     assert task.global_constants["h_c"][1] == "W/(m^2*K^(5/4))"
     built = build_implicit_balance_form(task, "T_s", "K")
     assert built is not None and preflight_form(built[0], target_id="FIXED_POINT_STABILITY", deep=True) is None
+
+
+def test_an_implicit_balance_counts_as_receipted_only_through_its_own_component() -> None:
+    """Found live: the balance's component was certified, but no output is named like its left-hand side."""
+    component = SpecComponent(id="implicit_t_s", subsystem="core", tier=1, kind="FIXED_POINT", vault_run_id="nl_1",
+                              manifest_blake3_16="ab", outputs=[{"name": "T_s", "unit": "K"}])
+    text = "The certified components include the heat balance (`steady_heat_balance`)."
+
+    def packet(**equation):
+        return SpecEvidencePacket(task_id="t_case", components=[component], governing_equations=[
+            {"id": "steady_heat_balance", "equation": "Q_in = h * (T_s - T_a)", "unit": "W", **equation}])
+
+    assert _uncertified_called_certified(text, packet(certified_by="implicit_t_s")) is None
+    assert _uncertified_called_certified(text, packet()) is not None
+    assert _uncertified_called_certified(text, packet(certified_by="some_other_component")) is not None
