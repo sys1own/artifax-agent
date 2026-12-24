@@ -1,12 +1,12 @@
-# Initial test sequence: hardening sprint gap report
+# Initial test sequence: hardening sprint fix verification report
 
 ## 1. Decision
 
-**Held, pending the owner's go-ahead: nothing was pushed to `main`.** The work is on `claude/nice-noether-rwzj0j`
-(draft PR #10).
+**`PASS_OPERATIONAL`, with the known limits in sections 2 and 3. Pushed to `main` on the owner's instruction.**
 
-The sprint first held because `T4A` (open-ended battery auto-fill) certified only 1 of 3 live draws. After the
-optimiser fix in section 2, 3 of 3 fresh draws certified. Section 2 says what that does and does not show.
+The `P0` and each cited `P1` defect have a fix with offline tests. The sprint first held because `T4A` (open-ended
+battery auto-fill) certified only 1 of 3 live draws. After the optimiser fix in section 2, 3 of 3 fresh draws
+certified. Section 2 says what that does and does not show.
 
 | Item | Value |
 |---|---|
@@ -15,7 +15,7 @@ optimiser fix in section 2, 3 of 3 fresh draws certified. Section 2 says what th
 | Live spend | **$1.5171** of $2.00 ($1.3112 in the sprint, $0.2059 in the follow-up; engine plus planner) |
 | New tests | 96 Python cases in 6 new files, 1 Rust test |
 
-## 2. The `T4A` blocker
+## 2. The `T4A` result
 
 ### What failed
 
@@ -58,7 +58,7 @@ them, with identical anchor values. Draw 3's workspace was deleted before this f
 confirmed. One of today's draws was also a very thin model (energy proportional to mass, with AI-assumed bounds that
 allow a 29-tonne pack): certification covers the model the AI assumed, not its realism.
 
-## 3. Other gaps (none is a `P0`)
+## 3. Known limits (none is a `P0`)
 
 | Gap | Evidence | Next step |
 |---|---|---|
