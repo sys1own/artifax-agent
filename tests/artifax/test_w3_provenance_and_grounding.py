@@ -269,3 +269,15 @@ def test_a_probe_takes_the_users_reserved_symbol_and_names_the_variables_otherwi
     assert [design_variable_name(k, known) for k in ("t", "t_var", "R")] == ["t_var", "t_var", "R"]
     with pytest.raises(ConfigError, match="It has: R, H, t_var"):
         design_variable_name("thickness", known)
+
+
+def test_a_true_statement_about_moving_a_limit_passes_without_naming_the_constraint() -> None:
+    from types import SimpleNamespace
+
+    from artifax_agent.docs_writer.tech_spec import _unverified_directions
+
+    packet = SimpleNamespace(sensitivities={}, design_variables=[], baseline={"constraints": [{"id": "eff", "binding": True}]},
+                             constraints=[SimpleNamespace(id="eff", metric="eta", comparator=">=")])
+    assert not _unverified_directions("A unit of loosening is a lowering of the 0.8 limit.", packet)
+    assert _unverified_directions("A unit of loosening is a raising of the 0.8 limit.", packet)
+    assert _unverified_directions("Lowering the load resistance relaxes the efficiency floor.", packet)

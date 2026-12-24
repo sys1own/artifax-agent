@@ -328,6 +328,10 @@ _UP_RE = re.compile(r"(?i)\b(?:rais\w+|increas\w+|enlarg\w+|larger|higher|bigger
 _DOWN_RE = re.compile(r"(?i)\b(?:lower(?:s|ed|ing)?|decreas\w+|reduc\w+|smaller|thinner|shrink\w*)\b")
 _RELAXES_RE = re.compile(r"(?i)\b(?:relax\w*|loosen\w*|slacken\w*|eas(?:es|ed|ing)|releas\w+|frees?|freeing)\b")
 _TIGHTENS_RE = re.compile(r"(?i)\btighten\w*\b")
+_LIMIT_WORD_RE = re.compile(r"(?i)\b(?:limit|threshold|cap|floor)\b")
+# the direction word governs the limit itself ("a lowering of the 0.8 limit"), not some other quantity in the sentence
+_LIMIT_MOVED_RE = re.compile(r"(?i)\b(?:rais\w+|increas\w+|lower(?:s|ed|ing)?|decreas\w+|reduc\w+)\s+(?:of\s+)?(?:the\s+|this\s+|that\s+|its\s+)?"
+                             r"(?:[^\s;,]+\s+){0,2}(?:limit|threshold|cap|floor)\b")
 _BOUND_EFFECT_RE = re.compile(r"(?i)\b(lower|upper)\b[^.;]{0,40}\bbound\b")
 
 
@@ -363,10 +367,13 @@ def _unverified_directions(body: str, packet: SpecEvidencePacket) -> list[str]:
         if not change or not effect:
             continue
         cons = [c for c in packet.constraints if named(c.id) or named(c.metric)]
-        if not variables and len(cons) == 1 and re.search(r"(?i)\b(?:limit|threshold|cap|floor)\b", plain):
-            if change * (1 if cons[0].comparator.startswith("<") else -1) != effect:
-                out.append(sentence.strip()[:160])
-            continue
+        if not variables and _LIMIT_WORD_RE.search(plain):
+            # a claim about moving a limit: it must hold for every constraint it can be about
+            about = cons or ([c for c in packet.constraints if c.id in binding] if _LIMIT_MOVED_RE.search(plain) else [])
+            if about:
+                if any(change * (1 if c.comparator.startswith("<") else -1) != effect for c in about):
+                    out.append(sentence.strip()[:160])
+                continue
         if len(variables) == 1 and not cons:
             cons = [c for c in packet.constraints
                     if c.id in binding and (grads.get(c.id) or {}).get(variables[0])]
