@@ -16,11 +16,12 @@ from hypo_verify.llm.errors import redact_secrets
 
 from ..control.fsm import TERMINAL_STATES
 from ..docs_writer.dossier import read_assumed_values
+from ..schemas.engine_contract import with_user_symbols
 from ..schemas.errors import DESIGN_CERTIFIED_VERDICTS, INFEASIBILITY_VERDICTS, ArtifaxError, ConfigError
 from ..service import ART, DB_NAME, LOCK_NAME
 from ..service.lineage import verify_lineage
 from ..service.locking import is_pid_alive, read_lock_pid
-from ..service.readonly import latest_run, open_db, integrity_failures
+from ..service.readonly import latest_run, open_db, integrity_failures, stated_goal
 from ..storage.state_db import utc_now
 from .assumptions import assumed_law_texts, assumptions_in_core
 from .schemas import (
@@ -693,6 +694,11 @@ class ProjectStore:
                 detail=lv.detail,
             )
 
+        goal = stated_goal(ws)
+
+        def shown(lines: list[str]) -> list[str]:
+            return [with_user_symbols(x, goal) for x in lines]
+
         return ProjectDetailOut(
             **summary.model_dump(),
             task_id=info.get("task_id"),
@@ -702,10 +708,11 @@ class ProjectStore:
             allowed_intents=list(ALLOWED_INTENTS.get(status, [])),
             export=ExportAvailability(bundle=bundle_ok, sim=sim_status),
             lineage=lineage_view,
-            assumed_in_core=(assumptions_in_core(ws)
+            assumed_in_core=(shown(assumptions_in_core(ws))
                              if not running and verdict in INFEASIBILITY_VERDICTS else []),
-            assumed_laws=(assumed_law_texts(ws)[:24] if not running and verdict in DESIGN_CERTIFIED_VERDICTS else []),
-            assumed_values=read_assumed_values(ws)[:40] if not running and verdict else [],
+            assumed_laws=(shown(assumed_law_texts(ws)[:24])
+                          if not running and verdict in DESIGN_CERTIFIED_VERDICTS else []),
+            assumed_values=shown(read_assumed_values(ws)[:40]) if not running and verdict else [],
         )
 
     def patch_project(

@@ -83,6 +83,8 @@ def seed_workspace(
     with_ir: bool = True,
     with_katex_dossier: bool = False,
     epistemic_scope: str = "STANDARD_PHYSICS",
+    first: str = "d_1",
+    goal: str = "Design a two-layer cryogenic insulation wall.",
 ) -> Path:
     """Create a real sealed Artifax workspace on disk that passes `audit_workspace` with zero LLM calls."""
     from artifax_agent.schemas.system_ir import CONSTRAINT, DESIGN_VAR, GLOBAL_CONST, OBJECTIVE
@@ -94,9 +96,12 @@ def seed_workspace(
     db = StateDB(art / DB_NAME, read_only=False)
     try:
         draft = sample_task_draft()
+        if first != "d_1":                  # the name the lock gave the first design variable
+            head, *rest = draft.design_variables
+            draft = draft.model_copy(update={"design_variables": (head.model_copy(update={"name": first}), *rest)})
         task = draft_to_task_spec(
             draft,
-            "Design a two-layer cryogenic insulation wall.",
+            goal,
             physics_profile="SHBT_EXTENDED" if epistemic_scope == "CONDITIONAL_SHBT_MODEL" else "STANDARD",
             epistemic_scope=epistemic_scope,
         )
@@ -135,11 +140,11 @@ def seed_workspace(
 
             c1 = comp(
                 "thermal_conduction",
-                inputs={"d_1": (0.01, 0.15), "d_2": (0.01, 0.15)},
-                outputs={"q_flux": "dT / (d_1 / k_1 + d_2 / k_2)", "d_tot": "d_1 + d_2"},
+                inputs={first: (0.01, 0.15), "d_2": (0.01, 0.15)},
+                outputs={"q_flux": f"dT / ({first} / k_1 + d_2 / k_2)", "d_tot": f"{first} + d_2"},
                 consts={"k_1": 0.03, "k_2": 0.08, "dT": 223.0},
                 units={
-                    "d_1": ("m", q7("m")),
+                    first: ("m", q7("m")),
                     "d_2": ("m", q7("m")),
                     "d_tot": ("m", q7("m")),
                     "q_flux": ("W/m^2", q7("W/m^2")),
@@ -152,7 +157,7 @@ def seed_workspace(
                 task,
                 [c1],
                 [
-                    wire(DESIGN_VAR, "d_1", "thermal_conduction", "d_1"),
+                    wire(DESIGN_VAR, first, "thermal_conduction", first),
                     wire(DESIGN_VAR, "d_2", "thermal_conduction", "d_2"),
                     wire("thermal_conduction", "q_flux", OBJECTIVE, "min_q"),
                     wire("thermal_conduction", "d_tot", OBJECTIVE, "min_d"),
@@ -169,7 +174,7 @@ def seed_workspace(
                         run_id,
                         ir.model_blake3,
                         0,
-                        json.dumps({"d_1": 0.08, "d_2": 0.08}),
+                        json.dumps({first: 0.08, "d_2": 0.08}),
                         json.dumps({"min_q": 60.0, "min_d": 0.16}),
                         json.dumps({"c_flux": 90.0}),
                         0.25,

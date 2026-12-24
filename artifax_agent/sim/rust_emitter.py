@@ -89,20 +89,30 @@ def emit_layout(lay: ComponentLayout, note: str) -> str:
                          for n, i, lo, hi in lay.unknowns)
     states = ", ".join(f"StateDecl {{ name: {json.dumps(n)}, var: {i}, initial: {_f(x0)} }}" for n, i, x0 in lay.states)
     time_var = f"Some({lay.time_var})" if lay.time_var is not None else "None"
-    return f"""{_HEADER}// {note}
-#![allow(unused_imports, unused_variables, clippy::all)]
-use artifax_sim_runtime::math_ops as m;
-use artifax_sim_runtime::system::{{ComponentDef, InputDecl, Kind, StateDecl, UnknownDecl}};
+    # import and name only what the kernel uses, so the exported crate builds without a single compiler warning
+    used = ["ComponentDef", "Kind"] + [name for name, decls in
+                                       (("InputDecl", inputs), ("StateDecl", states), ("UnknownDecl", unknowns)) if decls]
+    math_use = ("use artifax_sim_runtime::math_ops as m;\n"
+                if any("m::" in line for line in (*assign, *residual, *rates)) else "")
 
-fn assign(v: &mut [f64]) {{
+    def reads(lines: list[str]) -> bool:          # does any right-hand side read a variable?
+        return any("v[" in line.split(" = ", 1)[1] for line in lines)
+
+    v_assign = "v" if assign else "_v"
+    v_res, v_rate = ("v" if reads(residual) else "_v"), ("v" if reads(rates) else "_v")
+    r_res, r_rate = ("r" if residual else "_r"), ("r" if rates else "_r")
+    return f"""{_HEADER}// {note}
+{math_use}use artifax_sim_runtime::system::{{{", ".join(sorted(used))}}};
+
+fn assign({v_assign}: &mut [f64]) {{
 {_fn_body(assign)}
 }}
 
-fn residual(v: &[f64], r: &mut [f64]) {{
+fn residual({v_res}: &[f64], {r_res}: &mut [f64]) {{
 {_fn_body(residual)}
 }}
 
-fn rates(v: &[f64], r: &mut [f64]) {{
+fn rates({v_rate}: &[f64], {r_rate}: &mut [f64]) {{
 {_fn_body(rates)}
 }}
 

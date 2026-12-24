@@ -5,6 +5,7 @@ The verdict banner reads CERTIFIED strictly iff the absorbing verdict ends in _C
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -12,7 +13,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping, Sequence, Iterable
 
-from ..schemas.system_ir import SlotRole, SystemModelIR
+from ..schemas.system_ir import DESIGN_VAR, SlotRole, SystemModelIR
 from ..schemas.task_spec import TaskSpec
 
 __all__ = ["DossierData", "read_assumed_laws", "read_assumed_values", "read_validity_notes", "component_validity_notes", "render_dossier",
@@ -296,6 +297,29 @@ def _ast_to_infix(node: Mapping[str, Any]) -> str:
         return ""
 
 
+def _certified_edge_notes(ir: SystemModelIR, front: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Designs on the edge of a certified input range that is narrower than the declared one. Nothing is widened: what
+    lies past the edge was not certified, and the reader is told that a better design may be there."""
+    declared = {d.name: (d.lo, d.hi) for d in ir.design_variables}
+    ports = {(c.component_id, p.name): p for c in ir.components for p in c.ports}
+    notes: dict[tuple[str, str], str] = {}
+    for w in ir.wires:
+        port = ports.get((w.dst_component, w.dst_port))
+        if w.src_component != DESIGN_VAR or port is None or (w.unit_scale, w.unit_offset) != (1.0, 0.0):
+            continue
+        lo, hi = declared[w.src_port]
+        tol = 1e-3 * (hi - lo)
+        for edge, bound, end in ((port.domain_lo, lo, "lower"), (port.domain_hi, hi, "upper")):
+            narrower = edge is not None and abs(edge - bound) > tol
+            if narrower and any(abs(float((p.get("design") or {}).get(w.src_port, math.inf)) - edge) <= tol
+                                for p in front):
+                notes[(w.src_port, end)] = (
+                    f"- Certified edge reached: a listed design sits at {w.src_port} = {_f(edge)}, the {end} edge of what was "
+                    f"certified, short of the declared {end} bound {_f(bound)}. Designs beyond that edge were not certified, "
+                    "so a better one may lie there.")
+    return [notes[k] for k in sorted(notes)]
+
+
 def _coverage_section(cov: Mapping[str, Any] | None, has_front: bool) -> list[str]:
     """v1.5 P1-A: what part of the declared design box the certified front speaks for (never silently omitted)."""
     out = ["", "### Certified Design-Space Coverage", ""]
@@ -471,6 +495,7 @@ def render_dossier(d: DossierData) -> str:
                 out.append(f"| {a.get('objective_id')} | {_f(a.get('objective_value'))} | {design} |")
     if d.ir is not None and d.ir.components:
         out += _coverage_section(d.coverage, bool(d.front))
+        out += _certified_edge_notes(d.ir, d.front)
     out += ["", "## 5. Superseded Model Lineage and Bias Corrections", ""]
     if d.ir is not None and d.ir.superseded_lineage:
         for old, new, cyc in d.ir.superseded_lineage:

@@ -14,10 +14,33 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = ["RESERVED_SYMBOLS", "MAX_SYMBOL_LENGTH", "CLAIM_SYMBOL_MAX", "DIVISOR_FLOOR", "MAX_PROBES", "TOO_MANY_SLOTS", "COMPARATORS",
-           "UnsupportedClass", "ContractLimits", "EngineContract", "contract_digest_of", "swept_long_symbols"]
+           "UnsupportedClass", "ContractLimits", "EngineContract", "contract_digest_of", "swept_long_symbols",
+           "display_symbols", "with_user_symbols"]
 
 #: identifiers the verifier reserves (independent time axis, circle constant); the one definition for lock + projection
 RESERVED_SYMBOLS: frozenset[str] = frozenset({"t", "pi"})
+# a reserved name the lock renamed (`t` -> `t_var`, `t_var2`), as written in text or in a formula (`t\_var`, `t_{var}`)
+_RENAMED_RE = re.compile(r"(?<![A-Za-z0-9_\\])(?P<base>t|pi)(?:\\?_var\d*|_\{\s*(?:\\(?:text|mathrm|mathit)\{\s*)?var\d*\s*\}?\s*\})"
+                         r"(?![A-Za-z0-9_])")
+
+
+def with_user_symbols(text: str, stated: str = "") -> str:
+    """Display only: show a renamed reserved symbol as the one the user wrote. Sealed records keep the locked name.
+    A name the user typed themselves (in `stated`) is theirs and stays."""
+    def shown(match: re.Match[str]) -> str:
+        written = match.group(0)
+        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(written)}(?![A-Za-z0-9_])", stated):
+            return written
+        return match.group("base")
+    return _RENAMED_RE.sub(shown, text or "")
+
+
+def display_symbols(names: Any, stated: str = "") -> dict[str, str]:
+    """{locked name: the user's symbol} for those of `names` that are renamed reserved symbols."""
+    return {n: shown for n in sorted(set(names)) if (shown := with_user_symbols(n, stated)) != n
+            and _RENAMED_RE.fullmatch(n)}
+
+
 #: `LockedConstantAnnotation.symbol` pattern `^[A-Za-z][A-Za-z0-9_]{0,31}$`
 MAX_SYMBOL_LENGTH = 32
 # The longest identifier the frozen verifier reads in a claim (hypo_verify/research/claim_ledger.py). Its envelope accepts

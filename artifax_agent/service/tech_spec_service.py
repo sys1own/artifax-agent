@@ -256,8 +256,10 @@ def run_post_run_tech_spec(ws: Path, db: Any, run_row: Any, opts: TechSpecOption
                                  reason=redact_secrets(exc.message)[:160])
         say(f"technology specification skipped: {exc.message[:160]}")
     except BudgetExceededAbort as exc:
-        emit_tech_spec_event(ws, "skipped", "Technology specification skipped", reason=f"budget axis {exc.axis}")
-        say(f"technology specification skipped: budget axis {exc.axis}")
+        from ..governance.budget_governor import budget_stop_reason
+
+        emit_tech_spec_event(ws, "skipped", "Technology specification skipped", reason=budget_stop_reason(exc.axis))
+        say(f"technology specification skipped: {budget_stop_reason(exc.axis)}")
     except Exception as exc:  # noqa: BLE001 - strictly non-blocking by contract
         emit_tech_spec_event(ws, "skipped", "Technology specification skipped",
                              reason=redact_secrets(f"{type(exc).__name__}: {exc}")[:160])

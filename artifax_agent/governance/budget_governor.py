@@ -199,7 +199,7 @@ class BudgetGovernor:
     def _assert_axis(self, axis: str, requested: float, cap: float) -> None:
         if requested > cap:
             self.denied_axis = axis
-            raise BudgetExceededAbort(axis, requested, cap, f"budget cap reached on axis {axis}: {requested:.6g} > {cap:.6g}")
+            raise BudgetExceededAbort(axis, requested, cap, f"{budget_stop_reason(axis)}: {requested:.6g} > {cap:.6g}")
 
     # ----------------------------------------------------------------------------------------------- public API
     def check_cycle_cap(self, next_cycle_id: int, *, free_cycles: int = 0) -> None:

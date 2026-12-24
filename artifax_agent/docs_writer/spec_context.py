@@ -37,6 +37,7 @@ BOUND_TOL_FRAC = 0.01  # design variable within 1 % of its box range from a boun
 FD_REL_STEP = 0.01  # +/- 1 % relative perturbation, clipped to the certified box
 RATIONALE_TAG = "NON_AUTHORITATIVE_DESIGN_RATIONALE"
 MAX_FRONT_POINTS = 7
+MAX_OUTPUT_VALUES = 24
 MAX_RATIONALE_CYCLES = 4
 MAX_RATIONALE_CHARS = 400
 TOKEN_BUDGET = 4500
@@ -221,6 +222,7 @@ def numeric_universe(packet: SpecEvidencePacket) -> list[float]:
                     vals.append(fv)
 
     walk(packet.model_dump(mode="json"))
+    walk(packet.prompt_dict())  # the figures as the writer reads them: copying a printed value is not inventing one
     # derived percentages that a writer will naturally quote
     for c in (packet.baseline or {}).get("constraints", []):
         lim, mar = c.get("limit"), c.get("margin")
@@ -254,6 +256,20 @@ def _sanitize_text(text: str, limit: int) -> str:
     except Exception:  # pragma: no cover - defensive; redaction is best effort here, the output gate re-scans
         pass
     return complete_sentences(t, limit)      # never a clipped half-word
+
+
+def _relaxation_partition(ir: Any, task: TaskSpec, mus: Sequence[str]) -> dict[str, list[str]]:
+    """What in the proven contradiction is worth relaxing. A bound that stays a non-cause even when widened 1e9-fold is
+    reported as such, although the minimal core may name it (to exclude a division by zero, say)."""
+    from ..consistency.infeasibility import bounds_that_cannot_help
+
+    try:
+        idle = bounds_that_cannot_help(ir, task)
+    except Exception:  # noqa: BLE001 - no claim either way when the solver cannot be asked
+        return {}
+    return {"relaxation_candidates": [x for x in mus if x.startswith("constraint:")
+                                      or (x.startswith("box:") and x[4:] not in idle)],
+            "bounds_not_a_cause": list(idle)}
 
 
 def _directive_text(task: TaskSpec) -> str:
@@ -467,6 +483,8 @@ def _analyse_baseline(
             if margin is not None:
                 row["margin"] = float(margin)
                 row["binding"] = is_binding(margin, limit)
+            if cid in values and limit:                      # left side over right side, so no writer has to divide
+                row["value_over_limit"] = float(values[cid]) / float(limit)
             rows.append(row)
         return rows
 
@@ -512,6 +530,10 @@ def _analyse_baseline(
     base["eval_status"] = str(r0.get("status", "UNKNOWN"))
     base["constraints"] = con_rows(r0.get("constraints") or {}, r0.get("thresholds") or {},
                                    r0.get("slacks") or stored_slacks)
+    ports = {k: float(v) for k, v in sorted((r0.get("ports") or {}).items())
+             if isinstance(v, (int, float)) and math.isfinite(v)}
+    if ports:
+        base["certified_outputs"] = dict(list(ports.items())[:MAX_OUTPUT_VALUES])
     if base["eval_status"] != "CertifiedInDomain":
         notes.append(f"baseline probe status {base['eval_status']}; sensitivities omitted")
         return base, None
@@ -742,6 +764,8 @@ def build_spec_evidence_packet(
                        "mus_expressions": [str(x)[:240] for x in list(p.get("mus_expressions") or ())[:8]],
                        "law_vault_runs": dict(sorted((p.get("law_vault_runs") or {}).items())),
                        "scope": p.get("scope", "CERTIFIED_LAWS"), "partial_closure": bool(p.get("partial_closure", False))}
+                if inf["method"] == "Z3_QF_NRA_MUS":
+                    inf.update(_relaxation_partition(ir, task, inf["mus"]))
                 if p.get("assumed_premises"):
                     inf["assumed_premises"] = [str(x)[:240] for x in p["assumed_premises"][:12]]
         rationale = _rationale_excerpts(db, run_id, art)

@@ -26,6 +26,7 @@ from ..control.capability_preflight import divisor_floor_findings, preflight_exp
 from ..control.repair_guard import score_error_text
 from ..governance.budget_governor import BudgetGovernor
 from ..schemas.budget import BudgetLimits
+from ..schemas.engine_contract import with_user_symbols
 from ..schemas.errors import ArtifaxError, ConfigError
 from ..schemas.falsum_envelope import BudgetExceededAbort
 from ..schemas.llm_io import (
@@ -1468,6 +1469,40 @@ def _sanitize_clarify_questions(
     return cleaned
 
 
+_RENAME_REPAIR = "auto-repaired: renamed reserved identifiers "
+
+
+def _in_user_symbols(proposal: DirectiveProposal, stated: str) -> DirectiveProposal:
+    """The proposal as the user reads it. The structured draft, digests and repair records keep the locked names."""
+    def shown(text: str) -> str:
+        return with_user_symbols(text, stated)
+
+    def lines(items: Sequence[str]) -> list[str]:
+        return [shown(x) for x in items]
+
+    warnings = []
+    for warning in proposal.warnings:
+        if warning.startswith(_RENAME_REPAIR):    # a rename that reads back as the user's own symbol says nothing
+            kept = [pair for pair in warning[len(_RENAME_REPAIR):].split(", ")
+                    if shown(pair.split(" -> ")[-1]) != pair.split(" -> ")[0]]
+            if not kept:
+                continue
+            warning = _RENAME_REPAIR + ", ".join(kept)
+        warnings.append(shown(warning))
+    text = _clip_words(shown(proposal.directive_text), 3300)
+    handoff = proposal.handoff
+    return proposal.model_copy(update={
+        "directive_text": text,
+        "handoff": handoff.model_copy(update={"directive_text": text}) if handoff is not None else None,
+        "warnings": warnings, "assumptions": lines(proposal.assumptions),
+        "changes_vs_parent": lines(proposal.changes_vs_parent), "unapplied_changes": lines(proposal.unapplied_changes),
+        "model_notes": lines(proposal.model_notes), "assumed_laws": lines(proposal.assumed_laws),
+        "review_laws": lines(proposal.review_laws), "draft_errors": lines(proposal.draft_errors),
+        "failure_guidance": _clip_words(shown(proposal.failure_guidance), 600) if proposal.failure_guidance else "",
+        "preflight_findings": [f.model_copy(update={"message": _clip_words(shown(f.message), 240)})
+                               for f in proposal.preflight_findings]})
+
+
 def build_context_digest(
     ws: Path,
     project_id: str,
@@ -1936,6 +1971,8 @@ class PlannerService:
                 raise ArtifaxError("PROJECT_UNREADABLE", "tagged project cannot be read")
             if st != "DRAFT":
                 project_context = build_context_digest(parent_ws, req.tagged_project_id, status=st)
+                if effective_mode == "ask":       # answered in the user's symbols; a revision keeps the sealed names
+                    project_context = with_user_symbols(project_context, _sealed_parent(parent_ws)[1])
                 try:
                     ctx_obj, _ = build_inherited_context(parent_ws, parent_project_id=req.tagged_project_id)
                     parent_ms = ctx_obj.model_summary
@@ -2054,6 +2091,15 @@ class PlannerService:
                     turn_cost += gov.actual_cost(reasoner, pro_in, pro_out)
                 u = gov.usage()
                 out_qs = _sanitize_clarify_questions(list(questions)[:4], all_user_prompt, parent_ms) if kind == "clarify" else list(questions)[:4]
+                # a reserved name the engine renamed is shown everywhere under the symbol the user wrote
+                stated = "\n".join(filter(None, [_user_statement_text(req), parent_goal]))
+                message = with_user_symbols(message, stated)
+                out_qs = [q.model_copy(update={"question": _clip_words(with_user_symbols(q.question, stated), 300),
+                                               "suggested_answers": [with_user_symbols(a, stated)
+                                                                     for a in q.suggested_answers]}) for q in out_qs]
+                assumed_defaults = [with_user_symbols(a, stated) for a in assumed_defaults or []]
+                if proposal is not None:
+                    proposal = _in_user_symbols(proposal, stated)
                 if detached:
                     note = (f"This reads as a new design, so it runs on its own and not as a revision of {detached}. "
                             "To revise that project instead, say what to change in it.")

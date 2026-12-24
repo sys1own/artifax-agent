@@ -22,12 +22,13 @@ from hypo_verify.llm.errors import redact_secrets
 
 from ..docs_writer.reporter import DOSSIER, PROGRESS_LOG
 from ..docs_writer.tech_spec import tech_spec_status
+from ..schemas.engine_contract import with_user_symbols
 from ..schemas.errors import ArtifaxError, ConfigError, IntegrityError
 from ..schemas.llm_io import TaskSpecDraft
 from ..service import ART
 from ..service.lineage import build_inherited_context, lineage_header, verify_lineage
 from ..service.engine_preflight import run_engine_preflight
-from ..service.readonly import audit_workspace, pareto_doc, probe_point
+from ..service.readonly import audit_workspace, pareto_doc, probe_point, stated_goal
 from ..storage.state_db import utc_now
 from .config import WebConfig, resolve_budget_limits
 from .event_bridge import StreamRegistry, stream_project_events
@@ -510,7 +511,7 @@ def create_app(
         etag = blake3.blake3(raw).hexdigest()[:32]
         if if_none_match and if_none_match.strip('"') == etag:
             return Response(status_code=304, headers={"ETag": f'"{etag}"'})
-        text = raw.decode("utf-8", errors="replace")
+        text = with_user_symbols(raw.decode("utf-8", errors="replace"), stated_goal(ws))
         response.headers["ETag"] = f'"{etag}"'
         return TextDocOut(project_id=project_id, kind="dossier", content=text, etag=etag, bytes=len(raw))
 
@@ -521,7 +522,7 @@ def create_app(
         ws = store.resolve_dir(_pid(project_id), must_exist=True)
         st = tech_spec_status(ws)
         return TechSpecOut(project_id=project_id, exists=st["exists"], stale=st["stale"], modified=st["modified"],
-                           markdown=st["markdown"], meta=st["meta"])
+                           markdown=with_user_symbols(st["markdown"], stated_goal(ws)), meta=st["meta"])
 
     @app.post("/api/v1/projects/{project_id}/spec", response_model=TechSpecOut)
     def post_spec(
@@ -542,7 +543,8 @@ def create_app(
             raise ArtifaxError("INTENT_NOT_ALLOWED", f"no run to specify in status {st0}")
         res = spec_service.generate_on_demand(ws, planner=planner, preflight=preflight, config=config, force=body.force)
         usage = planner.usage_today()
-        return TechSpecOut(project_id=project_id, exists=True, stale=False, modified=False, markdown=res["markdown"],
+        return TechSpecOut(project_id=project_id, exists=True, stale=False, modified=False,
+                           markdown=with_user_symbols(res["markdown"], stated_goal(ws)),
                            meta=res["meta"], day_spent_usd=usage.day_spent_usd, day_cap_usd=usage.day_cap_usd)
 
     @app.get("/api/v1/projects/{project_id}/progress-log", response_model=TextDocOut)
@@ -565,6 +567,7 @@ def create_app(
             sections = text.split("\n## Cycle ")
             if len(sections) > tail_cycles + 1:
                 text = sections[0] + "\n## Cycle " + "\n## Cycle ".join(sections[-tail_cycles:])
+        text = with_user_symbols(text, stated_goal(ws))
         response.headers["ETag"] = f'"{etag}"'
         return TextDocOut(project_id=project_id, kind="progress_log", content=text, etag=etag, bytes=len(raw))
 
@@ -1034,6 +1037,7 @@ def create_app(
             conditional_shbt=res["conditional_shbt"],
             out_of_bounds=res["out_of_bounds"],
             point=res["point"],
+            display_symbols=res["display_symbols"],
             defaulted=res["defaulted"],
             elapsed_ms=res["elapsed_ms"],
             tokens=0,

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Iterator, Literal, Mapping
 
 from ..schemas.errors import ArtifaxError, ConfigError
-from ..schemas.engine_contract import RESERVED_SYMBOLS
+from ..schemas.engine_contract import RESERVED_SYMBOLS, display_symbols, with_user_symbols
 from . import ART, DB_NAME, LEDGER_NAME
 
 __all__ = [
@@ -24,6 +24,7 @@ __all__ = [
     "integrity_failures",
     "state_integrity",
     "pareto_doc",
+    "stated_goal",
     "probe_build_dir",
     "probe_point",
     "reading",
@@ -376,6 +377,15 @@ def audit_workspace(ws: Path) -> dict[str, Any]:
         db.close()
 
 
+def stated_goal(ws: Path) -> str:
+    """The directive the latest run of this workspace was locked from ("" when there is none)."""
+    try:
+        with reading(ws) as db:
+            return str(json.loads(latest_run(db)["task_spec_json"] or "{}").get("raw_goal_text") or "")
+    except Exception:  # noqa: BLE001 - presentation only; an unreadable workspace is reported by its own readers
+        return ""
+
+
 def pareto_doc(ws: Path) -> dict[str, Any]:
     """Read-only stored Pareto front + design-variable/objective metadata."""
     from ..schemas.task_spec import TaskSpec
@@ -433,6 +443,8 @@ def pareto_doc(ws: Path) -> dict[str, Any]:
             "model_blake3": ir.model_blake3 if ir is not None else None,
             "has_model": ir is not None,
             "design_variables": dvs,
+            "display_symbols": display_symbols([d["name"] for d in dvs] + [o["metric"] for o in objs],
+                                               task.raw_goal_text if task is not None else ""),
             "objectives": objs,
             "points": front,
             "audit_failed": bool(integrity_failures(ws, db, row)),
@@ -479,7 +491,7 @@ def probe_build_dir(ws: Path, model_blake3: str) -> Path:
     return base / key
 
 
-def design_variable_name(typed: str, known: Any) -> str:
+def design_variable_name(typed: str, known: Any, stated: str | None = None) -> str:
     """The locked name behind a typed one. A name the verifier reserves (`t`) is locked as `t_var`; the user still types
     their own symbol. Anything else unknown is refused with the variables there are."""
     if typed in known:
@@ -488,7 +500,9 @@ def design_variable_name(typed: str, known: Any) -> str:
         renamed = [n for n in known if re.fullmatch(rf"{typed}_var\d*", n)]
         if len(renamed) == 1:
             return renamed[0]
-    raise ConfigError("UNKNOWN_DESIGN_VARIABLE", f"{typed} is not a design variable of this project. It has: {', '.join(known)}.")
+    names = ", ".join(known)
+    raise ConfigError("UNKNOWN_DESIGN_VARIABLE", f"{typed} is not a design variable of this project. It has: "
+                      f"{names if stated is None else with_user_symbols(names, stated)}.")
 
 
 def probe_point(
@@ -515,7 +529,7 @@ def probe_point(
     out_of_bounds: list[str] = []
     given: set[str] = set()
     for typed, v in point.items():
-        k = design_variable_name(typed, dv_by_name)
+        k = design_variable_name(typed, dv_by_name, task.raw_goal_text)
         given.add(k)
         fv = float(v)
         dv = dv_by_name[k]
@@ -525,7 +539,8 @@ def probe_point(
     if out_of_bounds and not allow_out_of_bounds:
         raise ConfigError(
             "POINT_OUT_OF_BOUNDS",
-            f"design variable(s) outside locked bounds: {', '.join(sorted(out_of_bounds))}",
+            f"design variable(s) outside locked bounds: "
+            f"{with_user_symbols(', '.join(sorted(out_of_bounds)), task.raw_goal_text)}",
         )
 
     binary = find_built_simulator(ws)
@@ -581,6 +596,7 @@ def probe_point(
         "badge": badge,
         "conditional_shbt": eff_scope == "CONDITIONAL_SHBT_MODEL",
         "out_of_bounds": sorted(out_of_bounds),
+        "display_symbols": display_symbols([*full_point, *(c["metric"] for c in constraints_out)], task.raw_goal_text),
         "point": full_point,
         "defaulted": sorted(set(full_point) - given),
         "elapsed_ms": int((time.monotonic() - started) * 1000),

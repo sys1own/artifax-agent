@@ -839,9 +839,10 @@ const POLISH_EVALS: usize = 60;
 const POLISH_ITERATIONS: usize = 40;
 const POLISH_ROUNDS: usize = 4;
 const SINGLE_ROUNDS: usize = 100;
+const EXTREME_BAND: f64 = 1e-6;
 
 /// `b` is no worse than `a` in every objective up to `DOMINANCE_SLACK` and better in one by more than `DOMINANCE_GAIN`
-/// (both relative). Objective minima are never displaced: nothing within the slack can be far better than them.
+/// (both relative). An objective's own minimum can satisfy this against its neighbour, so `tight_front` exempts it.
 pub fn tolerance_dominates(b: &[f64], a: &[f64]) -> bool {
     let scale = |k: usize| a[k].abs().max(b[k].abs()).max(1e-12);
     (0..a.len()).all(|k| b[k] - a[k] <= DOMINANCE_SLACK * scale(k))
@@ -1012,11 +1013,26 @@ fn descend_holding<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
     from_unit(&u)
 }
 
-/// The non-dominated front with points that are dominated within the slack removed.
+/// The front point standing for objective `k`'s own minimum: among those within rounding of it, the one that is best in
+/// the other objectives taken in order.
+fn extreme_of(front: &[Evaluated], k: usize) -> Option<&Evaluated> {
+    let best = front.iter().map(|e| e.f[k]).fold(f64::INFINITY, f64::min);
+    let band = best + EXTREME_BAND * best.abs().max(1e-12);
+    front.iter().filter(|e| e.f[k] <= band).min_by(|a, b| {
+        let rest = |e: &Evaluated| (0..e.f.len()).filter(|j| *j != k).map(|j| e.f[j]).collect::<Vec<_>>();
+        rest(a).partial_cmp(&rest(b)).unwrap_or(std::cmp::Ordering::Equal)
+    })
+}
+
+/// The non-dominated front with points that are dominated within the slack removed. Each objective's extreme is kept:
+/// the slack relation is not transitive, so where one objective is flat near its optimum every end point is "dominated"
+/// by its slightly worse, much better-elsewhere neighbour, and removing them all would cut the front short.
 fn tight_front(points: &[Evaluated]) -> Vec<Evaluated> {
     let all = pareto_front(points);
+    let m = all.first().map_or(0, |e| e.f.len());
+    let extremes: Vec<Vec<f64>> = (0..m).filter_map(|k| extreme_of(&all, k).map(|e| e.f.clone())).collect();
     all.iter()
-        .filter(|a| !all.iter().any(|b| tolerance_dominates(&b.f, &a.f)))
+        .filter(|a| extremes.contains(&a.f) || !all.iter().any(|b| tolerance_dominates(&b.f, &a.f)))
         .cloned()
         .collect()
 }
@@ -2166,6 +2182,60 @@ mod tests {
                 .fold(f64::INFINITY, f64::min);
             assert!(got / truth - 1.0 < 1e-3, "seed {seed}: {got} against {truth}");
             assert_eq!(out.polish.anchor_values, vec![got], "seed {seed}: the diagnostics report the optimum");
+        }
+    }
+
+    /// The widened enclosure: coolest design at a box face, on the stiffness floor and the mass limit at once, where the
+    /// temperature is far flatter than the mass.
+    fn enclosure(x: &[f64]) -> (Vec<f64>, f64) {
+        let (r, h, t) = (x[0], x[1], x[2]);
+        let area = 2.0 * std::f64::consts::PI * r * h + std::f64::consts::PI * r * r;
+        let (mut lo, mut hi) = (300.0f64, 2000.0f64);
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            let radiated = 0.85 * 5.670374419e-8 * (mid.powi(4) - 300f64.powi(4));
+            if area * (1.42 * (mid - 300.0).powf(1.25) + radiated) > 120.0 { hi = mid } else { lo = mid }
+        }
+        let temperature = 0.5 * (lo + hi);
+        let mass = 2700.0 * t * (2.0 * std::f64::consts::PI * r * h + 2.0 * std::f64::consts::PI * r * r);
+        let cv = (temperature - 365.0).max(0.0) / 365.0 + (mass - 6.0).max(0.0) / 6.0 + (0.025 - t / r).max(0.0);
+        (vec![mass, temperature], cv)
+    }
+
+    #[test]
+    fn a_front_keeps_its_extreme_where_one_objective_is_flat() {
+        let pi = std::f64::consts::PI;
+        let stiff = |r: f64, h: f64| 2700.0 * 0.025 * r * (2.0 * pi * r * h + 2.0 * pi * r * r);
+        let (mut lo, mut hi) = (0.04f64, 0.15f64);
+        for _ in 0..80 {
+            let r = 0.5 * (lo + hi);
+            if stiff(r, 0.6) > 6.0 { hi = r } else { lo = r }
+        }
+        let coolest = enclosure(&[lo, 0.6, 0.025 * lo]).0[1];
+        // least mass for a given area: scan the radius, H follows from the area, t sits on its floor
+        let least = |a: f64| {
+            (0..=20000)
+                .filter_map(|i| {
+                    let r = 0.04 + 0.11 * i as f64 / 20000.0;
+                    let h = (a - pi * r * r) / (2.0 * pi * r);
+                    let t = (0.025 * r).max(0.002);
+                    (0.10..=0.60).contains(&h).then(|| 2700.0 * t * (2.0 * pi * r * h + 2.0 * pi * r * r))
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        for seed in [20260101, 7, 99] {
+            let mut f = |x: &[f64]| enclosure(x);
+            let out = nsga2_polished_with_report(&mut f, &[0.04, 0.10, 0.002], &[0.15, 0.60, 0.008], 32, 25, seed);
+            let front = pareto_front(&out.population);
+            let end = front.iter().map(|e| e.f[1]).fold(f64::INFINITY, f64::min);
+            assert!(end - coolest < 2e-4 * coolest, "seed {seed}: front ends at {end}, {coolest} is attainable");
+            assert_eq!(out.polish.anchor_values[1], end, "seed {seed}");
+            let excess = front
+                .iter()
+                .map(|e| e.f[0] / least(2.0 * pi * e.x[0] * e.x[1] + pi * e.x[0] * e.x[0]) - 1.0)
+                .fold(0.0, f64::max);
+            println!("seed {seed}: end {end} of {coolest}, worst excess {excess}");
+            assert!(excess < 1e-4, "seed {seed}: worst excess mass {excess}");
         }
     }
 }

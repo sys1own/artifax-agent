@@ -423,6 +423,7 @@ class ParetoOut(StrictModel):
     model_blake3: str | None = None
     has_model: bool = False
     design_variables: list[DesignVarView] = Field(default_factory=list)
+    display_symbols: dict[str, str] = Field(default_factory=dict)  # locked name -> the symbol the user wrote
     objectives: list[ObjectiveView] = Field(default_factory=list)
     points: list[dict[str, Any]] = Field(default_factory=list)
     epistemic_scope: str = "STANDARD_PHYSICS"
@@ -482,6 +483,7 @@ class SimulateOut(StrictModel):
     out_of_bounds: list[str] = Field(default_factory=list)
     elapsed_ms: int = 0
     tokens: Literal[0] = 0
+    display_symbols: dict[str, str] = Field(default_factory=dict)  # locked name -> the symbol the user wrote
     point: dict[str, float] = Field(default_factory=dict)     # the full point that was evaluated
     defaulted: list[str] = Field(default_factory=list)        # variables not supplied: set to the box midpoint
 

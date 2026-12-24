@@ -578,6 +578,12 @@
     f.scrollTop = f.scrollHeight;
   }
 
+  // The symbol the user wrote for a locked name (a reserved one such as `t` is locked as `t_var`).
+  function userName(doc, name) {
+    var map = (doc && doc.display_symbols) || {};
+    return Object.prototype.hasOwnProperty.call(map, name) ? map[name] : name;
+  }
+
   // Pass/fail summary of a point probe: every violated constraint is named with its value and limit.
   function probeVerdict(sim) {
     var cons = sim.constraints || [];
@@ -592,7 +598,7 @@
     }
     return [head].concat(failed.map(function (c) {
       var unit = c.unit && c.unit !== '1' ? ' ' + c.unit : '';
-      return '  violated ' + c.id + ': ' + c.metric + ' = ' + Number(Number(c.value).toPrecision(6)) + unit +
+      return '  violated ' + c.id + ': ' + userName(sim, c.metric) + ' = ' + Number(Number(c.value).toPrecision(6)) + unit +
         ', required ' + c.comparator + ' ' + c.rhs + unit;
     })).join('\n');
   }
@@ -1821,7 +1827,8 @@
         if (q.suggested_answers && q.suggested_answers.length) {
           var chips = document.createElement('div');
           chips.className = 'q-chips';
-          var several = /select all|all that apply|choose (any|all)|one or more|pick any/i.test(q.question || '');
+          var several = /select all|all that apply|(select|choose|pick|check) (any|all|multiple|several)|one or more|more than one may/i
+            .test(q.question || '');
           q.suggested_answers.forEach(function (ans) {
             var b = document.createElement('button');
             b.type = 'button';
@@ -2159,8 +2166,8 @@
           var par = await api('/api/v1/projects/' + encodeURIComponent(projectId) + '/pareto');
           var dvs = par.design_variables || [];
           addMessage('system', dvs.length
-            ? 'Usage: /probe ' + dvs.map(function (d) { return d.name + '=<value>'; }).join(' ') + '\nVariables: ' +
-              dvs.map(function (d) { return d.name + ' in [' + d.lo + ', ' + d.hi + '] ' + d.unit; }).join('; ') +
+            ? 'Usage: /probe ' + dvs.map(function (d) { return userName(par, d.name) + '=<value>'; }).join(' ') + '\nVariables: ' +
+              dvs.map(function (d) { return userName(par, d.name) + ' in [' + d.lo + ', ' + d.hi + '] ' + d.unit; }).join('; ') +
               '. A variable you leave out is set to the middle of its range.'
             : 'No design variables yet: this project has no sealed model to probe.');
           return;
@@ -2170,7 +2177,7 @@
           body: { point: pt, allow_out_of_bounds: false }
         });
         var used = Object.keys(sim.point || {}).map(function (k) {
-          return k + '=' + sim.point[k] + ((sim.defaulted || []).indexOf(k) >= 0 ? ' (default: mid-range)' : '');
+          return userName(sim, k) + '=' + sim.point[k] + ((sim.defaulted || []).indexOf(k) >= 0 ? ' (default: mid-range)' : '');
         });
         addMessage('system', 'Probe (' + sim.fidelity + ', 0 tokens): point ' + used.join(', ') +
           ' · objectives=' + JSON.stringify(sim.objectives) + '\n' + probeVerdict(sim));
@@ -2615,7 +2622,7 @@
       var field = document.createElement('label');
       field.className = 'sim-field';
       var lbl = document.createElement('span');
-      lbl.textContent = dv.name + ' [' + dv.lo + ', ' + dv.hi + '] ' + dv.unit;
+      lbl.textContent = userName(par, dv.name) + ' [' + dv.lo + ', ' + dv.hi + '] ' + dv.unit;
       superscriptUnits(lbl);
       var inp = document.createElement('input');
       inp.type = 'number';

@@ -48,10 +48,24 @@ def const_value(node: Mapping[str, Any]) -> float:
         raise UnsupportedAstNodeError("NON_FINITE_LITERAL", "constant overflows f64") from exc
 
 
+def _bare(text: str) -> str:
+    """Drop the pair of parentheses enclosing the whole expression, where it stands alone (an assigned value or an
+    argument): rustc warns on them there, and grouping never depends on them."""
+    if not (text.startswith("(") and text.endswith(")")):
+        return text
+    depth = 0
+    for i, ch in enumerate(text):
+        depth += (ch == "(") - (ch == ")")
+        if depth == 0:
+            return text[1:-1] if i == len(text) - 1 else text
+    return text
+
+
 def lower_expr(node: Mapping[str, Any], dialect: str, var_index: Mapping[str, int]) -> str:
     if dialect not in DIALECTS:
         raise ValueError(dialect)
     p = _PREFIX[dialect]
+    bare = _bare if dialect == "rust" else str
 
     def go(n: Mapping[str, Any]) -> str:
         kind = n.get("kind") if isinstance(n, Mapping) else None
@@ -77,11 +91,11 @@ def lower_expr(node: Mapping[str, Any], dialect: str, var_index: Mapping[str, in
             if op == "div":
                 return f"{p}div({a}, {b})" if dialect == "py" else f"({a} / {b})"
             if op == "pow":
-                return f"{p}pow({a}, {b})"
+                return f"{p}pow({bare(a)}, {bare(b)})"
             raise UnsupportedAstNodeError("UNSUPPORTED_BINARY", str(op))
         if kind == "call":
             fn = str(n.get("fn"))
-            args = [go(a) for a in n.get("args") or ()]
+            args = [bare(go(a)) for a in n.get("args") or ()]
             if fn not in INTRINSICS:
                 raise UnsupportedAstNodeError("UNSUPPORTED_FUNCTION", fn)
             lo, hi = INTRINSICS[fn]
@@ -94,13 +108,13 @@ def lower_expr(node: Mapping[str, Any], dialect: str, var_index: Mapping[str, in
                 return acc
             return f"{p}{fn}({', '.join(args)})"
         if kind == "cond":
-            return f"{p}select({pred(n['pred'])}, {go(n['then_expr'])}, {go(n['else_expr'])})"
+            return f"{p}select({pred(n['pred'])}, {bare(go(n['then_expr']))}, {bare(go(n['else_expr']))})"
         raise UnsupportedAstNodeError("UNSUPPORTED_NODE", f"AST node kind {kind!r} (stochastic or unknown) cannot be lowered")
 
     def pred(n: Mapping[str, Any]) -> str:
         kind = n.get("kind") if isinstance(n, Mapping) else None
         if kind == "cmp" and n.get("op") in _CMP:
-            return f"{p}cmp_{n['op']}({go(n['lhs'])}, {go(n['rhs'])})"
+            return f"{p}cmp_{n['op']}({bare(go(n['lhs']))}, {bare(go(n['rhs']))})"
         if kind == "bool":
             op, args = n.get("op"), [pred(a) for a in n.get("args") or ()]
             if op == "not" and len(args) == 1:
@@ -112,4 +126,4 @@ def lower_expr(node: Mapping[str, Any], dialect: str, var_index: Mapping[str, in
                 return acc
         raise UnsupportedAstNodeError("UNSUPPORTED_PREDICATE", f"predicate {kind!r}/{n.get('op') if isinstance(n, Mapping) else n!r}")
 
-    return go(node)
+    return bare(go(node))

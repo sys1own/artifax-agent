@@ -34,7 +34,7 @@ from .gate_l2_domain import _NotBoundable, output_expression, reachable_interval
 from .pinned_params import components_with_unlicensed_pins, without_unlicensed_components
 
 __all__ = ["InfeasibilityCertificate", "prove_infeasibility", "verify_certificate", "EMPTY_MODEL_DIGEST",
-           "constraint_slack_expression"]
+           "constraint_slack_expression", "bounds_that_cannot_help"]
 
 EMPTY_MODEL_DIGEST = "0" * 64  # certificate over the locked TaskSpec alone (no SystemModelIR snapshot yet)
 
@@ -103,7 +103,24 @@ def _describe(k: SystemConstraintSpec) -> str:
 
 
 # ------------------------------------------------------------------------------------------------- path (a)
-def _z3_proof(ir: SystemModelIR | None, task: TaskSpec, timeout_ms: int) -> InfeasibilityCertificate | None:
+#: how far a design bound is pushed, away from the box and keeping its sign, to ask whether it could be a cause
+_WIDENING = 1e9
+
+
+def _widened(lo: float, hi: float) -> tuple[float, float]:
+    return (lo / _WIDENING if lo > 0 else lo * _WIDENING), (hi * _WIDENING if hi > 0 else hi / _WIDENING)
+
+
+def bounds_that_cannot_help(ir: SystemModelIR | None, task: TaskSpec, *, timeout_ms: int = 5000) -> tuple[str, ...]:
+    """Design variables whose bounds are not a cause of a proven infeasibility: with that box widened 1e9-fold (and no
+    certified law domain holding it back) the locked requirements still have no solution. A variable is listed only on a
+    solver proof; a solution, a timeout or an unsupported encoding lists nothing for it."""
+    return tuple(d.name for d in task.design_variables
+                 if _z3_proof(ir, task, timeout_ms, widen=d.name) is not None)
+
+
+def _z3_proof(ir: SystemModelIR | None, task: TaskSpec, timeout_ms: int,
+              widen: str | None = None) -> InfeasibilityCertificate | None:
     try:
         import z3
     except ImportError:  # pragma: no cover
@@ -177,7 +194,8 @@ def _z3_proof(ir: SystemModelIR | None, task: TaskSpec, timeout_ms: int) -> Infe
     tracked: list[tuple[str, Any, str]] = []  # (label, assertion, human-readable)
     for d in task.design_variables:
         x = var(f"design.{d.name}")
-        tracked.append((f"box:{d.name}", z3.And(x >= z3.RealVal(repr(d.lo)), x <= z3.RealVal(repr(d.hi))),
+        lo, hi = _widened(d.lo, d.hi) if d.name == widen else (d.lo, d.hi)
+        tracked.append((f"box:{d.name}", z3.And(x >= z3.RealVal(repr(lo)), x <= z3.RealVal(repr(hi))),
                         f"{d.lo} <= {d.name} <= {d.hi}"))
 
     def source_var(comp: str, port: str):
@@ -221,7 +239,7 @@ def _z3_proof(ir: SystemModelIR | None, task: TaskSpec, timeout_ms: int) -> Infe
                             f"{c.component_id}.{e['target']} = {render_expr(expr_of(e['expr']))}"))
             law_runs[label] = c.provenance.vault_run_id
         for p in c.ports:  # certified validity box of every bounded input is part of the law
-            if p.role.value == "INPUT_PORT" and p.domain_lo is not None and p.domain_hi is not None and p.name in env:
+            if widen is None and p.role.value == "INPUT_PORT" and p.domain_lo is not None and p.domain_hi is not None and p.name in env:
                 tracked.append((f"law_domain:{c.component_id}.{p.name}",
                                 z3.And(env[p.name] >= z3.RealVal(repr(p.domain_lo)),
                                        env[p.name] <= z3.RealVal(repr(p.domain_hi))),

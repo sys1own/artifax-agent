@@ -11,17 +11,26 @@ from ..composition.rhs_expr import RhsError, eval_rhs_ast, rhs_ast, rhs_symbols
 __all__ = ["prose_number_conflicts", "variables_without_trade_off"]
 
 _NUM = r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
+# a figure followed by one of these is a factor or a share, not the value of the constant
+_NOT_A_VALUE_RE = re.compile(r"(?i)\s*(?:%|percent\b|x\b|×|times\b|-?fold\b)")
+# a prefixed or everyday unit: the figure is a conversion, comparable only when it is the constant's own unit
+_UNIT_WORD_RE = re.compile(r"\s*((?:[kMGTmcdµμun](?:m|g|Pa|N|W|J|Hz|V|A|s|ol)|g|L|bar|atm|min|h)(?:\^?\d)?)(?![A-Za-z])")
 
 
 def prose_number_conflicts(draft: Any, prose: Iterable[str]) -> list[str]:
     """`name = 7` or `name of 10-15` in the prose while the draft locks `name` at a different value."""
     constants = {c.name: float(c.value) for c in draft.global_constants}
+    units = {c.name: str(getattr(c, "unit_expr", "") or "") for c in draft.global_constants}
     found: dict[str, str] = {}
     for text in prose:
         for name, value in constants.items():
             pattern = (rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])\s*(?:=|≈|of|is)\s*({_NUM})"
                        rf"(?:\s*(?:-|–|to)\s*({_NUM}))?(?![\d.]|\s*[*/^×])")
             for m in re.finditer(pattern, str(text)):
+                after = str(text)[m.end():]
+                unit = _UNIT_WORD_RE.match(after)
+                if _NOT_A_VALUE_RE.match(after) or (unit and not units[name].startswith(unit.group(1))):
+                    continue
                 lo, hi = float(m.group(1)), float(m.group(2) or m.group(1))
                 if not (min(lo, hi) - 1e-6 * abs(lo) <= value <= max(lo, hi) + 1e-6 * abs(hi)):
                     found[name] = f"The text says {m.group(0).strip()}, but the draft locks {name} = {value:g}."
