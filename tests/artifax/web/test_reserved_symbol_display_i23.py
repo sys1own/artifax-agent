@@ -118,6 +118,12 @@ def test_probe_panel_and_probe_command_label_the_users_symbol(tmp_path: Path) ->
             page.click("#rail-toggle")
             card = page.locator(".pcard[data-project-id='wall']")
             playwright.expect(card).to_be_visible(timeout=8000)
+            posts: list[str] = []
+            page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+            page.fill("#directive", "/probe")                   # nothing tagged yet: refused, no run is started
+            page.click("#send")
+            playwright.expect(page.locator("#feed")).to_contain_text("Commands act on one project", timeout=5000)
+            assert not posts
             card.click()
             playwright.expect(page.locator("#tag-chip")).to_contain_text("@project:wall", timeout=5000)
             page.fill("#directive", "/probe")
@@ -137,3 +143,26 @@ def test_probe_panel_and_probe_command_label_the_users_symbol(tmp_path: Path) ->
     finally:
         server.should_exit = True
         thread.join(timeout=10)
+
+
+def test_ask_is_told_each_objectives_best_point_not_the_first_stored_ones() -> None:
+    """Found live: the first three points of a 96-point front were sent as a sample, and the coolest design was misread."""
+    from artifax_agent.service.lineage import _front_ends
+
+    objectives = [type("O", (), {"objective_id": i, "metric_port": m, "direction": d})()
+                  for i, m, d in (("o_mass", "m", "MINIMIZE"), ("o_temp", "T_s", "MINIMIZE"))]
+    rows = [{"design": {"R": r}, "objectives": {"o_mass": mass, "o_temp": temp}}
+            for r, mass, temp in ((0.04, 1.0, 364.0), (0.05, 2.0, 350.0), (0.06, 3.0, 340.0), (0.14, 6.0, 323.0))]
+    ends = _front_ends(objectives, rows)
+    assert [(e["best_in"], e["design"]["R"], e["of_points"]) for e in ends] == [("m", 0.04, 4), ("T_s", 0.14, 4)]
+
+
+def test_a_probe_before_anything_is_sealed_is_refused_not_crashed(tmp_path: Path) -> None:
+    import sqlite3
+
+    with TestClient(_app(tmp_path, [], []), base_url=BASE) as client:
+        database = tmp_path / "projects" / "wall" / ".artifax" / "workspace_state.sqlite"
+        with sqlite3.connect(database) as db:
+            db.execute("UPDATE runs SET task_spec_json='{}', active_model_digest=NULL")
+        response = client.post("/api/v1/projects/wall/simulate", json={"point": {"t": 0.05}, "allow_out_of_bounds": False})
+    assert 400 <= response.status_code < 500 and "NO_ACTIVE_MODEL" in response.text, response.text

@@ -521,8 +521,8 @@ def probe_point(
     started = time.monotonic()
     with reading(ws) as db:
         row = latest_run(db)
+        ir = active_ir(db, row)        # before the task: a run still locking has neither, and says so
         task = TaskSpec.model_validate_json(row["task_spec_json"])
-        ir = active_ir(db, row)
 
     dv_by_name = {d.name: d for d in ir.design_variables}
     full_point = {d.name: 0.5 * (d.lo + d.hi) for d in ir.design_variables}

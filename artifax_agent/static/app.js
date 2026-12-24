@@ -2247,6 +2247,15 @@
     }
     var eff = effectiveIntent();
 
+    // A command is never a directive: with no project tagged it must not start a paid run.
+    if (text.startsWith('/') && !state.taggedId) {
+      addMessage('user', text);
+      $('directive').value = '';
+      updateComposerState();
+      addMessage('system', 'Commands act on one project. Open a project or start with @project:<id>, then send the command.');
+      return;
+    }
+
     // Slash commands always escape any active clarification session so users are never trapped.
     if (text.startsWith('/') && state.taggedId) {
       clearActivePlanSession();

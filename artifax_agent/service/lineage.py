@@ -68,6 +68,20 @@ class LineageVerification(BaseModel):
     parent_project_id: str | None = None
 
 
+def _front_ends(objectives: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The front point that is best in each objective: the first stored points say nothing about where the front ends."""
+    ends: list[dict[str, Any]] = []
+    for objective in objectives:
+        sign = 1.0 if str(objective.direction).upper().startswith("MIN") else -1.0
+        keys = (objective.objective_id, objective.metric_port)
+        scored = [(sign * float(value), index) for index, row in enumerate(rows) for key, value in row["objectives"].items()
+                  if key in keys]
+        if scored:
+            best = rows[min(scored)[1]]
+            ends.append({**best, "best_in": objective.metric_port, "of_points": len(rows)})
+    return ends or rows[:1]
+
+
 def inherited_context_digest(ctx: InheritedContext) -> str:
     """BLAKE3 domain-separated digest over canonical JSON of InheritedContext."""
     raw = canonical_json(ctx.model_dump(mode="json"))
@@ -142,7 +156,7 @@ def build_inherited_context(
         if ir is not None:
             for r in db.query(
                 "SELECT design_vars_json, objectives_json, slacks_json FROM pareto_frontier "
-                "WHERE run_id=? AND model_blake3=? ORDER BY point_idx LIMIT 5",
+                "WHERE run_id=? AND model_blake3=? ORDER BY point_idx",
                 (rid, ir.model_blake3),
             ):
                 front_rows.append(
@@ -175,7 +189,7 @@ def build_inherited_context(
 
         pareto_anchors: list[dict[str, Any]] = []
         if front_rows:
-            pareto_anchors = front_rows[:5]
+            pareto_anchors = _front_ends(task.objectives, front_rows)
 
         model_summary: dict[str, Any] = {}
         if include_model:
