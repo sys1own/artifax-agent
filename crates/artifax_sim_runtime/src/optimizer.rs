@@ -838,6 +838,7 @@ pub const DOMINANCE_GAIN: f64 = 5e-4;
 const POLISH_EVALS: usize = 60;
 const POLISH_ITERATIONS: usize = 40;
 const POLISH_ROUNDS: usize = 4;
+const SINGLE_ROUNDS: usize = 100;
 
 /// `b` is no worse than `a` in every objective up to `DOMINANCE_SLACK` and better in one by more than `DOMINANCE_GAIN`
 /// (both relative). Objective minima are never displaced: nothing within the slack can be far better than them.
@@ -911,8 +912,48 @@ fn descend_holding<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
                 break;
             }
         }
+        // One objective, constraints known only through their total violation: each normal met by a trial step is
+        // projected out, so the step runs along the active constraints (two of them make plain correction zigzag).
+        if f.len() == 1 {
+            let mut normals: Vec<Vec<f64>> = Vec::new();
+            for _ in 0..d {
+                let size = dot(&dir, &dir).sqrt();
+                if !(size > 0.0) {
+                    break;
+                }
+                let probe: Vec<f64> = (0..d).map(|i| (u[i] + step.min(1e-3) * dir[i] / size).clamp(0.0, 1.0)).collect();
+                let cv = eval(&from_unit(&probe)).1;
+                if !(cv > 0.0) {
+                    break;
+                }
+                let mut q: Vec<f64> = (0..d)
+                    .map(|i| {
+                        if pinned[i] {
+                            return 0.0;
+                        }
+                        let h = if probe[i] + 1e-7 <= 1.0 { 1e-7 } else { -1e-7 };
+                        let mut w = probe.clone();
+                        w[i] += h;
+                        (eval(&from_unit(&w)).1 - cv) / h
+                    })
+                    .collect();
+                let before = dot(&q, &q).sqrt();
+                for b in &normals {
+                    let c = dot(&q, b);
+                    q.iter_mut().zip(b).for_each(|(x, y)| *x -= c * y);
+                }
+                let after = dot(&q, &q).sqrt();
+                if !(after > 1e-6 * before && after > 0.0) {
+                    break;
+                }
+                q.iter_mut().for_each(|x| *x /= after);
+                let c = dot(&dir, &q);
+                dir.iter_mut().zip(&q).for_each(|(x, y)| *x -= c * y);
+                normals.push(q);
+            }
+        }
         let norm = dot(&dir, &dir).sqrt();
-        if !(norm > 0.0) {
+        if !(norm > 1e-12) {
             break;
         }
         let mut accepted = false;
@@ -1061,7 +1102,8 @@ pub fn nsga2_polished_with_report<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
     let m = pop.first().map(|e| e.f.len()).unwrap_or(0);
     let mut diag = PolishDiagnostics::default();
     diag.nsga_evaluations = after_nsga;
-    if m >= 2 && generations > 0 {
+    // one objective needs the anchor polish as much as several do: without it the answer is whatever sampling hit
+    if m >= 1 && generations > 0 {
         let initial_front = pareto_front(&archive.borrow());
         if !initial_front.is_empty() {
             let initial_best: Vec<f64> = (0..m)
@@ -1337,6 +1379,25 @@ pub fn nsga2_polished_with_report<F: FnMut(&[f64]) -> (Vec<f64>, f64)>(
                 seen.push(rec(x).0);
             }
             tried.extend(todo.into_iter().map(|e| e.f));
+        }
+    }
+    // a single optimum can lie far along curved constraints: walk down them until a pass stops gaining
+    if m == 1 && generations > 0 {
+        let start = pareto_front(&archive.borrow()).first().cloned();
+        if let Some(best) = start {
+            let (mut x, mut value) = (best.x, best.f[0]);
+            archiving.set(false);
+            for _ in 0..SINGLE_ROUNDS {
+                let next = descend_holding(&mut rec, 0, &[f64::INFINITY], &x, lo, hi);
+                let (f, cv) = rec(&next);
+                if cv != 0.0 || !(f[0] < value - 1e-7 * value.abs().max(1e-12)) {
+                    break;
+                }
+                x = next;
+                value = f[0];
+            }
+            archiving.set(true);
+            rec(&x);
         }
     }
     let mut front = pareto_front(&archive.into_inner());
@@ -2081,5 +2142,29 @@ mod tests {
             .map(|e| (e.f[0].sqrt() + e.f[1].sqrt()) / 3f64.sqrt() - 1.0)
             .fold(0.0, f64::max);
         assert!(worst < 1e-3, "worst excess {worst}");
+    }
+
+    #[test]
+    fn a_single_objective_optimum_on_a_curved_constraint_is_reached() {
+        // thin-walled tank: mass falls along the volume constraint towards the longest, thinnest-radius corner
+        let mass = |r: f64, l: f64, t: f64| {
+            2700.0 * (2.0 * std::f64::consts::PI * r * l + 2.0 * std::f64::consts::PI * r * r) * t
+        };
+        let mut f = |x: &[f64]| {
+            let (r, l, t) = (x[0], x[1], x[2]);
+            let cv = ((0.05 - std::f64::consts::PI * r * r * l) / 0.05).max(0.0)
+                + ((2.0e6 * r / t - 150.0e6) / 150.0e6).max(0.0);
+            (vec![mass(r, l, t)], cv)
+        };
+        let r = (0.05 / (2.0 * std::f64::consts::PI)).sqrt();
+        let truth = mass(r, 2.0, 2.0e6 * r / 150.0e6);
+        for seed in [1, 11, 42] {
+            let out = nsga2_polished_with_report(&mut f, &[0.05, 0.1, 0.001], &[0.6, 2.0, 0.02], 48, 40, seed);
+            let got = pareto_front(&out.population)
+                .iter()
+                .map(|e| e.f[0])
+                .fold(f64::INFINITY, f64::min);
+            assert!(got / truth - 1.0 < 1e-3, "seed {seed}: {got} against {truth}");
+        }
     }
 }
