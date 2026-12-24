@@ -165,7 +165,12 @@ class SpecEvidencePacket(_M):
     # ------------------------------------------------------------------------------------------------ prompt view
     def prompt_dict(self) -> dict[str, Any]:
         d = self.model_dump(mode="json", exclude_none=True)
-        return _rd(d)
+        out = _rd(d)
+        # locked inputs are quoted back by the writer, so they are never rounded (c = 299792458, not 299792000)
+        for key in ("constants", "design_variables", "constraints"):
+            if key in d:
+                out[key] = d[key]
+        return out
 
     def prompt_json(self) -> str:
         return json.dumps(self.prompt_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=True)

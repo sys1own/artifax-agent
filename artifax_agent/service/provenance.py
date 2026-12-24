@@ -12,6 +12,7 @@ from typing import Any, Iterable, Mapping
 
 from hypo_verify.ir.units import UnitError, parse_unit
 
+from ..composition.rhs_expr import expanded_expr_key, rhs_ast
 from ..schemas.engine_contract import RESERVED_SYMBOLS
 from .design_dependence import independent_constraints
 from .expression_preflight import (
@@ -267,7 +268,8 @@ def user_equations(user_text: str) -> list[tuple[str, str]]:
     """(left-hand name, right-hand expression) of every relation between named quantities the user wrote."""
     text = normalize_statement(user_text or "")
     found: list[tuple[str, str]] = []
-    for match in re.finditer(r"\b([A-Za-z_]\w*)\s*=(?!=)\s*([^=;,\n<>]+)", text):
+    # the right side is looked ahead at, not consumed: "h = 3 W/(m^2*K). Balance Q = ..." also states Q
+    for match in re.finditer(r"\b([A-Za-z_]\w*)\s*=(?!=)(?=\s*([^=;,\n<>]+))", text):
         if text[:match.start()].rstrip().endswith(("*", "/", "+", "-", "^")):
             continue                                        # the name is only the tail of a longer left side
         words = match.group(2).strip().rstrip(".").split()
@@ -298,22 +300,61 @@ def missing_user_equations(cand: Any, user_text: str, reserved: Iterable[str] = 
     return missing
 
 
-def user_stated_equation(lhs: str, rhs: str, user_text: str) -> bool:
+def _constant_items(cand: Any) -> list[tuple[str, float]]:
+    found = getattr(cand, "constants", None)
+    if found is None:
+        found = getattr(cand, "global_constants", ()) or ()
+    if isinstance(found, Mapping):
+        return [(name, float(value[0])) for name, value in found.items()]
+    return [(c.name, float(c.value)) for c in found]
+
+
+def _with_locked_constant_names(text: str, cand: Any) -> str:
+    """The user's text under the lock's spelling of their constants: a lock that writes `epsilon` for the `eps = 0.85`
+    they gave. Only when the locked name is absent from the text and exactly one other name is assigned that value."""
+    constants = _constant_items(cand) if cand is not None else []
+    locked = {name for name, _value in constants}
+    used = set(_IDENT_RE.findall(text))
+    assigned = []
+    for match in re.finditer(r"(?<![A-Za-z0-9_])([A-Za-z_]\w*)\s*=\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(?![\d.]*[*/^])", text):
+        assigned.append((match.group(1), float(match.group(2))))
+    for name, value in constants:
+        if name in used:
+            continue
+        written = {n for n, v in assigned if n not in locked and _close(v, value)}
+        if len(written) == 1:
+            text = re.sub(rf"(?<![A-Za-z0-9_]){written.pop()}(?![A-Za-z0-9_])", name, text)
+    return text
+
+
+def _expanded(expr: str) -> str | None:
+    try:
+        return expanded_expr_key(rhs_ast(expr))
+    except ValueError:
+        return None
+
+
+def user_stated_equation(lhs: str, rhs: str, user_text: str, cand: Any = None) -> bool:
     """Did the user write this relation? Each side that carries algebra must appear in their own words."""
-    text = _as_locked(normalize_statement(user_text or ""), set(_IDENT_RE.findall(f"{lhs} {rhs}")))
+    text = _with_locked_constant_names(normalize_statement(user_text or ""), cand)
+    text = _as_locked(text, set(_IDENT_RE.findall(f"{lhs} {rhs}")))
     squeezed = _squeeze(text)
     sides = [s.strip() for s in (lhs, rhs) if re.search(r"[*/^+\-(]", _squeeze(s))]
     if not sides:
         return False
-    keys = _stated_keys(_with_intermediates(text))
+    expanded = _with_intermediates(text)
+    keys = _stated_keys(expanded)
 
     def written(side: str) -> bool:
         if _squeeze(side) in squeezed:
             return True
         try:
-            return canonical_orchestration_rhs_key(side) in keys
+            if canonical_orchestration_rhs_key(side) in keys:
+                return True
         except ValueError:
             return False
+        mine = _expanded(side)
+        return mine is not None and mine in {_expanded(right) for _left, right in user_equations(expanded)}
 
     return all(written(side) for side in sides)
 
@@ -363,7 +404,7 @@ def classify_provenance(cand: Any, user_text: str, parent: Mapping[str, Any] | N
     names = {v.name for v in model.variables} | set(model.constants) | set(model.definitions)
     for expr, _node in model.definitions.values():
         names |= set(_IDENT_RE.findall(expr))
-    text = _as_locked(normalize_statement(user_text), names)
+    text = _as_locked(_with_locked_constant_names(normalize_statement(user_text), cand), names)
     quantities = user_quantities(user_text)
     with_units = [q for q in quantities if q.unit is not None]
     specific = [q for q in quantities if q.unit is None and (q.raw != int(q.raw) or abs(q.raw) >= 100)]

@@ -280,7 +280,8 @@ _SCALES = (0, 2, -2, 3, -3, 6, -6, 9, -9, 12, -12)
 
 def _significant_digits(token: str) -> int:
     mantissa = re.split(r"[eE]", token.lstrip("+-"))[0]
-    return len(mantissa.replace(".", "").lstrip("0"))
+    digits = mantissa.replace(".", "").lstrip("0")
+    return len(digits if "." in mantissa else digits.rstrip("0") or digits)     # "299792000" claims six, "…000.0" ten
 
 
 def _restates(token: str, value: float, universe: Sequence[float], written_unit: str = "") -> bool:
@@ -288,7 +289,8 @@ def _restates(token: str, value: float, universe: Sequence[float], written_unit:
     n, digits = abs(value), _significant_digits(token)
 
     def same(y: float) -> bool:
-        if digits >= 4 and abs(n - y) <= 1e-3 * y:
+        # four or more digits: within one unit of the last place printed (rounded or cut), never merely "close"
+        if digits >= 4 and n and abs(n - y) < 10.0 ** (math.floor(math.log10(n)) - digits + 1):
             return True
         if digits >= 2 and abs(float(f"{y:.{digits}g}") - n) <= 1e-9 * n:
             return True

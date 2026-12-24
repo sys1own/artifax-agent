@@ -37,7 +37,7 @@ __all__ = [
     "check_rhs_against_constraint", "check_definition_expr", "check_governing_equation",
     "validate_definitions_for_task",
     "resolve_rhs_sources", "rhs_variable_name", "constraint_slack_sign", "constraint_rhs_expression",
-    "symbol_units_from_task", "validate_rhs_for_task", "canonical_expr_key", "MAX_RHS_LENGTH", "RHS_FUNCTIONS",
+    "symbol_units_from_task", "validate_rhs_for_task", "canonical_expr_key", "expanded_expr_key", "MAX_RHS_LENGTH", "RHS_FUNCTIONS",
 ]
 
 MAX_RHS_LENGTH = 400
@@ -79,6 +79,84 @@ def rhs_ast(text: str) -> dict[str, Any]:
 
 def rhs_symbols(text: str) -> frozenset[str]:
     return frozenset(expr_free_symbols(parse_rhs(text)))
+
+
+_MAX_TERMS = 256
+_MAX_POWER = 8
+
+
+def expanded_expr_key(node: Any) -> str | None:
+    """Exact polynomial normal form of an invar expression AST: two keys are equal when one expression is the other with
+    products and sums rearranged, multiplied out or factored (`pi*(2*R*H + R^2)` is `2*pi*R*H + pi*R^2`). Exact rational
+    arithmetic only; anything that is not such a rearrangement stays an opaque atom. None when too large to expand."""
+    def times(a: dict, b: dict) -> dict:
+        out: dict = {}
+        for ma, ca in a.items():
+            for mb, cb in b.items():
+                powers = dict(ma)
+                for atom, exp in mb:
+                    powers[atom] = powers.get(atom, Fraction(0)) + exp
+                mono = tuple(sorted((k, v) for k, v in powers.items() if v))
+                out[mono] = out.get(mono, Fraction(0)) + ca * cb
+        if len(out) > _MAX_TERMS:
+            raise OverflowError
+        return {m: c for m, c in out.items() if c}
+
+    def atom(name: str, exp: Fraction = Fraction(1)) -> dict:
+        return {((name, exp),): Fraction(1)}
+
+    def key(poly: dict) -> str:
+        return "+".join(f"{c}*" + "*".join(f"{a}^{e}" for a, e in m) for m, c in sorted(poly.items())) or "0"
+
+    def power(base: dict, exp: Fraction) -> dict:
+        if exp.denominator == 1 and 0 <= exp <= _MAX_POWER:
+            out = {(): Fraction(1)}
+            for _ in range(int(exp)):
+                out = times(out, base)
+            return out
+        if len(base) == 1:
+            (mono, coeff), = base.items()
+            if exp.denominator == 1 and coeff:
+                return {tuple((a, e * exp) for a, e in mono): Fraction(1) / coeff ** int(-exp)}
+            if coeff == 1 and len(mono) == 1 and mono[0][1] == 1:
+                return atom(mono[0][0], exp)
+        return atom(f"({key(base)})", exp)
+
+    def walk(n: Any) -> dict:
+        kind = n["kind"]
+        if kind == "const":
+            value = Fraction(int(n["num"]), int(n.get("den", 1)))
+            return {(): value} if value else {}
+        if kind == "sym":
+            return atom(str(n["name"]))
+        if kind == "unary" and n.get("op") == "neg":
+            return {m: -c for m, c in walk(n["arg"]).items()}
+        if kind == "binary":
+            op, a, b = n["op"], walk(n["lhs"]), walk(n["rhs"])
+            if op in ("add", "sub"):
+                sign = 1 if op == "add" else -1
+                for m, c in b.items():
+                    a[m] = a.get(m, Fraction(0)) + sign * c
+                return {m: c for m, c in a.items() if c}
+            if op == "mul":
+                return times(a, b)
+            if op == "div":
+                return times(a, power(b, Fraction(-1)))
+            if op == "pow":
+                if set(b) <= {()}:
+                    return power(a, b.get((), Fraction(0)))
+                return atom(f"pow({key(a)},{key(b)})")
+        if kind == "call":
+            args = [walk(x) for x in n.get("args") or ()]
+            if n.get("fn") == "sqrt" and len(args) == 1:
+                return power(args[0], Fraction(1, 2))
+            return atom(f"{n.get('fn')}({','.join(key(x) for x in args)})")
+        raise ValueError(f"unknown node {kind}")
+
+    try:
+        return key(walk(node))
+    except (OverflowError, ZeroDivisionError, ValueError, KeyError, TypeError):
+        return None
 
 
 def canonical_expr_key(node: Any) -> str:

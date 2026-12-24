@@ -90,8 +90,8 @@ def _law_is_users(symbol: str, text: str, equation_id: str, spec: Any, prov: Pro
         return True
     for eq in getattr(spec, "governing_equations", ()) or ():
         if equation_id and eq.equation_id == equation_id:
-            return user_stated_equation(eq.lhs_expr, eq.rhs_expr, user_text)
-    return user_stated_equation(*text.split(" = ", 1), user_text)
+            return user_stated_equation(eq.lhs_expr, eq.rhs_expr, user_text, spec)
+    return user_stated_equation(*text.split(" = ", 1), user_text, spec)
 
 
 def law_texts(spec: Any) -> list[tuple[str, str]]:

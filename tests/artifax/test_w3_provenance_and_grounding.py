@@ -207,3 +207,29 @@ def test_zero_valued_premise_must_be_locked_or_stated() -> None:
     for kept in (locked, stated):
         assert not any("m_dot" in p for p in check_numeric_fidelity(kept, goal))
     assert not any("= 0" in p for p in check_numeric_fidelity(draft, "Set x = 0 and y = 0 then solve."))
+
+
+# ------------------------------------------------------------------------------------- rewritten laws and exact inputs
+def test_a_refactored_law_with_a_respelled_constant_is_still_the_users() -> None:
+    from artifax_agent.service.provenance import user_stated_equation
+    from types import SimpleNamespace
+
+    text = ("Area A_ht = 2*pi*R*H + pi*R^2. Constants: eps = 0.85, h = 3 W/(m^2*K). Balance Q = A_ht * "
+            "(h * (T - Ta) + eps * sigma * (T^4 - Ta^4)).")
+    lock = SimpleNamespace(constants=[SimpleNamespace(name="epsilon", value=0.85)])
+    law = "pi*(2*R*H+R^2)*(h*(T-Ta)+epsilon*sigma*(T^4-Ta^4))"
+    assert user_stated_equation("Q", law, text, lock)
+    for changed in (law.replace("2*R*H", "3*R*H"), law.replace("T^4", "T^3"), law + " + Q_extra",
+                    law.replace("epsilon", "alpha")):
+        assert not user_stated_equation("Q", changed, text, lock), changed
+
+
+def test_locked_inputs_reach_the_writer_unrounded_and_a_rounded_one_is_refused() -> None:
+    from artifax_agent.docs_writer.tech_spec import _restates
+
+    universe = [299792458.0, 1731.1294]
+    assert _restates("299792458", 299792458.0, universe)
+    assert _restates("2.99792e8", 2.99792e8, universe)
+    assert not _restates("299792000.0", 299792000.0, universe)      # claims ten digits and is wrong
+    assert _restates("1731.13", 1731.13, universe)
+    assert not _restates("1732.50", 1732.5, universe)               # 0.08 % off is not a restatement
