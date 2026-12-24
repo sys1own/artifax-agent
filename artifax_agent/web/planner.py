@@ -1611,7 +1611,8 @@ def build_context_digest(
         pareto_block = (
             f"PARETO FRONTIER ({anchors[0].get('of_points', len(anchors))} points; only the point that is best in each "
             "objective is listed): " + "; ".join(
-                f"best {a.get('best_in', '?')}: design={a.get('design')} obj={a.get('objectives')}" for a in anchors[:4]))
+                f"best {a.get('best_in', '?')}: design={a.get('design')} obj={a.get('objectives')} margins at this point="
+                + ", ".join(f"{k}={v:.4g}" for k, v in sorted((a.get('slacks') or {}).items())) for a in anchors[:4]))
     elif mus:
         pareto_block = "INFEASIBILITY 0x17 MUS CORE: " + ", ".join(mus[:10])
 

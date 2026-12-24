@@ -75,6 +75,7 @@ def test_ask_is_given_and_answers_in_the_users_symbol(tmp_path: Path) -> None:
     assert response.json()["message_md"].startswith("Thickening t lowers the flux.")
     sent = json.dumps([c.seen_messages for c in clients])
     assert "design variables: t [0.01, 0.15] m" in sent and "t_var" not in sent
+    assert "margins at this point=" in sent                 # each listed point carries its own margins, not point #1's
 
 
 def test_the_plan_card_drops_a_rename_that_reads_back_as_nothing() -> None:
